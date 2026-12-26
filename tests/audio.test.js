@@ -2,7 +2,13 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { AudioManager, audio } = require('../src/core/audio.js');
+const {
+  AudioManager,
+  audio,
+  DEFAULT_SFX_VOLUME,
+  normalizeSfxVolume,
+  computeSfxGain,
+} = require('../src/core/audio.js');
 
 test('未注册音效静默返回 false，不创建音频实例', () => {
   let factoryCalls = 0;
@@ -263,13 +269,87 @@ test('stopAll 逐个兜底，单个实例异常不影响其他实例', () => {
   assert.equal(secondPaused, true);
 });
 
-test('register 参数校验与默认单例静默行为（M4.1 默认静音，手动取消静音后可播放）', () => {
+test('register 参数校验与纯初始默认态（muted: false、sfx_volume: 3、增益 0.211）', () => {
   const manager = new AudioManager();
-  assert.equal(manager.isMuted(), true);
+  assert.equal(manager.isMuted(), false);
+  assert.equal(manager.getVolume(), DEFAULT_SFX_VOLUME);
+  assert.equal(manager.getVolume(), 3);
+  assert.equal(manager.getGain(), 0.211);
   assert.throws(() => manager.register('', 'a.wav'), TypeError);
   assert.throws(() => manager.register('a', ''), TypeError);
   assert.doesNotThrow(() => manager.registerAll(null));
 
   assert.equal(audio.play('anything'), false);
-  assert.equal(audio.isMuted(), true);
+  assert.equal(audio.isMuted(), false);
+  assert.equal(audio.getVolume(), 3);
+});
+
+test('sfx_volume 柔和响度曲线各档位基准与 muted 静音隔离', () => {
+  assert.equal(computeSfxGain(0, false), 0);
+  assert.equal(computeSfxGain(1, false), 0.053);
+  assert.equal(computeSfxGain(3, false), 0.211);
+  assert.equal(computeSfxGain(5, false), 0.399);
+  assert.equal(computeSfxGain(10, false), 0.95);
+  assert.equal(computeSfxGain(10, true), 0);
+  assert.equal(computeSfxGain(3, true), 0);
+
+  // 非法/越界档位安全归一化
+  assert.equal(normalizeSfxVolume(-5), 0);
+  assert.equal(normalizeSfxVolume(99), 10);
+  assert.equal(normalizeSfxVolume(3.6), 4);
+  assert.equal(normalizeSfxVolume('bad', 3), 3);
+
+  // muted 与 sfx_volume 互相独立：静音不改写 sfx_volume，调节 sfx_volume 不解除静音，同步写入实例 volume
+  const instances = [];
+  const manager = new AudioManager({
+    audioFactory: () => {
+      const inst = {
+        volume: 1,
+        currentTime: 0,
+        playCalls: 0,
+        pauseCalls: 0,
+        play() {
+          this.playCalls += 1;
+        },
+        pause() {
+          this.pauseCalls += 1;
+        },
+      };
+      instances.push(inst);
+      return inst;
+    },
+  });
+  manager.register('slam', 'slam.wav');
+  assert.equal(manager.play('slam'), true);
+  assert.equal(instances[0].volume, 0.211);
+
+  manager.setVolume(5);
+  assert.equal(manager.getVolume(), 5);
+  assert.equal(instances[0].volume, 0.399);
+
+  // 开启静音：输出增益为 0，但不改写 sfx_volume=5
+  manager.setMuted(true);
+  assert.equal(manager.isMuted(), true);
+  assert.equal(manager.getVolume(), 5);
+  assert.equal(manager.getGain(), 0);
+  assert.equal(instances[0].volume, 0);
+  assert.equal(manager.play('slam'), false);
+
+  // 静音期间修改音量到 10 档：保持静音不播放，取消静音后立刻恢复 0.950 增益
+  manager.setVolume(10);
+  assert.equal(manager.isMuted(), true);
+  assert.equal(manager.getVolume(), 10);
+  assert.equal(manager.getGain(), 0);
+  assert.equal(manager.play('slam'), false);
+
+  manager.setMuted(false);
+  assert.equal(manager.getGain(), 0.95);
+  assert.equal(instances[0].volume, 0.95);
+  assert.equal(manager.play('slam'), true);
+
+  // 音量调至 0 档：输出为 0 且阻止播放，但不改变 muted 标志
+  manager.setVolume(0);
+  assert.equal(manager.isMuted(), false);
+  assert.equal(manager.getGain(), 0);
+  assert.equal(manager.play('slam'), false);
 });

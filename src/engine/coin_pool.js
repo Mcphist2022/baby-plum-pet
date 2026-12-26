@@ -345,6 +345,23 @@
     }
 
     /**
+     * 解析一次产币规格的面额与类型（供桌面掉币与自动入账共用同一概率与面额口径）。
+     * @param {object} spec
+     * @returns {{ kind: 'penny' | 'nickel' | 'dime', value: number }}
+     */
+    resolveCoinSpec(spec) {
+      const src = spec && typeof spec === 'object' ? spec : {};
+      let kind = 'penny';
+      if (src.kind === 'penny' || src.kind === 'nickel' || src.kind === 'dime') {
+        kind = src.kind;
+      } else if (src.allowHighTier) {
+        kind = rollBounceCoinKind(src.luck || 0, this._config, this._random);
+      }
+      const value = this._config.values[kind] || 1;
+      return { kind, value };
+    }
+
+    /**
      * 在宠物身旁抛物弹跳掉落一枚实体硬币（满池时淘汰最老 1 枚，落点严格夹紧在 workArea 内）。
      */
     spawnCoin(spec) {
@@ -352,14 +369,9 @@
         return null;
       }
 
-      let kind = 'penny';
-      if (spec.kind === 'penny' || spec.kind === 'nickel' || spec.kind === 'dime') {
-        kind = spec.kind;
-      } else if (spec.allowHighTier) {
-        kind = rollBounceCoinKind(spec.luck || 0, this._config, this._random);
-      }
-
-      const value = this._config.values[kind] || 1;
+      const resolved = this.resolveCoinSpec(spec);
+      const kind = resolved.kind;
+      const value = resolved.value;
       const angle = this._rand01() * Math.PI * 2;
       const dist =
         this._config.scatter_min_px + this._rand01() * (this._config.scatter_max_px - this._config.scatter_min_px);
@@ -596,6 +608,31 @@
           }
         }
       }
+    }
+
+    /**
+     * 遍历当前桌面全部未拾取的活跃硬币（跳过已进入 collect 动画的硬币防重复入账），
+     * 按总面额汇总后立即清空桌面硬币池（不播音效、不生飘字），用于热切关闭桌面掉币时的零吞币兜底。
+     * @returns {{ count: number, totalValue: number, byKind: { penny: number, nickel: number, dime: number } }}
+     */
+    drainUncollectedCoins() {
+      let count = 0;
+      let totalValue = 0;
+      const byKind = { penny: 0, nickel: 0, dime: 0 };
+
+      for (let i = 0; i < this._maxCoins; i += 1) {
+        const slot = this._coins[i];
+        if (!slot.active || slot.collected || slot.phase === 'collect') continue;
+        count += 1;
+        const val = Number.isFinite(slot.value) && slot.value > 0 ? Math.floor(slot.value) : 1;
+        totalValue += val;
+        if (slot.kind === 'dime' || slot.kind === 'nickel' || slot.kind === 'penny') {
+          byKind[slot.kind] += 1;
+        }
+      }
+
+      this.clear();
+      return { count, totalValue, byKind };
     }
 
     clear() {

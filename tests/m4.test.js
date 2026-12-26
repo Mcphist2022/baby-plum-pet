@@ -170,7 +170,7 @@ function createM4Harness(overrides = {}) {
   };
 }
 
-test('M4 配置持久化：首次冷启动默认静音（muted: true），手动取消静音重启保留不覆盖，坏配置回退默认且位置夹紧防丢屏', () => {
+test('M4 配置持久化：首次冷启动默认取消静音（muted: false、sfx_volume: 3、coin_drop_enabled: true），已有静音存档重启保留不覆盖，坏配置回退默认且位置夹紧防丢屏', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'baby-plum-m4-cfg-'));
   try {
     const storage = new Storage({
@@ -179,21 +179,24 @@ test('M4 配置持久化：首次冷启动默认静音（muted: true），手动
       key: 'config.json',
     });
 
-    // 1. 首次冷启动无文件 → 默认配置（schema_version: 1, scale: 2, muted: true, position: null, skin: 'classic'）
+    // 1. 首次冷启动无文件 → 默认配置（schema_version: 1, scale: 2, muted: false, sfx_volume: 3, coin_drop_enabled: true, position: null, skin: 'classic'）
     assert.deepEqual(storage.load(), CONFIG_DEFAULT);
+    assert.equal(CONFIG_DEFAULT.muted, false);
+    assert.equal(CONFIG_DEFAULT.sfx_volume, 3);
+    assert.equal(CONFIG_DEFAULT.coin_drop_enabled, true);
 
-    // 2. 用户手动设为 3x + 取消静音（muted: false）+ 越界位置 → 重启必须尊重 muted: false 不强行覆盖
-    const saved = storage.update({ scale: 3, muted: false, position: { x: 3840, y: -200 } });
+    // 2. 用户手动设为 3x + 开启静音（muted: true）+ 越界位置 → 重启必须尊重 muted: true 不强行覆盖
+    const saved = storage.update({ scale: 3, muted: true, position: { x: 3840, y: -200 } });
     assert.equal(saved.schema_version, 1);
     assert.equal(saved.scale, 3);
-    assert.equal(saved.muted, false);
+    assert.equal(saved.muted, true);
 
     const reloaded = new Storage({
       adapter: createFileAdapter(fs, path, tmpDir),
       defaults: CONFIG_DEFAULT,
       key: 'config.json',
     }).load();
-    assert.equal(reloaded.muted, false);
+    assert.equal(reloaded.muted, true);
     assert.equal(reloaded.scale, 3);
 
     const metrics3x = computeScaleMetrics(reloaded.scale, true);
@@ -201,7 +204,7 @@ test('M4 配置持久化：首次冷启动默认静音（muted: true），手动
     assert.ok(clampedPos.x <= 1920 - metrics3x.clampMargin && clampedPos.x >= metrics3x.clampMargin);
     assert.ok(clampedPos.y <= 1080 - metrics3x.clampMargin && clampedPos.y >= metrics3x.clampMargin);
 
-    // 3. 手动破坏 config.json → 回退默认值（muted: true, skin: 'classic'）绝不抛错
+    // 3. 手动破坏 config.json → 回退默认值（muted: false, sfx_volume: 3, coin_drop_enabled: true, skin: 'classic'）绝不抛错
     fs.writeFileSync(path.join(tmpDir, 'config.json'), '{broken json!!!', 'utf8');
     const recovered = storage.load();
     assert.deepEqual(recovered, CONFIG_DEFAULT);
@@ -382,9 +385,10 @@ test('M4 音频兜底：6 个槽位全部缺失（空目录）与静音状态下
       assert.equal(emptyAudio.play(slot), false);
     }
 
-    // 2. 模拟 Web Audio 并发叠音与一键静音截停
+    // 2. 模拟 Web Audio 并发叠音、柔和增益曲线与一键静音截停
     let startedSources = 0;
     let stoppedSources = 0;
+    let gainNode = null;
     const mockCtx = {
       state: 'suspended',
       destination: {},
@@ -393,7 +397,8 @@ test('M4 音频兜底：6 个槽位全部缺失（空目录）与静音状态下
         return Promise.resolve();
       },
       createGain() {
-        return { gain: { value: 1 }, connect() {} };
+        gainNode = { gain: { value: 1 }, connect() {} };
+        return gainNode;
       },
       decodeAudioData(_ab) {
         return Promise.resolve({ duration: 0.2 });
@@ -414,24 +419,31 @@ test('M4 音频兜底：6 个槽位全部缺失（空目录）与静音状态下
     };
 
     const webAudio = new AudioManager({ audioContextFactory: () => mockCtx });
-    assert.equal(webAudio.isMuted(), true, 'AudioManager defaults to muted');
+    assert.equal(webAudio.isMuted(), false, 'AudioManager defaults to unmuted');
+    assert.equal(webAudio.getVolume(), 3);
+    assert.equal(webAudio.getGain(), 0.211);
     const ready = await webAudio.preloadFromBundle({
       slam: { url: './assets/raw/sfx/slam.wav', dataBase64: Buffer.from('RIFFtest').toString('base64') },
       spin: null,
     });
     assert.deepEqual(ready, ['slam']);
-    assert.equal(webAudio.play('slam'), false, 'default muted blocks playback until user unmutes');
+    assert.equal(gainNode.gain.value, 0.211);
 
-    // 用户手动取消静音后立刻支持并发叠音播放
-    webAudio.setMuted(false);
+    // 默认开箱即可在 3 档柔和音量下并发叠音播放
     assert.equal(webAudio.play('slam'), true);
     assert.equal(webAudio.play('slam'), true); // 并发叠音两次
     assert.equal(startedSources, 2);
     assert.equal(webAudio.play('spin'), false); // 缺失槽静默跳过
 
-    // 再次开启静音立即停止活跃节点并阻止后续播放
+    // 调整音量实时更新 masterGain
+    webAudio.setVolume(10);
+    assert.equal(gainNode.gain.value, 0.95);
+
+    // 开启静音立即停止活跃节点、置 masterGain=0 且保留 sfx_volume=10
     webAudio.setMuted(true);
     assert.equal(stoppedSources, 2);
+    assert.equal(gainNode.gain.value, 0);
+    assert.equal(webAudio.getVolume(), 10);
     assert.equal(webAudio.play('slam'), false);
 
     await new Promise((r) => setImmediate(r));

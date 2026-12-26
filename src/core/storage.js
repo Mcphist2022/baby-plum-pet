@@ -46,8 +46,10 @@
   const DEFAULT_CONFIG = Object.freeze({
     schema_version: SCHEMA_VERSION,
     scale: 2,
-    muted: true,
+    muted: false,
+    sfx_volume: 3,
     tears_enabled: true,
+    coin_drop_enabled: true,
     position: null,
     skin: 'classic',
     economy: DEFAULT_ECONOMY,

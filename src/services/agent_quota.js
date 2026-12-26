@@ -1,13 +1,14 @@
 /**
- * 糖梅宝宝桌宠 · 3-Agent 动态活跃额度只读采集服务（M5.1 重构，仅主进程加载）
+ * 糖梅宝宝桌宠 · 3-Agent 动态活跃额度只读采集服务（M5.1 重构 + DSH 本地回环脱敏推送接收，仅主进程加载）
  *
  * 单一职责：
  *   - 严格限定 3 个白名单对象：反重力（antigravity）、Codex（codex）、DeepSeek Harness（deepseek）。
  *   - 严格按需动态返回活跃列表：仅返回当前实际运行且有有效数据的 Agent，绝不构造固定三槽或“未运行”占位行。
- *   - 安全红线：x-codeium-csrf-token / DEEPSEEK_API_KEY 等凭据仅在函数局部内存中短暂使用，
+ *   - DeepSeek Harness 仅接受本地 127.0.0.1 回环推送的脱敏余额 JSON 与应用数据目录脱敏快照兜底，
+ *     严禁盲猜 DSH 端口、直连 DSH HTTP 或读取任何本地凭据文件。
+ *   - 安全红线：x-codeium-csrf-token 仅在反重力局部内存中短暂使用，
  *     严禁打印日志、严禁落盘、严禁放入返回值或下发给渲染层。
  *   - 异常隔离：Promise.allSettled 并发 + 单项超时 + 短缓存；任一源离线或异常均静默隔离降级。
- *   - 保留本地 127.0.0.1 / JSON 兜底口（仅接受白名单 3-Agent）。
  */
 'use strict';
 
@@ -25,6 +26,15 @@ const DEFAULT_CACHE_TTL_MS = 10000;
 const CODEX_TAIL_BYTES = 64 * 1024;
 const CODEX_MAX_ZST_BYTES = 4 * 1024 * 1024;
 const CODEX_MAX_FILES_TO_CHECK = 8;
+
+const DSH_DEFAULT_PORT = 17821;
+const DSH_PUSH_PATH = '/api/v1/quota/deepseek-harness';
+const DSH_MAX_BODY_BYTES = 16 * 1024;
+const DSH_RECENT_WINDOW_MS = 5 * 60 * 1000;
+const DSH_MAX_WALLETS = 16;
+const DSH_CURRENCY_RE = /^[A-Za-z]{2,8}$/;
+const DSH_BALANCE_STR_RE = /^\d+(?:\.\d{1,6})?$/;
+const DSH_STATUS_RE = /^[a-z0-9_-]{1,32}$/i;
 
 function clampPercent(val) {
   if (typeof val !== 'number' || !Number.isFinite(val)) return null;
@@ -452,80 +462,176 @@ async function probeCodex(deps) {
   return null;
 }
 
-// ======================== 3. DeepSeek Harness ========================
+// ======================== 3. DeepSeek Harness（仅 127.0.0.1 脱敏推送 + 快照兜底） ========================
 
-function formatCurrencySymbol(currency) {
-  const cur = String(currency || '').toUpperCase();
-  if (cur === 'CNY' || cur === 'RMB') return '¥';
-  if (cur === 'USD') return '$';
-  return cur ? `${cur} ` : '¥';
+function isPlainObject(val) {
+  return Object.prototype.toString.call(val) === '[object Object]';
+}
+
+function sanitizeDshWalletList(rawList) {
+  if (!Array.isArray(rawList) || rawList.length > DSH_MAX_WALLETS) return null;
+  const clean = [];
+  for (let i = 0; i < rawList.length; i += 1) {
+    const item = rawList[i];
+    if (!isPlainObject(item)) return null;
+    if (typeof item.currency !== 'string') return null;
+    const currency = item.currency.trim().toUpperCase();
+    if (!DSH_CURRENCY_RE.test(currency)) return null;
+
+    if (typeof item.balance !== 'string') return null;
+    const balanceStr = item.balance.trim();
+    if (!DSH_BALANCE_STR_RE.test(balanceStr)) return null;
+    const numVal = Number(balanceStr);
+    if (!Number.isFinite(numVal) || numVal < 0) return null;
+
+    clean.push({
+      currency,
+      balance: numVal.toFixed(2),
+    });
+  }
+  return clean;
+}
+
+/**
+ * 严格白名单 Schema 校验 DeepSeek Harness 本地回环推送包，仅提取脱敏字段，其余字段一律丢弃。
+ * @param {unknown} raw
+ * @param {number} [nowMs=Date.now()]
+ * @returns {{ schema: 1, ts: number, receivedAt: number, status: string, wallets: Array<{currency: string, balance: string}>, bonusWallets: Array<{currency: string, balance: string}> } | null}
+ */
+function validateAndSanitizeDshPushPayload(raw, nowMs = Date.now()) {
+  if (!isPlainObject(raw)) return null;
+  if (raw.schema !== 1) return null;
+  if (typeof raw.ts !== 'number' || !Number.isFinite(raw.ts) || raw.ts <= 0) return null;
+  if (typeof raw.status !== 'string') return null;
+  const status = raw.status.trim().toLowerCase();
+  if (!DSH_STATUS_RE.test(status)) return null;
+
+  if (!Array.isArray(raw.wallets)) return null;
+  const wallets = sanitizeDshWalletList(raw.wallets);
+  if (wallets === null) return null;
+
+  let bonusWallets = [];
+  if (raw.bonusWallets !== undefined) {
+    const parsedBonus = sanitizeDshWalletList(raw.bonusWallets);
+    if (parsedBonus === null) return null;
+    bonusWallets = parsedBonus;
+  }
+
+  const receivedAt = Number.isFinite(nowMs) && nowMs > 0 ? Math.floor(nowMs) : Date.now();
+  return {
+    schema: 1,
+    ts: Math.floor(raw.ts),
+    receivedAt,
+    status,
+    wallets,
+    bonusWallets,
+  };
+}
+
+function formatDshQuotaEntry(sanitized) {
+  if (!sanitized || typeof sanitized !== 'object') return null;
+  if (sanitized.status !== 'ready') return null;
+
+  const mainByCur = new Map();
+  const bonusByCur = new Map();
+  const order = [];
+  const ensureOrder = (cur) => {
+    if (!order.includes(cur)) order.push(cur);
+  };
+
+  if (Array.isArray(sanitized.wallets)) {
+    for (let i = 0; i < sanitized.wallets.length; i += 1) {
+      const w = sanitized.wallets[i];
+      if (!w || typeof w !== 'object') continue;
+      const val = Number(w.balance);
+      if (!Number.isFinite(val) || val < 0) continue;
+      const cur = String(w.currency || '').trim().toUpperCase();
+      if (!cur) continue;
+      ensureOrder(cur);
+      mainByCur.set(cur, (mainByCur.get(cur) || 0) + val);
+    }
+  }
+
+  if (Array.isArray(sanitized.bonusWallets)) {
+    for (let i = 0; i < sanitized.bonusWallets.length; i += 1) {
+      const b = sanitized.bonusWallets[i];
+      if (!b || typeof b !== 'object') continue;
+      const val = Number(b.balance);
+      if (!Number.isFinite(val) || val < 0) continue;
+      const cur = String(b.currency || '').trim().toUpperCase();
+      if (!cur) continue;
+      if (val > 0) ensureOrder(cur);
+      bonusByCur.set(cur, (bonusByCur.get(cur) || 0) + val);
+    }
+  }
+
+  const lines = [];
+  for (let i = 0; i < order.length; i += 1) {
+    const cur = order[i];
+    const hasMain = mainByCur.has(cur);
+    const mainVal = mainByCur.get(cur) || 0;
+    const bonusVal = bonusByCur.get(cur) || 0;
+
+    if (hasMain) {
+      const valueText =
+        bonusVal > 0
+          ? `${cur} ${mainVal.toFixed(2)} (+${bonusVal.toFixed(2)})`
+          : `${cur} ${mainVal.toFixed(2)}`;
+      lines.push({
+        label: '当前余额',
+        pct: null,
+        valueText,
+        resetText: '',
+      });
+    } else if (bonusVal > 0) {
+      lines.push({
+        label: '赠金余额',
+        pct: null,
+        valueText: `${cur} ${bonusVal.toFixed(2)}`,
+        resetText: '',
+      });
+    }
+  }
+
+  if (lines.length === 0) return null;
+  return {
+    id: 'deepseek',
+    name: 'DeepSeek Harness',
+    lines,
+  };
 }
 
 function parseDeepSeekBalancePayload(payload) {
   if (!payload || typeof payload !== 'object') return null;
 
-  // 1. DeepSeek Harness Host account.getBalance: { wallets: [{ currency, balance }], bonusWallets: [...] }
+  // 1. 标准脱敏推送结构（含 status/wallets/bonusWallets）
+  if (payload.schema === 1 && typeof payload.status === 'string' && Array.isArray(payload.wallets)) {
+    const sanitized = validateAndSanitizeDshPushPayload(payload, payload.receivedAt || payload.ts || Date.now());
+    return sanitized ? formatDshQuotaEntry(sanitized) : null;
+  }
+
+  // 2. 兼容仅带 wallets / bonusWallets 的余额结构
   if (Array.isArray(payload.wallets) || Array.isArray(payload.bonusWallets)) {
-    const totalsByCur = new Map();
-    const accumulate = (list) => {
-      if (!Array.isArray(list)) return;
-      for (let i = 0; i < list.length; i += 1) {
-        const w = list[i];
-        if (!w || typeof w !== 'object') continue;
-        const val = Number(w.balance);
-        if (!Number.isFinite(val)) continue;
-        const cur = String(w.currency || 'CNY').toUpperCase();
-        totalsByCur.set(cur, (totalsByCur.get(cur) || 0) + val);
-      }
-    };
-    accumulate(payload.wallets);
-    accumulate(payload.bonusWallets);
-    if (totalsByCur.size > 0) {
-      const lines = [];
-      for (const [cur, total] of totalsByCur.entries()) {
-        lines.push({
-          label: '当前余额',
-          pct: null,
-          valueText: `${formatCurrencySymbol(cur)}${total.toFixed(2)}`,
-          resetText: '',
-        });
-      }
-      return { id: 'deepseek', name: 'DeepSeek', lines };
-    }
+    return formatDshQuotaEntry({
+      status: 'ready',
+      wallets: Array.isArray(payload.wallets) ? payload.wallets : [],
+      bonusWallets: Array.isArray(payload.bonusWallets) ? payload.bonusWallets : [],
+    });
   }
 
-  // 2. Official DeepSeek API /user/balance: { is_available: true, balance_infos: [{ currency, total_balance }] }
-  if (Array.isArray(payload.balance_infos) && payload.balance_infos.length > 0) {
-    const lines = [];
-    for (let i = 0; i < payload.balance_infos.length; i += 1) {
-      const info = payload.balance_infos[i];
-      if (!info || typeof info !== 'object') continue;
-      const val = Number(info.total_balance);
-      if (!Number.isFinite(val)) continue;
-      lines.push({
-        label: '当前余额',
-        pct: null,
-        valueText: `${formatCurrencySymbol(info.currency)}${val.toFixed(2)}`,
-        resetText: '',
-      });
-    }
-    if (lines.length > 0) {
-      return { id: 'deepseek', name: 'DeepSeek', lines };
-    }
-  }
-
-  // 3. Direct simple shape: { balance: 12.34, currency?: 'CNY' }
+  // 3. 兼容直接余额字段 { balance: 12.34, currency?: 'CNY' }
   if (payload.balance !== undefined && payload.balance !== null) {
     const val = Number(payload.balance);
-    if (Number.isFinite(val)) {
+    if (Number.isFinite(val) && val >= 0) {
+      const cur = String(payload.currency || 'CNY').trim().toUpperCase() || 'CNY';
       return {
         id: 'deepseek',
-        name: 'DeepSeek',
+        name: 'DeepSeek Harness',
         lines: [
           {
             label: '当前余额',
             pct: null,
-            valueText: `${formatCurrencySymbol(payload.currency)}${val.toFixed(2)}`,
+            valueText: `${cur} ${val.toFixed(2)}`,
             resetText: '',
           },
         ],
@@ -536,60 +642,84 @@ function parseDeepSeekBalancePayload(payload) {
   return null;
 }
 
+function writeDshSnapshotAtomic(fsMod, filePath, sanitized) {
+  if (!fsMod || typeof filePath !== 'string' || filePath.length === 0 || !sanitized) return false;
+  const tempPath = `${filePath}.tmp`;
+  try {
+    fsMod.mkdirSync(path.dirname(filePath), { recursive: true });
+    const cleanSnapshot = {
+      schema: 1,
+      ts: sanitized.ts,
+      receivedAt: sanitized.receivedAt,
+      status: sanitized.status,
+      wallets: sanitized.wallets,
+      bonusWallets: sanitized.bonusWallets,
+    };
+    fsMod.writeFileSync(tempPath, `${JSON.stringify(cleanSnapshot, null, 2)}\n`, 'utf8');
+    fsMod.renameSync(tempPath, filePath);
+    return true;
+  } catch (_err) {
+    try {
+      if (typeof fsMod.unlinkSync === 'function') fsMod.unlinkSync(tempPath);
+    } catch (_cleanupErr) {
+      /* 忽略清理异常 */
+    }
+    return false;
+  }
+}
+
+function readDshSnapshotSafe(fsMod, filePath) {
+  if (!fsMod || typeof filePath !== 'string' || filePath.length === 0) return null;
+  try {
+    if (!fsMod.existsSync(filePath)) return null;
+    const raw = JSON.parse(fsMod.readFileSync(filePath, 'utf8'));
+    const fallbackNow =
+      raw && typeof raw.receivedAt === 'number' && Number.isFinite(raw.receivedAt) && raw.receivedAt > 0
+        ? raw.receivedAt
+        : raw && typeof raw.ts === 'number' && Number.isFinite(raw.ts) && raw.ts > 0
+        ? raw.ts
+        : 0;
+    if (fallbackNow <= 0) return null;
+    return validateAndSanitizeDshPushPayload(raw, fallbackNow);
+  } catch (_err) {
+    return null;
+  }
+}
+
+function isDshProcessRunning(processSnapshot) {
+  if (!processSnapshot || !processSnapshot.names) return false;
+  for (const name of processSnapshot.names) {
+    if (
+      name === 'deepseek harness.exe' ||
+      name === 'deepseek harness' ||
+      name === 'dsh.exe' ||
+      name === 'dsh'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isDshPushRecent(sanitized, nowMs) {
+  if (!sanitized || typeof sanitized.receivedAt !== 'number' || !Number.isFinite(sanitized.receivedAt)) {
+    return false;
+  }
+  const ageMs = nowMs - sanitized.receivedAt;
+  return ageMs >= -60000 && ageMs <= DSH_RECENT_WINDOW_MS;
+}
+
 async function probeDeepSeekHarness(deps) {
-  const { httpRequest, processSnapshot, timeoutMs, env, dshPort = 3080 } = deps;
+  const { fsMod, processSnapshot, nowMs, dshMemoryState, dshCachePath } = deps;
 
-  const hasDshProcess =
-    Boolean(processSnapshot && processSnapshot.names) &&
-    Array.from(processSnapshot.names).some((n) => n === 'dsh.exe' || n === 'dsh' || n.includes('deepseek'));
+  const state = dshMemoryState || readDshSnapshotSafe(fsMod, dshCachePath);
+  if (!state || state.status !== 'ready') return null;
 
-  // 1. 优先尝试 DeepSeek Harness 本地回环服务（仅 127.0.0.1）
-  const localPaths = ['/api/account/balance', '/account/balance', '/balance'];
-  for (let i = 0; i < localPaths.length; i += 1) {
-    try {
-      const res = await httpRequest({
-        protocol: 'http:',
-        hostname: '127.0.0.1',
-        port: dshPort,
-        path: localPaths[i],
-        method: 'GET',
-        timeoutMs: Math.min(timeoutMs, 800),
-      });
-      if (res && res.statusCode >= 200 && res.statusCode < 300 && typeof res.body === 'string') {
-        const parsed = parseDeepSeekBalancePayload(JSON.parse(res.body));
-        if (parsed) return parsed;
-      }
-    } catch (_err) {
-      if (i === 0) break; // 端口未监听时不再重复探测
-    }
-  }
+  const alive = isDshProcessRunning(processSnapshot);
+  const recent = isDshPushRecent(state, nowMs);
+  if (!alive && !recent) return null;
 
-  // 2. 仅当检测到 dsh 正在运行且本机环境变量配置了 DEEPSEEK_API_KEY 时读取官方余额接口（密钥仅内存使用）
-  const apiKey = env && typeof env.DEEPSEEK_API_KEY === 'string' ? env.DEEPSEEK_API_KEY.trim() : '';
-  if (hasDshProcess && apiKey.length > 0) {
-    try {
-      const res = await httpRequest({
-        protocol: 'https:',
-        hostname: 'api.deepseek.com',
-        port: 443,
-        path: '/user/balance',
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          Accept: 'application/json',
-        },
-        timeoutMs,
-      });
-      if (res && res.statusCode >= 200 && res.statusCode < 300 && typeof res.body === 'string') {
-        const parsed = parseDeepSeekBalancePayload(JSON.parse(res.body));
-        if (parsed) return parsed;
-      }
-    } catch (_err) {
-      /* 静默降级 */
-    }
-  }
-
-  return null;
+  return formatDshQuotaEntry(state);
 }
 
 // ======================== 本地 127.0.0.1 / JSON 兜底口 ========================
@@ -621,7 +751,7 @@ function sanitizeFallbackAgentEntry(raw, nowMs) {
   }
   if (cleanLines.length === 0) return null;
 
-  const defaultName = id === 'antigravity' ? '反重力' : id === 'codex' ? 'Codex' : 'DeepSeek';
+  const defaultName = id === 'antigravity' ? '反重力' : id === 'codex' ? 'Codex' : 'DeepSeek Harness';
   return {
     id,
     name: typeof raw.name === 'string' && raw.name.length > 0 ? raw.name.slice(0, 20) : defaultName,
@@ -710,7 +840,11 @@ class AgentQuotaService {
     this._cacheTtlMs =
       Number.isFinite(options.cacheTtlMs) && options.cacheTtlMs >= 0 ? options.cacheTtlMs : DEFAULT_CACHE_TTL_MS;
     this._env = options.env || process.env;
-    this._dshPort = Number.isSafeInteger(options.dshPort) ? options.dshPort : 3080;
+    this._dshCachePath =
+      typeof options.dshCachePath === 'string' && options.dshCachePath.length > 0
+        ? options.dshCachePath
+        : '';
+    this._dshState = null;
     this._fallbackJsonPath =
       typeof options.fallbackJsonPath === 'string'
         ? options.fallbackJsonPath
@@ -726,9 +860,37 @@ class AgentQuotaService {
     this._cachedAt = 0;
   }
 
+  setDshCachePath(cachePath) {
+    if (typeof cachePath === 'string' && cachePath.length > 0) {
+      this._dshCachePath = cachePath;
+    }
+  }
+
   clearCache() {
     this._cachedSnapshot = null;
     this._cachedAt = 0;
+  }
+
+  /**
+   * 接收并白名单校验来自本地 127.0.0.1 的 DeepSeek Harness 脱敏余额推送。
+   * 非法输入静默忽略且绝不污染内存或磁盘快照。
+   */
+  ingestDshPush(rawPayload, nowMs = this._now()) {
+    const sanitized = validateAndSanitizeDshPushPayload(rawPayload, nowMs);
+    if (!sanitized) {
+      return { ok: false, statusCode: 400 };
+    }
+    this._dshState = sanitized;
+    this._cachedSnapshot = null;
+    this._cachedAt = 0;
+    if (this._dshCachePath) {
+      writeDshSnapshotAtomic(this._fs, this._dshCachePath, sanitized);
+    }
+    return { ok: true, statusCode: 200, data: sanitized };
+  }
+
+  getDshState() {
+    return this._dshState || readDshSnapshotSafe(this._fs, this._dshCachePath);
   }
 
   /**
@@ -760,7 +922,8 @@ class AgentQuotaService {
       timeoutMs: this._timeoutMs,
       nowMs,
       env: this._env,
-      dshPort: this._dshPort,
+      dshMemoryState: this._dshState,
+      dshCachePath: this._dshCachePath,
       fallbackJsonPath: this._fallbackJsonPath,
       fallbackLoopbackUrl: this._fallbackLoopbackUrl,
     };
@@ -799,11 +962,114 @@ class AgentQuotaService {
   }
 }
 
+/**
+ * 创建轻量级本地回环接收服务：严格仅绑定 127.0.0.1，仅接受 POST /api/v1/quota/deepseek-harness，
+ * 限制请求体 <= 16KB，白名单校验后更新内存与快照，非法请求返回 HTTP 400 且静默忽略。
+ */
+function createDshLoopbackServer(options = {}) {
+  const { quotaService, httpMod = http } = options;
+  const server = httpMod.createServer((req, res) => {
+    const sendJson = (code, payload) => {
+      if (res.writableEnded) return;
+      res.writeHead(code, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
+      res.end(JSON.stringify(payload));
+    };
+
+    let pathname = '';
+    try {
+      pathname = new URL(req.url || '/', 'http://127.0.0.1').pathname;
+    } catch (_err) {
+      sendJson(400, { ok: false });
+      return;
+    }
+
+    if (pathname !== DSH_PUSH_PATH) {
+      sendJson(404, { ok: false });
+      return;
+    }
+
+    if (req.method !== 'POST') {
+      sendJson(405, { ok: false });
+      return;
+    }
+
+    const contentLengthHeader = req.headers && req.headers['content-length'];
+    if (contentLengthHeader !== undefined) {
+      const declaredLen = Number(contentLengthHeader);
+      if (Number.isFinite(declaredLen) && declaredLen > DSH_MAX_BODY_BYTES) {
+        sendJson(400, { ok: false });
+        req.resume();
+        return;
+      }
+    }
+
+    const chunks = [];
+    let totalBytes = 0;
+    let aborted = false;
+
+    req.on('data', (chunk) => {
+      if (aborted) return;
+      totalBytes += chunk.length;
+      if (totalBytes > DSH_MAX_BODY_BYTES) {
+        aborted = true;
+        sendJson(400, { ok: false });
+        req.resume();
+        return;
+      }
+      chunks.push(chunk);
+    });
+
+    req.on('error', () => {
+      if (!aborted) {
+        aborted = true;
+        sendJson(400, { ok: false });
+      }
+    });
+
+    req.on('end', () => {
+      if (aborted) return;
+      const rawText = Buffer.concat(chunks).toString('utf8');
+      let parsed;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch (_err) {
+        sendJson(400, { ok: false });
+        return;
+      }
+
+      if (!quotaService || typeof quotaService.ingestDshPush !== 'function') {
+        sendJson(500, { ok: false });
+        return;
+      }
+
+      const result = quotaService.ingestDshPush(parsed);
+      if (!result || !result.ok) {
+        sendJson(400, { ok: false });
+        return;
+      }
+
+      sendJson(200, { ok: true });
+    });
+  });
+
+  return server;
+}
+
 module.exports = {
   AgentQuotaService,
   WHITELIST_IDS,
+  DSH_DEFAULT_PORT,
+  DSH_PUSH_PATH,
+  DSH_MAX_BODY_BYTES,
+  DSH_RECENT_WINDOW_MS,
   formatResetCountdown,
   parseAntigravityQuotaResponse,
   extractCodexRateLimitsFromText,
   parseDeepSeekBalancePayload,
+  validateAndSanitizeDshPushPayload,
+  formatDshQuotaEntry,
+  createDshLoopbackServer,
 };

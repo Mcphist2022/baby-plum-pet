@@ -260,7 +260,10 @@
     const cancelTimerBtn = document.getElementById('btn-cancel-timer');
 
     const muteSwitchBtn = document.getElementById('toggle-mute');
+    const sfxVolumeRange = document.getElementById('range-sfx-volume');
+    const sfxVolumeValEl = document.getElementById('val-sfx-volume');
     const tearsSwitchBtn = document.getElementById('toggle-tears');
+    const coinDropSwitchBtn = document.getElementById('toggle-coin-drop');
     const hudSwitchBtn = document.getElementById('toggle-hud');
     const appVersionEl = document.getElementById('app-version');
     const safeQuitBtn = document.getElementById('btn-safe-quit');
@@ -269,8 +272,10 @@
       skin: 'classic',
       effectiveSkin: 'classic',
       scale: 2,
-      muted: true,
+      muted: false,
+      sfxVolume: 3,
       tearsEnabled: true,
+      coinDropEnabled: true,
       economy: {
         coins: 0,
         xp: 0,
@@ -309,7 +314,7 @@
     };
 
     const spriteLoader = ns.SpriteLoader ? new ns.SpriteLoader() : null;
-    const uiAudio = ns.AudioManager ? new ns.AudioManager({ muted: true }) : null;
+    const uiAudio = ns.AudioManager ? new ns.AudioManager({ muted: false, sfxVolume: 3 }) : null;
 
     const [initialState, assetBundle] = await Promise.all([
       bridge && typeof bridge.getState === 'function' ? bridge.getState().catch(() => null) : Promise.resolve(null),
@@ -324,6 +329,7 @@
 
     if (uiAudio) {
       uiAudio.setMuted(Boolean(state.muted));
+      uiAudio.setVolume(typeof state.sfxVolume === 'number' ? state.sfxVolume : 3);
       if (assetBundle && assetBundle.sfx) {
         await uiAudio.preloadFromBundle(assetBundle.sfx);
       }
@@ -345,7 +351,7 @@
         : ns.DEFAULT_SKINS_MANIFEST;
 
     if (spriteLoader && spriteLoader.images) {
-      injectIsaacUiSprites(spriteLoader.images, [muteSwitchBtn, tearsSwitchBtn, hudSwitchBtn]);
+      injectIsaacUiSprites(spriteLoader.images, [muteSwitchBtn, tearsSwitchBtn, coinDropSwitchBtn, hudSwitchBtn]);
     }
 
     const uiHeartsImg = spriteLoader && spriteLoader.images ? spriteLoader.images.uiHearts : null;
@@ -555,8 +561,13 @@
 
     // 4. 渲染只读状态快照
     function renderState() {
+      const normalizedVol =
+        typeof state.sfxVolume === 'number' && Number.isFinite(state.sfxVolume)
+          ? Math.min(10, Math.max(0, Math.round(state.sfxVolume)))
+          : 3;
       if (uiAudio) {
         uiAudio.setMuted(Boolean(state.muted));
+        uiAudio.setVolume(normalizedVol);
       }
 
       const skinId = state.skin || 'classic';
@@ -685,7 +696,14 @@
       }
 
       applySwitchUi(muteSwitchBtn, Boolean(state.muted));
+      if (sfxVolumeRange) {
+        sfxVolumeRange.value = String(normalizedVol);
+      }
+      if (sfxVolumeValEl) {
+        sfxVolumeValEl.textContent = `${normalizedVol} / 10`;
+      }
       applySwitchUi(tearsSwitchBtn, state.tearsEnabled !== false);
+      applySwitchUi(coinDropSwitchBtn, state.coinDropEnabled !== false);
       applySwitchUi(hudSwitchBtn, Boolean(state.hudVisible));
 
       if (appVersionEl && state.version) {
@@ -886,10 +904,36 @@
       });
     }
 
+    if (sfxVolumeRange) {
+      const handleVolumeInput = (shouldBeep) => {
+        const nextVol = Math.min(10, Math.max(0, Math.round(Number(sfxVolumeRange.value))));
+        state.sfxVolume = nextVol;
+        if (sfxVolumeValEl) {
+          sfxVolumeValEl.textContent = `${nextVol} / 10`;
+        }
+        if (uiAudio) {
+          uiAudio.setVolume(nextVol);
+          if (shouldBeep && !state.muted && nextVol > 0) {
+            playUiSfx('beep');
+          }
+        }
+        if (bridge) bridge.sendCommand('volume:set', nextVol);
+      };
+      sfxVolumeRange.addEventListener('input', () => handleVolumeInput(false));
+      sfxVolumeRange.addEventListener('change', () => handleVolumeInput(true));
+    }
+
     if (tearsSwitchBtn) {
       tearsSwitchBtn.addEventListener('click', () => {
         playUiSfx('beep');
         if (bridge) bridge.sendCommand('tears:set', !(state.tearsEnabled !== false));
+      });
+    }
+
+    if (coinDropSwitchBtn) {
+      coinDropSwitchBtn.addEventListener('click', () => {
+        playUiSfx('beep');
+        if (bridge) bridge.sendCommand('coin-drop:set', !(state.coinDropEnabled !== false));
       });
     }
 

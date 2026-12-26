@@ -26,12 +26,18 @@ const { PetStateMachine } = require('../src/pet/state_machine.js');
 const { Pomodoro } = require('../src/features/pomodoro.js');
 const { ContextMenu } = require('../src/features/context_menu.js');
 const { PassThroughController, createSafeFrameRunner, isPointInCircle } = require('../src/app.js');
+const http = require('node:http');
 const {
   AgentQuotaService,
+  DSH_PUSH_PATH,
+  DSH_MAX_BODY_BYTES,
+  DSH_RECENT_WINDOW_MS,
   formatResetCountdown,
   parseAntigravityQuotaResponse,
   extractCodexRateLimitsFromText,
   parseDeepSeekBalancePayload,
+  validateAndSanitizeDshPushPayload,
+  createDshLoopbackServer,
 } = require('../src/services/agent_quota.js');
 
 const ROOT = path.join(__dirname, '..');
@@ -727,7 +733,9 @@ test('M5.1-9 3-Agent 动态活跃采集服务（反重力/Codex/DeepSeek + 兜�
     fs.writeFileSync(path.join(codexSessDir, 'rollout-2026-12-26.jsonl.zst'), zstBuf);
 
     let capturedCsrfHeader = '';
+    const requestedPorts = [];
     const mockHttp = async (req) => {
+      requestedPorts.push(`${req.hostname}:${req.port}${req.path}`);
       if (req.hostname === '127.0.0.1' && req.port === 55555) {
         capturedCsrfHeader = req.headers['x-codeium-csrf-token'];
         return {
@@ -754,28 +762,50 @@ test('M5.1-9 3-Agent 动态活跃采集服务（反重力/Codex/DeepSeek + 兜�
           }),
         };
       }
-      if (req.hostname === '127.0.0.1' && req.port === 3080) {
-        return {
-          statusCode: 200,
-          body: JSON.stringify({ wallets: [{ currency: 'CNY', balance: 18.5 }], bonusWallets: [{ currency: 'CNY', balance: 2.0 }] }),
-        };
-      }
       throw new Error('ECONNREFUSED');
     };
 
+    const dshCachePath = path.join(tmpHome, 'dsh_quota_cache.json');
     const svcAll = new AgentQuotaService({
       homedir: tmpHome,
+      dshCachePath,
       now: () => fixedNow,
       isPidAlive: (pid) => pid === 4321,
       listProcessNames: async () => ({
-        names: new Set(['language_server_windows_x64.exe', 'dsh.exe']),
+        names: new Set(['language_server_windows_x64.exe', 'deepseek harness.exe']),
         pidsByName: new Map([['language_server_windows_x64.exe', new Set([4321])]]),
       }),
       httpRequest: mockHttp,
     });
 
+    // 通过本地脱敏推送写入 DSH 余额（附带恶意/敏感字段必须被严格丢弃）
+    const ingestRes = svcAll.ingestDshPush(
+      {
+        schema: 1,
+        ts: fixedNow,
+        status: 'ready',
+        wallets: [{ currency: 'CNY', balance: '18.50' }],
+        bonusWallets: [{ currency: 'CNY', balance: '2.00' }],
+        cookie: 'dsh-desktop-session=SECRET_SHOULD_DROP',
+        token: 'SECRET_TOKEN',
+        uid: 'user-12345',
+      },
+      fixedNow
+    );
+    assert.equal(ingestRes.ok, true);
+    assert.equal(ingestRes.statusCode, 200);
+    const savedSnapshotText = fs.readFileSync(dshCachePath, 'utf8');
+    assert.equal(savedSnapshotText.includes('SECRET_SHOULD_DROP'), false);
+    assert.equal(savedSnapshotText.includes('SECRET_TOKEN'), false);
+    assert.equal(savedSnapshotText.includes('user-12345'), false);
+
     const snap3 = await svcAll.getActiveAgents({ force: true });
     assert.equal(capturedCsrfHeader, SECRET_CSRF);
+    assert.equal(
+      requestedPorts.some((u) => u.includes(':3080') || u.includes('api.deepseek.com')),
+      false,
+      'AgentQuotaService must NEVER blindly probe port 3080 or direct DSH HTTP'
+    );
     assert.equal(JSON.stringify(snap3).includes(SECRET_CSRF), false, 'CSRF token must NEVER leak into snapshot');
     assert.deepEqual(
       snap3.agents.map((a) => a.id),
@@ -797,7 +827,8 @@ test('M5.1-9 3-Agent 动态活跃采集服务（反重力/Codex/DeepSeek + 兜�
     ]);
 
     const ds = snap3.agents[2];
-    assert.deepEqual(ds.lines, [{ label: '当前余额', pct: null, valueText: '¥20.50', resetText: '' }]);
+    assert.equal(ds.name, 'DeepSeek Harness');
+    assert.deepEqual(ds.lines, [{ label: '当前余额', pct: null, valueText: 'CNY 18.50 (+2.00)', resetText: '' }]);
     assert.equal(JSON.stringify(ds).includes('今日消耗'), false, 'DeepSeek must not fabricate daily usage');
 
     // 2. 动态活跃裁剪：仅 1 个活跃时数组长度严格为 1，绝不输出“未运行”占位行；全部离线时返回空数组 []
@@ -833,7 +864,7 @@ test('M5.1-9 3-Agent 动态活跃采集服务（反重力/Codex/DeepSeek + 兜�
         snapFb.agents.map((a) => a.id),
         ['deepseek']
       );
-      assert.equal(snapFb.agents[0].lines[0].valueText, '$9.90');
+      assert.equal(snapFb.agents[0].lines[0].valueText, 'USD 9.90');
     } finally {
       fs.rmSync(emptyHome, { recursive: true, force: true });
     }
@@ -958,4 +989,268 @@ test('M5.1-10 小羊皮纸容错/不阻塞交互、单帧异常不杀 rAF 主循
   assert.match(appJs, /bridge\.onParchmentClose/);
   assert.match(appJs, /bridge\.syncParchmentState/);
   assert.match(appJs, /createSafeFrameRunner/);
+});
+
+test('M5.2-1 coin_drop_enabled 关闭自动入账、热切清屏零吞币防重入账与 F9 HUD COINS: DROP / AUTO', () => {
+  const bus = new EventBus();
+  const sfxPlayed = [];
+  const configPatches = [];
+  bus.on('audio:play', (p) => sfxPlayed.push(p.name));
+  bus.on('config:change_request', (p) => configPatches.push(p.patch));
+
+  const menu = new ContextMenu({ eventBus: bus });
+  assert.equal(menu.dispatchAction('coin-drop:set', false), true);
+  assert.deepEqual(configPatches[0], { coin_drop_enabled: false });
+  assert.equal(menu.dispatchAction('volume:set', 7), true);
+  assert.deepEqual(configPatches[1], { sfx_volume: 7 });
+
+  const pool = new CoinPool({
+    eventBus: bus,
+    config: SKILLS_FILE.coins,
+    random: () => 0.01, // 命中 dime (10c)
+  });
+  const workArea = { x: 0, y: 0, width: 1280, height: 680 };
+  const viewport = { width: 1280, height: 720 };
+
+  // 1. 开启态在桌面生成 1 penny + 1 nickel + 1 dime + 1 枚正在播放 collect 动画的已拾取硬币
+  pool.spawnCoin({ originX: 400, originY: 300, targetX: 430, targetY: 300, kind: 'penny', workArea, viewport });
+  pool.spawnCoin({ originX: 400, originY: 300, targetX: 460, targetY: 300, kind: 'nickel', workArea, viewport });
+  pool.spawnCoin({ originX: 400, originY: 300, targetX: 490, targetY: 300, kind: 'dime', workArea, viewport });
+  pool.spawnCoin({ originX: 400, originY: 300, targetX: 520, targetY: 300, kind: 'dime', workArea, viewport });
+  for (let i = 0; i < 24; i += 1) pool.update(50);
+
+  // 先手动拾取第 4 枚（dime），使其进入 collect 动画态
+  const alreadyPicked = pool.collectCoinAt(520, 296, 2000);
+  assert.ok(alreadyPicked && alreadyPicked.kind === 'dime');
+  assert.equal(pool.getActiveCoinCount(), 4);
+
+  // 2. 热切关闭 coin_drop_enabled：drainUncollectedCoins 仅折算未拾取的 3 枚（1+5+10=16¢），跳过已 collect 的防重复入账，且立刻清屏
+  const sfxBeforeDrain = sfxPlayed.length;
+  const drained = pool.drainUncollectedCoins();
+  assert.equal(drained.count, 3);
+  assert.equal(drained.totalValue, 16);
+  assert.deepEqual(drained.byKind, { penny: 1, nickel: 1, dime: 1 });
+  assert.equal(pool.getActiveCoinCount(), 0);
+  assert.equal(pool.getHitTargets().length, 0);
+  assert.equal(sfxPlayed.length, sfxBeforeDrain, 'drainUncollectedCoins must not play drop/pickup SFX');
+
+  // 3. 关闭态自动入账：resolveCoinSpec 产出面额，不生成桌面实体、不播 penny_drop 音效、不生成飘字
+  let walletCoins = 0;
+  let coinDropEnabled = false;
+  const earnCalls = [];
+  const sfxBeforeAuto = sfxPlayed.length;
+  const handleSpawnCoin = (spec) => {
+    if (!coinDropEnabled) {
+      const resolved = pool.resolveCoinSpec(spec);
+      earnCalls.push(resolved);
+      walletCoins += resolved.value;
+      return;
+    }
+    pool.spawnCoin(Object.assign({}, spec, { workArea, viewport }));
+  };
+  handleSpawnCoin({ originX: 400, originY: 300, kind: 'penny', source: 'slam' });
+  handleSpawnCoin({ originX: 400, originY: 300, kind: 'nickel', source: 'spin' });
+  handleSpawnCoin({ originX: 400, originY: 300, allowHighTier: true, luck: 0, source: 'bounce' }); // random=0.01 -> dime
+  assert.equal(walletCoins, 16);
+  assert.deepEqual(
+    earnCalls.map((c) => [c.kind, c.value]),
+    [
+      ['penny', 1],
+      ['nickel', 5],
+      ['dime', 10],
+    ]
+  );
+  assert.equal(pool.getActiveCoinCount(), 0);
+  assert.equal(pool.getFloatSlots().filter((f) => f.active).length, 0);
+  assert.equal(sfxPlayed.length, sfxBeforeAuto, 'auto-credit must NOT play penny_drop SFX');
+
+  // 4. F9 调试 HUD 显示 COINS: DROP / COINS: AUTO
+  const texts = [];
+  const mockCtx = {
+    imageSmoothingEnabled: true,
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    font: '',
+    textBaseline: '',
+    fillRect() {},
+    strokeRect() {},
+    fillText(t) {
+      texts.push(t);
+    },
+    beginPath() {},
+    arc() {},
+    moveTo() {},
+    lineTo() {},
+    stroke() {},
+    fill() {},
+    setLineDash() {},
+    save() {},
+    restore() {},
+  };
+  const hud = new DebugHud({ initialVisible: true });
+  hud.render(mockCtx, { state: 'IDLE', passThroughMode: 'THROUGH', fps: 60, dpr: 1, coinDropEnabled: true });
+  assert.ok(texts.includes('COINS: DROP'), `expected COINS: DROP in ${JSON.stringify(texts)}`);
+  texts.length = 0;
+  hud.render(mockCtx, { state: 'IDLE', passThroughMode: 'THROUGH', fps: 60, dpr: 1, coinDropEnabled: false });
+  assert.ok(texts.includes('COINS: AUTO'), `expected COINS: AUTO in ${JSON.stringify(texts)}`);
+});
+
+test('M5.2-2 DeepSeek Harness 本地 127.0.0.1 回环推送服务：白名单校验、400 拒绝防污染、16KB 限流与羊皮纸动态显隐', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'baby-plum-dsh-loopback-'));
+  const cachePath = path.join(tmpDir, 'dsh_quota_cache.json');
+  let nowMs = 1790000000000;
+  let dshAlive = false;
+
+  const svc = new AgentQuotaService({
+    homedir: tmpDir,
+    dshCachePath: cachePath,
+    now: () => nowMs,
+    isPidAlive: () => false,
+    listProcessNames: async () => ({
+      names: dshAlive ? new Set(['deepseek harness.exe']) : new Set(),
+      pidsByName: new Map(),
+    }),
+    httpRequest: async () => {
+      throw new Error('should not make outbound http requests');
+    },
+  });
+
+  const server = createDshLoopbackServer({ quotaService: svc });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+
+  const postJson = (reqPath, rawBody, method = 'POST') =>
+    new Promise((resolve, reject) => {
+      const bodyBuf = Buffer.isBuffer(rawBody) ? rawBody : Buffer.from(String(rawBody), 'utf8');
+      const req = http.request(
+        {
+          hostname: '127.0.0.1',
+          port,
+          path: reqPath,
+          method,
+          headers: {
+            'Content-Type': 'application/json',
+            'Content-Length': bodyBuf.length,
+          },
+        },
+        (res) => {
+          const chunks = [];
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () => resolve({ statusCode: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
+        }
+      );
+      req.on('error', reject);
+      if (method === 'POST') req.write(bodyBuf);
+      req.end();
+    });
+
+  try {
+    // 1. 合法推送（含敏感多余字段）-> HTTP 200，脱敏落盘，羊皮纸在 5 分钟内无需进程存活即可显示
+    const validRes = await postJson(
+      DSH_PUSH_PATH,
+      JSON.stringify({
+        schema: 1,
+        ts: nowMs,
+        status: 'ready',
+        wallets: [
+          { currency: 'CNY', balance: '12.34' },
+          { currency: 'USD', balance: '5.00' },
+        ],
+        bonusWallets: [{ currency: 'CNY', balance: '0.00' }],
+        cookie: 'dsh-desktop-session=TOP_SECRET',
+        token: 'Bearer_SECRET',
+        uid: 'uid_secret_999',
+      })
+    );
+    assert.equal(validRes.statusCode, 200);
+    assert.equal(fs.existsSync(cachePath), true);
+    const cacheText = fs.readFileSync(cachePath, 'utf8');
+    assert.equal(cacheText.includes('TOP_SECRET'), false);
+    assert.equal(cacheText.includes('Bearer_SECRET'), false);
+    assert.equal(cacheText.includes('uid_secret_999'), false);
+
+    const snapFresh = await svc.getActiveAgents({ force: true });
+    assert.deepEqual(
+      snapFresh.agents.map((a) => a.id),
+      ['deepseek']
+    );
+    assert.deepEqual(snapFresh.agents[0].lines, [
+      { label: '当前余额', pct: null, valueText: 'CNY 12.34', resetText: '' },
+      { label: '当前余额', pct: null, valueText: 'USD 5.00', resetText: '' },
+    ]);
+
+    // 2. 非法 JSON / 缺必填字段 / 非数字余额 / 错误 schema / 超 16KB -> 全部返回 HTTP 400 且不污染既有状态与快照
+    const badPayloads = [
+      '{not-json',
+      JSON.stringify({ schema: 2, ts: nowMs, status: 'ready', wallets: [{ currency: 'CNY', balance: '1.00' }] }),
+      JSON.stringify({ schema: 1, status: 'ready', wallets: [{ currency: 'CNY', balance: '1.00' }] }),
+      JSON.stringify({ schema: 1, ts: nowMs, status: 'ready' }),
+      JSON.stringify({ schema: 1, ts: nowMs, status: 'ready', wallets: [{ currency: 'CNY', balance: 'abc' }] }),
+      JSON.stringify({ schema: 1, ts: nowMs, status: 'ready', wallets: [{ currency: 'CNY', balance: '-1.00' }] }),
+      JSON.stringify({ schema: 1, ts: nowMs, status: 'ready', wallets: [{ currency: 'CNY', balance: 12.34 }] }),
+      JSON.stringify({ schema: 1, ts: nowMs, status: 'ready', wallets: [{ currency: 'CNY', balance: '1.00' }], pad: 'x'.repeat(DSH_MAX_BODY_BYTES + 100) }),
+    ];
+    for (const bad of badPayloads) {
+      const r = await postJson(DSH_PUSH_PATH, bad);
+      assert.equal(r.statusCode, 400, `expected 400 for payload length=${bad.length}`);
+    }
+    assert.equal((await postJson('/api/v1/other', '{}')).statusCode, 404);
+    assert.equal((await postJson(DSH_PUSH_PATH, '', 'GET')).statusCode, 405);
+
+    // 校验状态与快照未被 400 请求污染
+    const snapAfterBad = await svc.getActiveAgents({ force: true });
+    assert.equal(snapAfterBad.agents.length, 1);
+    assert.equal(snapAfterBad.agents[0].lines[0].valueText, 'CNY 12.34');
+
+    // 3. 超过 5 分钟且 DeepSeek Harness.exe 未运行 -> 不渲染 DeepSeek 栏，绝无“未运行”占位
+    nowMs += DSH_RECENT_WINDOW_MS + 1000;
+    dshAlive = false;
+    const snapStaleOffline = await svc.getActiveAgents({ force: true });
+    assert.deepEqual(snapStaleOffline.agents, []);
+    assert.equal(JSON.stringify(snapStaleOffline).includes('未运行'), false);
+
+    // 4. 超过 5 分钟但 DeepSeek Harness.exe 存活 -> 从新实例（冷启动仅靠磁盘快照兜底）仍正常渲染余额
+    dshAlive = true;
+    const coldRestartSvc = new AgentQuotaService({
+      homedir: tmpDir,
+      dshCachePath: cachePath,
+      now: () => nowMs,
+      isPidAlive: () => false,
+      listProcessNames: async () => ({
+        names: new Set(['deepseek harness.exe']),
+        pidsByName: new Map(),
+      }),
+    });
+    const snapFromDiskFallback = await coldRestartSvc.getActiveAgents({ force: true });
+    assert.deepEqual(
+      snapFromDiskFallback.agents.map((a) => a.id),
+      ['deepseek']
+    );
+    assert.equal(snapFromDiskFallback.agents[0].lines[0].valueText, 'CNY 12.34');
+
+    // 5. status 非 ready（例如 unavailable）即使进程存活也不渲染
+    const nonReadyRes = await postJson(
+      DSH_PUSH_PATH,
+      JSON.stringify({ schema: 1, ts: nowMs, status: 'unavailable', wallets: [], bonusWallets: [] })
+    );
+    assert.equal(nonReadyRes.statusCode, 200);
+    const snapNonReady = await svc.getActiveAgents({ force: true });
+    assert.deepEqual(snapNonReady.agents, []);
+
+    // 6. 静态安全核查：agent_quota.js 不含盲猜 DSH 端口或直连 DSH HTTP/凭据文件；main.js 仅绑定 127.0.0.1 且退出关闭 server
+    const quotaSrc = fs.readFileSync(path.join(ROOT, 'src', 'services', 'agent_quota.js'), 'utf8');
+    assert.equal(quotaSrc.includes('3080'), false, 'agent_quota.js must not hardcode port 3080');
+    assert.equal(quotaSrc.includes('/api/account/balance'), false);
+    assert.equal(quotaSrc.includes('api.deepseek.com'), false);
+    assert.equal(quotaSrc.includes('.credentials.yaml'), false);
+
+    const mainSrc = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+    assert.match(mainSrc, /server\.listen\(port,\s*'127\.0\.0\.1'\)/);
+    assert.match(mainSrc, /stopDshLoopbackServer\(\)/);
+    assert.equal(validateAndSanitizeDshPushPayload(null), null);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

@@ -346,10 +346,18 @@
       document.fonts.load('12px "IsaacPixelCJK"').catch(() => {});
     }
 
-    // 初始化音频模块并预解码已存在的原版音效槽位（默认静音，缺配置安全回退 true，已有配置尊重用户选择）
+    // 初始化音频模块并预解码已存在的原版音效槽位（纯初始默认取消静音 + 3 档柔和降音，已有配置尊重用户选择）
+    const normalizeSfxVolume =
+      typeof ns.normalizeSfxVolume === 'function'
+        ? ns.normalizeSfxVolume
+        : (val, fallback = 3) =>
+            typeof val === 'number' && Number.isFinite(val)
+              ? Math.min(10, Math.max(0, Math.round(val)))
+              : fallback;
     const initialMuted =
-      userConfig && typeof userConfig.muted === 'boolean' ? userConfig.muted : true;
-    const audioManager = new ns.AudioManager({ muted: initialMuted });
+      userConfig && typeof userConfig.muted === 'boolean' ? userConfig.muted : false;
+    const initialSfxVolume = normalizeSfxVolume(userConfig && userConfig.sfx_volume, 3);
+    const audioManager = new ns.AudioManager({ muted: initialMuted, sfxVolume: initialSfxVolume });
     if (assetBundle && assetBundle.sfx) {
       await audioManager.preloadFromBundle(assetBundle.sfx);
     }
@@ -359,8 +367,11 @@
       hasSprite
     );
     let muted = initialMuted;
+    let sfxVolume = initialSfxVolume;
     let tearsEnabled =
       userConfig && typeof userConfig.tears_enabled === 'boolean' ? userConfig.tears_enabled : true;
+    let coinDropEnabled =
+      userConfig && typeof userConfig.coin_drop_enabled === 'boolean' ? userConfig.coin_drop_enabled : true;
     let configuredSkin = normalizeSkin(userConfig && userConfig.skin);
     let activeSkin =
       typeof spriteLoader.resolveSkinId === 'function'
@@ -633,7 +644,20 @@
         bulletPool.spawnSmokeBurst(spec);
       },
       onSpawnCoin: (spec) => {
-        if (!coinPool || !spec || fluteMode.isSpared()) return;
+        if (!spec || fluteMode.isSpared()) return;
+        if (!coinDropEnabled) {
+          const resolved = coinPool
+            ? coinPool.resolveCoinSpec(Object.assign({}, spec, { luck: getEffectiveLuck() }))
+            : { kind: spec.kind === 'dime' || spec.kind === 'nickel' ? spec.kind : 'penny', value: 1 };
+          if (bridge && typeof bridge.earnCoins === 'function') {
+            bridge.earnCoins({
+              source: 'auto',
+              kind: resolved.kind,
+            });
+          }
+          return;
+        }
+        if (!coinPool) return;
         coinPool.spawnCoin(
           Object.assign({}, spec, {
             workArea,
@@ -743,7 +767,9 @@
         effectiveSkin: activeSkin,
         scale: metrics.scale,
         muted,
+        sfxVolume,
         tearsEnabled,
+        coinDropEnabled,
         hudVisible: debugHud.isVisible(),
         petState: stateMachine.getState(),
         stateLabel: stateMachine.getStateLabel(),
@@ -1152,10 +1178,30 @@
           muted = patch.muted;
           audioManager.setMuted(muted);
         }
+        if (typeof patch.sfx_volume === 'number' && Number.isFinite(patch.sfx_volume)) {
+          sfxVolume = normalizeSfxVolume(patch.sfx_volume, sfxVolume);
+          audioManager.setVolume(sfxVolume);
+        }
         if (typeof patch.tears_enabled === 'boolean') {
           tearsEnabled = patch.tears_enabled;
           if (!tearsEnabled) {
             bulletPool.clearTears();
+          }
+        }
+        if (typeof patch.coin_drop_enabled === 'boolean') {
+          const prevCoinDrop = coinDropEnabled;
+          coinDropEnabled = patch.coin_drop_enabled;
+          if (prevCoinDrop && !coinDropEnabled && coinPool) {
+            const drained = coinPool.drainUncollectedCoins();
+            passThrough.evaluate(mouse, getActiveHitTargets());
+            if (drained.count > 0 && bridge && typeof bridge.earnCoins === 'function') {
+              bridge.earnCoins({
+                source: 'flush',
+                penny: drained.byKind.penny,
+                nickel: drained.byKind.nickel,
+                dime: drained.byKind.dime,
+              });
+            }
           }
         }
         if (VALID_SCALES.includes(patch.scale) && patch.scale !== metrics.scale) {
@@ -1171,7 +1217,9 @@
           config: {
             scale: metrics.scale,
             muted,
+            sfx_volume: sfxVolume,
             tears_enabled: tearsEnabled,
+            coin_drop_enabled: coinDropEnabled,
             skin: configuredSkin,
             position: { x: Math.round(anchor.x), y: Math.round(anchor.y) },
           },
@@ -1253,7 +1301,9 @@
           {
             scale: metrics.scale,
             muted,
+            sfx_volume: sfxVolume,
             tears_enabled: tearsEnabled,
+            coin_drop_enabled: coinDropEnabled,
             skin: configuredSkin,
             position: { x: Math.round(anchor.x), y: Math.round(anchor.y) },
           },
@@ -1473,7 +1523,9 @@
         fps: currentFps,
         dpr: viewport.dpr,
         muted,
+        sfxVolume,
         tearsEnabled,
+        coinDropEnabled,
         pomodoro: pomodoro.getStatus(now),
         viewport: { width: viewport.width, height: viewport.height },
         workArea,

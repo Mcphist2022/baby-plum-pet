@@ -261,7 +261,38 @@
                     <span class="row-cursor" aria-hidden="true"></span>
                     静音模式
                   </span>
-                  <button id="toggle-mute" class="isaac-switch" type="button" role="switch" aria-checked="true" aria-label="静音模式">
+                  <button id="toggle-mute" class="isaac-switch" type="button" role="switch" aria-checked="false" aria-label="静音模式">
+                    <span class="switch-sprite" aria-hidden="true"></span>
+                    <span class="switch-fallback">OFF</span>
+                  </button>
+                </div>
+                <div class="setting-divider"></div>
+                <div class="setting-row">
+                  <span class="setting-label">
+                    <span class="row-cursor" aria-hidden="true"></span>
+                    音效音量
+                  </span>
+                  <div class="volume-control">
+                    <input
+                      id="range-sfx-volume"
+                      class="volume-range"
+                      type="range"
+                      min="0"
+                      max="10"
+                      step="1"
+                      value="3"
+                      aria-label="音效音量"
+                    />
+                    <span id="val-sfx-volume" class="mono-meta volume-value">3 / 10</span>
+                  </div>
+                </div>
+                <div class="setting-divider"></div>
+                <div class="setting-row">
+                  <span class="setting-label">
+                    <span class="row-cursor" aria-hidden="true"></span>
+                    泪弹特效
+                  </span>
+                  <button id="toggle-tears" class="isaac-switch on" type="button" role="switch" aria-checked="true" aria-label="泪弹特效">
                     <span class="switch-sprite" aria-hidden="true"></span>
                     <span class="switch-fallback">ON</span>
                   </button>
@@ -270,9 +301,9 @@
                 <div class="setting-row">
                   <span class="setting-label">
                     <span class="row-cursor" aria-hidden="true"></span>
-                    泪弹特效
+                    桌面掉币
                   </span>
-                  <button id="toggle-tears" class="isaac-switch" type="button" role="switch" aria-checked="true" aria-label="泪弹特效">
+                  <button id="toggle-coin-drop" class="isaac-switch on" type="button" role="switch" aria-checked="true" aria-label="桌面掉币">
                     <span class="switch-sprite" aria-hidden="true"></span>
                     <span class="switch-fallback">ON</span>
                   </button>

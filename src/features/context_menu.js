@@ -56,7 +56,7 @@
     buildMenuDescriptor(state = {}) {
       const safeScale = VALID_SCALES.includes(state.scale) ? state.scale : 2;
       const safeSkin = VALID_SKINS.includes(state.skin) ? state.skin : 'classic';
-      const safeMuted = typeof state.muted === 'boolean' ? state.muted : true;
+      const safeMuted = typeof state.muted === 'boolean' ? state.muted : false;
       const pomo = state.pomodoroStatus && typeof state.pomodoroStatus === 'object' ? state.pomodoroStatus : {};
       return {
         scale: safeScale,
@@ -119,10 +119,32 @@
           return true;
         }
 
+        case 'volume:set': {
+          const vol = Number(value);
+          if (!Number.isFinite(vol)) return false;
+          const clamped = Math.min(10, Math.max(0, Math.round(vol)));
+          this._eventBus.emit('config:change_request', {
+            patch: { sfx_volume: clamped },
+            immediate: true,
+            timestamp: ts,
+          });
+          return true;
+        }
+
         case 'tears:set': {
           const tearsEnabled = Boolean(value);
           this._eventBus.emit('config:change_request', {
             patch: { tears_enabled: tearsEnabled },
+            immediate: true,
+            timestamp: ts,
+          });
+          return true;
+        }
+
+        case 'coin-drop:set': {
+          const coinDropEnabled = Boolean(value);
+          this._eventBus.emit('config:change_request', {
+            patch: { coin_drop_enabled: coinDropEnabled },
             immediate: true,
             timestamp: ts,
           });

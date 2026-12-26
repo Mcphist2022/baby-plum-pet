@@ -25,9 +25,41 @@
     root.BabyPlum = root.BabyPlum || {};
     root.BabyPlum.AudioManager = api.AudioManager;
     root.BabyPlum.audio = api.audio;
+    root.BabyPlum.DEFAULT_SFX_VOLUME = api.DEFAULT_SFX_VOLUME;
+    root.BabyPlum.MIN_SFX_VOLUME = api.MIN_SFX_VOLUME;
+    root.BabyPlum.MAX_SFX_VOLUME = api.MAX_SFX_VOLUME;
+    root.BabyPlum.normalizeSfxVolume = api.normalizeSfxVolume;
+    root.BabyPlum.computeSfxGain = api.computeSfxGain;
   }
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
+
+  const DEFAULT_SFX_VOLUME = 3;
+  const MIN_SFX_VOLUME = 0;
+  const MAX_SFX_VOLUME = 10;
+
+  function normalizeSfxVolume(value, fallback = DEFAULT_SFX_VOLUME) {
+    const safeFallback =
+      typeof fallback === 'number' && Number.isFinite(fallback)
+        ? Math.min(MAX_SFX_VOLUME, Math.max(MIN_SFX_VOLUME, Math.round(fallback)))
+        : DEFAULT_SFX_VOLUME;
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      return safeFallback;
+    }
+    return Math.min(MAX_SFX_VOLUME, Math.max(MIN_SFX_VOLUME, Math.round(value)));
+  }
+
+  /**
+   * 柔和响度曲线：muted 或 0 档输出 0，其余档位按 (vol/10)^1.25 * 0.95（保留 3 位小数）压制原版 0 dBFS WAV。
+   * @param {number} sfxVolume 0~10
+   * @param {boolean} [muted=false]
+   * @returns {number}
+   */
+  function computeSfxGain(sfxVolume, muted = false) {
+    const vol = normalizeSfxVolume(sfxVolume, DEFAULT_SFX_VOLUME);
+    if (Boolean(muted) || vol === 0) return 0;
+    return Number((Math.pow(vol / 10, 1.25) * 0.95).toFixed(3));
+  }
 
   function defaultAudioFactory(src) {
     if (typeof Audio === 'undefined') return null;
@@ -86,14 +118,18 @@
      * @param {string} [options.basePath='assets/sfx/'] 音效目录前缀
      * @param {(src: string) => object|null} [options.audioFactory] 音频实例工厂（需提供 play()）
      * @param {() => object|null} [options.audioContextFactory] Web Audio Context 工厂（低延迟模式）
-     * @param {boolean} [options.muted=true]
+     * @param {boolean} [options.muted=false]
+     * @param {number} [options.sfxVolume=3] 0~10 整数音效音量档位
+     * @param {number} [options.volume] sfxVolume 别名
      */
     constructor(options = {}) {
       const {
         basePath = 'assets/sfx/',
         audioFactory = null,
         audioContextFactory = null,
-        muted = true,
+        muted = false,
+        sfxVolume,
+        volume,
       } = options;
 
       this.basePath = basePath.endsWith('/') ? basePath : `${basePath}/`;
@@ -101,6 +137,8 @@
       this._audioContextFactory =
         typeof audioContextFactory === 'function' ? audioContextFactory : defaultAudioContextFactory;
       this._muted = Boolean(muted);
+      const rawVolume = sfxVolume !== undefined ? sfxVolume : volume;
+      this._sfxVolume = normalizeSfxVolume(rawVolume, DEFAULT_SFX_VOLUME);
       /** @type {Map<string, string>} */
       this._files = new Map();
       /** @type {Map<string, object>} */
@@ -125,7 +163,7 @@
         this._audioCtx = ctx;
         if (typeof ctx.createGain === 'function' && ctx.destination) {
           const gain = ctx.createGain();
-          gain.gain.value = this._muted ? 0 : 1;
+          gain.gain.value = this.getGain();
           gain.connect(ctx.destination);
           this._masterGain = gain;
         }
@@ -133,6 +171,27 @@
       } catch (_error) {
         return null;
       }
+    }
+
+    _applyOutputGain() {
+      const gain = this.getGain();
+      if (this._masterGain && this._masterGain.gain) {
+        try {
+          this._masterGain.gain.value = gain;
+        } catch (_error) {
+          /* 忽略 */
+        }
+      }
+      for (const instance of this._cache.values()) {
+        try {
+          if (instance && typeof instance === 'object' && 'volume' in instance) {
+            instance.volume = gain;
+          }
+        } catch (_error) {
+          /* 部分 mock 实例只读或无 volume 属性时忽略 */
+        }
+      }
+      return gain;
     }
 
     /**
@@ -265,7 +324,16 @@
       return this._muted;
     }
 
+    getVolume() {
+      return this._sfxVolume;
+    }
+
+    getGain() {
+      return computeSfxGain(this._sfxVolume, this._muted);
+    }
+
     /**
+     * 独立于 sfxVolume 控制静音开关（静音时不改写 sfxVolume 数值）。
      * @param {boolean} muted
      * @returns {boolean}
      */
@@ -273,14 +341,25 @@
       const next = Boolean(muted);
       if (next && !this._muted) this.stopAll();
       this._muted = next;
-      if (this._masterGain && this._masterGain.gain) {
-        try {
-          this._masterGain.gain.value = next ? 0 : 1;
-        } catch (_error) {
-          /* 忽略 */
-        }
-      }
+      this._applyOutputGain();
       return this._muted;
+    }
+
+    /**
+     * 设置 0~10 整数音效音量档位（独立于 muted 状态）。
+     * @param {number} volume
+     * @returns {number}
+     */
+    setVolume(volume) {
+      const next = normalizeSfxVolume(volume, this._sfxVolume);
+      const prevGain = this.getGain();
+      this._sfxVolume = next;
+      const nextGain = this.getGain();
+      if (nextGain === 0 && prevGain > 0) {
+        this.stopAll();
+      }
+      this._applyOutputGain();
+      return this._sfxVolume;
     }
 
     /**
@@ -298,6 +377,11 @@
       try {
         const instance = this._audioFactory(src);
         if (!instance || typeof instance.play !== 'function') return false;
+        try {
+          if ('volume' in instance) instance.volume = this.getGain();
+        } catch (_volErr) {
+          /* 忽略只读 volume */
+        }
         this._cache.set(name, instance);
         return true;
       } catch (_error) {
@@ -339,7 +423,8 @@
      * @returns {boolean} 是否成功发起播放
      */
     play(name) {
-      if (this._muted) return false;
+      const gain = this.getGain();
+      if (this._muted || gain <= 0) return false;
 
       // 1. 优先走预解码 Web Audio Buffer（并发叠音零延迟）
       if (this._decodedBuffers.has(name)) {
@@ -356,6 +441,12 @@
           instance = this._cache.get(name);
         }
         if (!instance || typeof instance.play !== 'function') return false;
+
+        try {
+          if ('volume' in instance) instance.volume = gain;
+        } catch (_volErr) {
+          /* 忽略只读 volume */
+        }
 
         try {
           if (typeof instance.currentTime === 'number' && instance.currentTime > 0 && instance.paused === false) {
@@ -411,5 +502,13 @@
   // 默认单例未注册任何音效：assets/sfx/ 为空时 play() 全部静默返回 false。
   const audio = new AudioManager();
 
-  return { AudioManager, audio };
+  return {
+    DEFAULT_SFX_VOLUME,
+    MIN_SFX_VOLUME,
+    MAX_SFX_VOLUME,
+    normalizeSfxVolume,
+    computeSfxGain,
+    AudioManager,
+    audio,
+  };
 });

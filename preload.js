@@ -119,7 +119,7 @@ const babyPlumApi = Object.freeze({
 
   /**
    * 请求主进程将白名单配置补丁原子落盘到 config.json。
-   * @param {{ scale?: number, muted?: boolean, skin?: string, position?: { x: number, y: number } | null }} patch
+   * @param {{ scale?: number, muted?: boolean, sfx_volume?: number, tears_enabled?: boolean, coin_drop_enabled?: boolean, skin?: string, position?: { x: number, y: number } | null }} patch
    * @returns {Promise<object|null>}
    */
   saveConfig(patch) {
@@ -131,8 +131,14 @@ const babyPlumApi = Object.freeze({
     if (typeof patch.muted === 'boolean') {
       safePatch.muted = patch.muted;
     }
+    if (typeof patch.sfx_volume === 'number' && Number.isFinite(patch.sfx_volume)) {
+      safePatch.sfx_volume = Math.min(10, Math.max(0, Math.round(patch.sfx_volume)));
+    }
     if (typeof patch.tears_enabled === 'boolean') {
       safePatch.tears_enabled = patch.tears_enabled;
+    }
+    if (typeof patch.coin_drop_enabled === 'boolean') {
+      safePatch.coin_drop_enabled = patch.coin_drop_enabled;
     }
     if (typeof patch.skin === 'string' && VALID_SKINS.includes(patch.skin)) {
       safePatch.skin = patch.skin;
@@ -154,14 +160,24 @@ const babyPlumApi = Object.freeze({
   },
 
   /**
-   * 向主进程单一账本上报硬币拾取或定时完成发币事件（由主进程校验金额并原子落盘）。
-   * @param {{ source: 'pickup' | 'timer', kind?: string, mode?: string, minutes?: number | null }} payload
+   * 向主进程单一账本上报硬币拾取、关闭掉币时的自动入账/清屏折算或定时完成发币事件（由主进程校验金额并原子落盘）。
+   * @param {{ source: 'pickup' | 'auto' | 'flush' | 'timer', kind?: string, penny?: number, nickel?: number, dime?: number, mode?: string, minutes?: number | null }} payload
    */
   earnCoins(payload) {
     if (!payload || typeof payload !== 'object') return;
-    if (payload.source === 'pickup') {
+    if (payload.source === 'pickup' || payload.source === 'auto') {
       const kind = typeof payload.kind === 'string' && VALID_COIN_KINDS.includes(payload.kind) ? payload.kind : 'penny';
-      ipcRenderer.send(CHANNELS.ECONOMY_EARN, { source: 'pickup', kind });
+      ipcRenderer.send(CHANNELS.ECONOMY_EARN, { source: payload.source, kind });
+      return;
+    }
+    if (payload.source === 'flush') {
+      const clampCount = (n) => (Number.isSafeInteger(n) && n > 0 ? Math.min(24, n) : 0);
+      const penny = clampCount(payload.penny);
+      const nickel = clampCount(payload.nickel);
+      const dime = clampCount(payload.dime);
+      if (penny + nickel + dime > 0) {
+        ipcRenderer.send(CHANNELS.ECONOMY_EARN, { source: 'flush', penny, nickel, dime });
+      }
       return;
     }
     if (payload.source === 'timer') {
@@ -221,8 +237,13 @@ const babyPlumApi = Object.freeze({
           ? snapshot.effectiveSkin
           : 'classic',
       scale: VALID_SCALES.includes(snapshot.scale) ? snapshot.scale : 2,
-      muted: typeof snapshot.muted === 'boolean' ? snapshot.muted : true,
+      muted: typeof snapshot.muted === 'boolean' ? snapshot.muted : false,
+      sfxVolume:
+        typeof snapshot.sfxVolume === 'number' && Number.isFinite(snapshot.sfxVolume)
+          ? Math.min(10, Math.max(0, Math.round(snapshot.sfxVolume)))
+          : 3,
       tearsEnabled: typeof snapshot.tearsEnabled === 'boolean' ? snapshot.tearsEnabled : true,
+      coinDropEnabled: typeof snapshot.coinDropEnabled === 'boolean' ? snapshot.coinDropEnabled : true,
       hudVisible: Boolean(snapshot.hudVisible),
       petState: typeof snapshot.petState === 'string' ? snapshot.petState : 'idle',
       stateLabel: typeof snapshot.stateLabel === 'string' ? snapshot.stateLabel : 'IDLE',
@@ -261,7 +282,7 @@ const babyPlumApi = Object.freeze({
     ipcRenderer.send(CHANNELS.SHOW_CONTEXT_MENU, {
       scale: VALID_SCALES.includes(descriptor.scale) ? descriptor.scale : 2,
       skin: typeof descriptor.skin === 'string' && VALID_SKINS.includes(descriptor.skin) ? descriptor.skin : 'classic',
-      muted: typeof descriptor.muted === 'boolean' ? descriptor.muted : true,
+      muted: typeof descriptor.muted === 'boolean' ? descriptor.muted : false,
       isSpared: Boolean(descriptor.isSpared),
       pomodoroRunning: Boolean(descriptor.pomodoroRunning),
       pomodoroMode: typeof descriptor.pomodoroMode === 'string' ? descriptor.pomodoroMode : null,

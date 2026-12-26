@@ -336,10 +336,16 @@
       const pomo = snapshot.pomodoro && typeof snapshot.pomodoro === 'object' ? snapshot.pomodoro : null;
       const petScale = pet && Number.isFinite(pet.scale) ? pet.scale : 2;
       const petSkin = typeof snapshot.skin === 'string' && snapshot.skin.length > 0 ? snapshot.skin : 'classic';
-      const mutedVal = typeof snapshot.muted === 'boolean' ? snapshot.muted : true;
+      const mutedVal = typeof snapshot.muted === 'boolean' ? snapshot.muted : false;
       const mutedText = mutedVal ? 'ON' : 'OFF';
+      const sfxVol =
+        typeof snapshot.sfxVolume === 'number' && Number.isFinite(snapshot.sfxVolume)
+          ? Math.min(10, Math.max(0, Math.round(snapshot.sfxVolume)))
+          : 3;
       const tearsVal = typeof snapshot.tearsEnabled === 'boolean' ? snapshot.tearsEnabled : true;
       const tearsText = tearsVal ? 'ON' : 'OFF';
+      const coinDropVal = typeof snapshot.coinDropEnabled === 'boolean' ? snapshot.coinDropEnabled : true;
+      const coinDropText = coinDropVal ? 'DROP' : 'AUTO';
 
       const headerLines = [
         { text: 'BABY PLUM DEBUG HUD [F9]', color: '#f8fafc', bold: true },
@@ -356,11 +362,15 @@
           color: bulletAtCap ? '#fb7185' : '#fda4af',
           bold: bulletAtCap,
         },
-        { text: `STAINS  : ${activeStains}   SCALE: ${petScale}x   MUTE: ${mutedText}`, color: '#fca5a5' },
+        { text: `STAINS  : ${activeStains}   SCALE: ${petScale}x   MUTE: ${mutedText} (${sfxVol}/10)`, color: '#fca5a5' },
         { text: `SKIN    : ${petSkin}   TEARS: ${tearsText}`, color: tearsVal ? '#d8b4fe' : '#94a3b8' },
         {
           text: `COINS   : ${Number.isFinite(snapshot.walletCoins) ? snapshot.walletCoins : 0}c  GROUND: ${Array.isArray(snapshot.coinTargets) ? snapshot.coinTargets.length : 0}`,
           color: '#fde047',
+        },
+        {
+          text: `COINS: ${coinDropText}`,
+          color: coinDropVal ? '#fde047' : '#38bdf8',
         },
         { text: `FPS     : ${fps.toFixed(1)}`, color: '#e2e8f0' },
         { text: `DPR     : ${dpr.toFixed(2)} (${Math.round(dpr * 100)}%)`, color: '#e2e8f0' },

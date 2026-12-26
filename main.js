@@ -40,8 +40,13 @@ if (app && typeof app.disableHardwareAcceleration === 'function') {
 }
 
 const { Storage, DEFAULT_CONFIG, createFileAdapter } = require('./src/core/storage.js');
+const { DEFAULT_SFX_VOLUME, normalizeSfxVolume } = require('./src/core/audio.js');
 const economyCore = require('./src/core/economy.js');
-const { AgentQuotaService } = require('./src/services/agent_quota.js');
+const {
+  AgentQuotaService,
+  DSH_DEFAULT_PORT,
+  createDshLoopbackServer,
+} = require('./src/services/agent_quota.js');
 
 const VALID_SCALES = Object.freeze([1, 1.5, 2, 3]);
 const VALID_SKINS = Object.freeze(['classic', 'delirium', 'fruity', 'delirium_fruity']);
@@ -151,10 +156,11 @@ let isContextMenuOpen = false;
 let isPanelOpen = false;
 let panelShownAt = 0;
 let isTraySpared = false;
-let isTrayMuted = true;
+let isTrayMuted = false;
 let currentTraySkin = 'classic';
 let isQuitting = false;
 let displayListenerAttached = false;
+let dshLoopbackServer = null;
 let cachedSkillsConfig = null;
 let cachedSkinsConfig = null;
 let cachedAssetBundle = null;
@@ -355,6 +361,9 @@ function loadAssetBundleOnce() {
 // ======================== 配置持久化（仅主进程经 storage.js 读写 config.json） ========================
 
 function resolveConfigDirectory() {
+  if (typeof process.env.BABY_PLUM_DATA_DIR === 'string' && process.env.BABY_PLUM_DATA_DIR.trim().length > 0) {
+    return path.resolve(process.env.BABY_PLUM_DATA_DIR.trim());
+  }
   if (!app.isPackaged) {
     return __dirname;
   }
@@ -364,6 +373,74 @@ function resolveConfigDirectory() {
     return exeDir;
   } catch (_error) {
     return app.getPath('userData');
+  }
+}
+
+function resolveDshCachePath() {
+  if (typeof process.env.BABY_PLUM_DATA_DIR === 'string' && process.env.BABY_PLUM_DATA_DIR.trim().length > 0) {
+    return path.join(path.resolve(process.env.BABY_PLUM_DATA_DIR.trim()), 'dsh_quota_cache.json');
+  }
+  try {
+    if (app && typeof app.getPath === 'function') {
+      return path.join(app.getPath('userData'), 'dsh_quota_cache.json');
+    }
+  } catch (_error) {
+    /* 降级回配置目录 */
+  }
+  return path.join(resolveConfigDirectory(), 'dsh_quota_cache.json');
+}
+
+function resolveDshLoopbackPort() {
+  const envRaw = process.env.BABY_PLUM_QUOTA_PORT || process.env.BABY_PLUM_DSH_PORT || '';
+  if (typeof envRaw === 'string' && envRaw.trim().length > 0) {
+    const parsed = Number(envRaw.trim());
+    if (Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= 65535) {
+      return parsed;
+    }
+  }
+  const skills = loadSkillsConfigOnce();
+  if (skills && Number.isSafeInteger(skills.dsh_loopback_port) && skills.dsh_loopback_port >= 1 && skills.dsh_loopback_port <= 65535) {
+    return skills.dsh_loopback_port;
+  }
+  return DSH_DEFAULT_PORT;
+}
+
+function startDshLoopbackServer() {
+  if (dshLoopbackServer || isQuitting) return;
+  agentQuotaService.setDshCachePath(resolveDshCachePath());
+
+  const port = resolveDshLoopbackPort();
+  const server = createDshLoopbackServer({ quotaService: agentQuotaService });
+  server.on('error', (err) => {
+    if (dshLoopbackServer === server) {
+      dshLoopbackServer = null;
+    }
+    if (err && err.code === 'EADDRINUSE') {
+      console.warn(`[main] 本地 DSH 回环端口 127.0.0.1:${port} 已被占用，已静默降级。`);
+    } else {
+      console.warn('[main] 本地 DSH 回环接收服务启动异常，已静默降级:', err && err.code ? err.code : err);
+    }
+  });
+  try {
+    server.listen(port, '127.0.0.1');
+    dshLoopbackServer = server;
+  } catch (err) {
+    console.warn('[main] 本地 DSH 回环接收服务监听异常，已静默降级:', err && err.code ? err.code : err);
+    dshLoopbackServer = null;
+  }
+}
+
+function stopDshLoopbackServer() {
+  if (!dshLoopbackServer) return;
+  const server = dshLoopbackServer;
+  dshLoopbackServer = null;
+  try {
+    if (typeof server.closeAllConnections === 'function') {
+      server.closeAllConnections();
+    }
+    server.close();
+  } catch (_error) {
+    /* 退出清理时静默忽略 */
   }
 }
 
@@ -395,8 +472,10 @@ function getCoinValuesConfig() {
 
 function sanitizeBusinessConfig(cfg) {
   const safeScale = cfg && VALID_SCALES.includes(cfg.scale) ? cfg.scale : 2;
-  const safeMuted = cfg && typeof cfg.muted === 'boolean' ? cfg.muted : true;
+  const safeMuted = cfg && typeof cfg.muted === 'boolean' ? cfg.muted : false;
+  const safeSfxVolume = normalizeSfxVolume(cfg && cfg.sfx_volume, DEFAULT_SFX_VOLUME);
   const safeTearsEnabled = cfg && typeof cfg.tears_enabled === 'boolean' ? cfg.tears_enabled : true;
+  const safeCoinDropEnabled = cfg && typeof cfg.coin_drop_enabled === 'boolean' ? cfg.coin_drop_enabled : true;
   const safeSkin = cfg && typeof cfg.skin === 'string' && VALID_SKINS.includes(cfg.skin) ? cfg.skin : 'classic';
   const safeEconomy = economyCore.sanitizeEconomyState(cfg && cfg.economy, getEconomyConfig());
   let safePosition = null;
@@ -418,7 +497,9 @@ function sanitizeBusinessConfig(cfg) {
     schema_version: 1,
     scale: safeScale,
     muted: safeMuted,
+    sfx_volume: safeSfxVolume,
     tears_enabled: safeTearsEnabled,
+    coin_drop_enabled: safeCoinDropEnabled,
     position: safePosition,
     skin: safeSkin,
     economy: safeEconomy,
@@ -439,6 +520,13 @@ function ensureConfigStorage() {
 
 function loadUserConfig() {
   const storage = ensureConfigStorage();
+  let hadPersistedFile = true;
+  try {
+    hadPersistedFile = storage.adapter.read(storage.key) !== null;
+  } catch (_error) {
+    hadPersistedFile = true;
+  }
+
   const loaded = sanitizeBusinessConfig(storage.load());
   const nowMs = Date.now();
   const decayedEconomy = economyCore.applyOfflineDecay(loaded.economy, nowMs, getEconomyConfig());
@@ -448,7 +536,13 @@ function loadUserConfig() {
     decayedEconomy.mood !== loaded.economy.mood;
 
   loaded.economy = decayedEconomy;
-  if (changed) {
+  if (!hadPersistedFile) {
+    try {
+      storage.save(loaded);
+    } catch (_error) {
+      /* 忽略首次默认配置落盘失败，保留内存状态 */
+    }
+  } else if (changed) {
     try {
       storage.update({ economy: decayedEconomy });
     } catch (_error) {
@@ -472,8 +566,14 @@ function saveUserConfigPatch(patch) {
     if (typeof patch.muted === 'boolean') {
       safePatch.muted = patch.muted;
     }
+    if (typeof patch.sfx_volume === 'number' && Number.isFinite(patch.sfx_volume)) {
+      safePatch.sfx_volume = normalizeSfxVolume(patch.sfx_volume, DEFAULT_SFX_VOLUME);
+    }
     if (typeof patch.tears_enabled === 'boolean') {
       safePatch.tears_enabled = patch.tears_enabled;
+    }
+    if (typeof patch.coin_drop_enabled === 'boolean') {
+      safePatch.coin_drop_enabled = patch.coin_drop_enabled;
     }
     if (typeof patch.skin === 'string' && VALID_SKINS.includes(patch.skin)) {
       safePatch.skin = patch.skin;
@@ -498,6 +598,15 @@ function saveUserConfigPatch(patch) {
   try {
     const saved = sanitizeBusinessConfig(storage.update(safePatch));
     latestConfigCache = saved;
+    if (latestPanelState) {
+      latestPanelState.muted = saved.muted;
+      latestPanelState.sfxVolume = saved.sfx_volume;
+      latestPanelState.tearsEnabled = saved.tears_enabled;
+      latestPanelState.coinDropEnabled = saved.coin_drop_enabled;
+      latestPanelState.scale = saved.scale;
+      latestPanelState.skin = saved.skin;
+      pushPanelStateToWindow();
+    }
     return saved;
   } catch (error) {
     console.error('[main] 写入 config.json 失败:', error);
@@ -554,7 +663,7 @@ function handleEconomyEarnInMain(payload) {
   const ecoCfg = getEconomyConfig();
   const nowMs = Date.now();
 
-  if (payload.source === 'pickup') {
+  if (payload.source === 'pickup' || payload.source === 'auto') {
     const coinValues = getCoinValuesConfig();
     const kind = payload.kind === 'dime' || payload.kind === 'nickel' ? payload.kind : 'penny';
     const amount = coinValues[kind] || 1;
@@ -569,9 +678,39 @@ function handleEconomyEarnInMain(payload) {
       persistEconomyLedger(res.economy);
       broadcastEconomyAndPanel({
         ok: true,
-        reason: 'pickup',
+        reason: payload.source,
         deltaCoins: res.added,
       });
+    }
+    return;
+  }
+
+  if (payload.source === 'flush') {
+    const coinValues = getCoinValuesConfig();
+    const pennyCount = Number.isSafeInteger(payload.penny) && payload.penny > 0 ? Math.min(24, payload.penny) : 0;
+    const nickelCount = Number.isSafeInteger(payload.nickel) && payload.nickel > 0 ? Math.min(24, payload.nickel) : 0;
+    const dimeCount = Number.isSafeInteger(payload.dime) && payload.dime > 0 ? Math.min(24, payload.dime) : 0;
+    const totalCount = pennyCount + nickelCount + dimeCount;
+    const totalAmount =
+      pennyCount * coinValues.penny +
+      nickelCount * coinValues.nickel +
+      dimeCount * coinValues.dime;
+    if (totalAmount > 0) {
+      const normalizedCfg = economyCore.normalizeEconomyConfig(ecoCfg);
+      const res = economyCore.addCoins(cfg.economy, totalAmount, {
+        xpGain: totalCount * normalizedCfg.pickup_xp,
+        moodGain: Math.min(12, totalCount),
+        nowMs,
+        config: ecoCfg,
+      });
+      if (res.ok) {
+        persistEconomyLedger(res.economy);
+        broadcastEconomyAndPanel({
+          ok: true,
+          reason: 'flush',
+          deltaCoins: res.added,
+        });
+      }
     }
     return;
   }
@@ -1273,7 +1412,9 @@ function buildDefaultPanelState() {
     effectiveSkin: cfg.skin,
     scale: cfg.scale,
     muted: cfg.muted,
+    sfxVolume: cfg.sfx_volume,
     tearsEnabled: cfg.tears_enabled !== false,
+    coinDropEnabled: cfg.coin_drop_enabled !== false,
     economy: economyCore.buildEconomyView(cfg.economy, Date.now(), getEconomyConfig()),
     careNotice: latestCareNotice,
     hudVisible: false,
@@ -1302,10 +1443,18 @@ function getPanelStateSnapshot() {
   }
   const cfg = latestConfigCache || loadUserConfig();
   return Object.assign({}, latestPanelState, {
+    sfxVolume:
+      typeof latestPanelState.sfxVolume === 'number' && Number.isFinite(latestPanelState.sfxVolume)
+        ? normalizeSfxVolume(latestPanelState.sfxVolume, cfg.sfx_volume)
+        : cfg.sfx_volume,
     tearsEnabled:
       typeof latestPanelState.tearsEnabled === 'boolean'
         ? latestPanelState.tearsEnabled
         : cfg.tears_enabled !== false,
+    coinDropEnabled:
+      typeof latestPanelState.coinDropEnabled === 'boolean'
+        ? latestPanelState.coinDropEnabled
+        : cfg.coin_drop_enabled !== false,
     economy: economyCore.buildEconomyView(cfg.economy, Date.now(), getEconomyConfig()),
     careNotice: latestCareNotice,
     version: APP_VERSION,
@@ -1497,7 +1646,7 @@ function popupNativeContextMenu(descriptor) {
   if (isQuitting || !mainWindow || mainWindow.isDestroyed()) return;
 
   const scale = descriptor && VALID_SCALES.includes(descriptor.scale) ? descriptor.scale : 2;
-  const muted = descriptor && typeof descriptor.muted === 'boolean' ? descriptor.muted : true;
+  const muted = descriptor && typeof descriptor.muted === 'boolean' ? descriptor.muted : false;
   const isSpared = Boolean(descriptor && descriptor.isSpared);
   const pomodoroRunning = Boolean(descriptor && descriptor.pomodoroRunning);
   const pomodoroMode =
@@ -1931,6 +2080,7 @@ function handleDisplayMetricsChanged() {
 function cleanupResources() {
   stopCaptureWatchdog();
   stopParchmentOutsideClickMonitor();
+  stopDshLoopbackServer();
   isParchmentVisible = false;
   if (quitFallbackTimer !== null) {
     clearTimeout(quitFallbackTimer);
@@ -2017,6 +2167,7 @@ if (app && typeof app.requestSingleInstanceLock === 'function') {
       loadSkinsConfigOnce();
       loadAssetBundleOnce();
       preloadSkinTrayIconsOnce();
+      startDshLoopbackServer();
       registerIpcHandlers();
       createMainWindow();
       createPanelWindow();

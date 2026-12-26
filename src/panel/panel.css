@@ -901,7 +901,24 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 4px;
+  padding: 6px 4px;
+}
+
+.volume-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.volume-range {
+  width: 120px;
+  accent-color: var(--ink-crimson);
+  cursor: pointer;
+}
+
+.volume-value {
+  min-width: 44px;
+  text-align: right;
 }
 
 .setting-label {

@@ -27,8 +27,10 @@ test('DEFAULT_CONFIG 与 data/config.default.json 一致，且 schema_version �
   assert.deepEqual(fileConfig, {
     schema_version: 1,
     scale: 2,
-    muted: true,
+    muted: false,
+    sfx_volume: 3,
     tears_enabled: true,
+    coin_drop_enabled: true,
     position: null,
     skin: 'classic',
     economy: DEFAULT_ECONOMY,
@@ -58,7 +60,9 @@ test('save 强制写入 schema_version: 1、补齐默认值并丢弃未知字段
     schema_version: 1,
     scale: 3,
     muted: true,
+    sfx_volume: 3,
     tears_enabled: true,
+    coin_drop_enabled: true,
     position: { x: 120, y: 240 },
     skin: 'classic',
     economy: DEFAULT_ECONOMY,
@@ -86,8 +90,10 @@ test('读取部分配置时合并默认值，类型错误回退默认值，schem
   assert.deepEqual(storage.load(), {
     schema_version: 1,
     scale: 2,
-    muted: true,
+    muted: false,
+    sfx_volume: 3,
     tears_enabled: true,
+    coin_drop_enabled: true,
     position: { x: 10, y: 20 },
     skin: 'classic',
     economy: DEFAULT_ECONOMY,
@@ -99,8 +105,26 @@ test('读取部分配置时合并默认值，类型错误回退默认值，schem
   assert.deepEqual(partial.load(), {
     schema_version: 1,
     scale: 1,
-    muted: true,
+    muted: false,
+    sfx_volume: 3,
     tears_enabled: true,
+    coin_drop_enabled: true,
+    position: null,
+    skin: 'classic',
+    economy: DEFAULT_ECONOMY,
+  });
+
+  // 旧配置显式写入 muted: true 且缺省 sfx_volume / coin_drop_enabled：保留 muted: true 并平滑补齐新字段
+  const legacyMuted = new Storage({
+    adapter: createMemoryAdapter({ 'config.json': JSON.stringify({ scale: 2, muted: true }) }),
+  });
+  assert.deepEqual(legacyMuted.load(), {
+    schema_version: 1,
+    scale: 2,
+    muted: true,
+    sfx_volume: 3,
+    tears_enabled: true,
+    coin_drop_enabled: true,
     position: null,
     skin: 'classic',
     economy: DEFAULT_ECONOMY,
@@ -108,7 +132,7 @@ test('读取部分配置时合并默认值，类型错误回退默认值，schem
 
   assert.equal(normalizeConfig({ scale: Number.NaN }).scale, 2);
   assert.equal(normalizeConfig({ scale: Infinity }).scale, 2);
-  assert.equal(normalizeConfig({ muted: null }).muted, true);
+  assert.equal(normalizeConfig({ muted: null }).muted, false);
   assert.equal(normalizeConfig({ position: 123 }).position, null);
   assert.equal(normalizeConfig({ position: 'corner' }).position, null);
   assert.equal(normalizeConfig({ position: [1, 2] }).position, null);
@@ -128,7 +152,9 @@ test('update 保留未修改字段并持久化，非法补丁字段不破坏已�
     schema_version: 1,
     scale: 3,
     muted: true,
+    sfx_volume: 3,
     tears_enabled: true,
+    coin_drop_enabled: true,
     position: { x: 1, y: 2 },
     skin: 'classic',
     economy: DEFAULT_ECONOMY,
@@ -157,8 +183,10 @@ test('update 在损坏配置上可用、强制 schema_version: 1、支持 positi
   assert.deepEqual(created, {
     schema_version: 1,
     scale: 2,
-    muted: true,
+    muted: false,
+    sfx_volume: 3,
     tears_enabled: true,
+    coin_drop_enabled: true,
     position: { x: 10, y: 20 },
     skin: 'classic',
     economy: DEFAULT_ECONOMY,
@@ -187,7 +215,9 @@ test('update 与 normalizeConfig 对 Schema 外键及危险键做纵深防御', 
     schema_version: 1,
     scale: 2,
     muted: true,
+    sfx_volume: 3,
     tears_enabled: true,
+    coin_drop_enabled: true,
     position: null,
     skin: 'classic',
     economy: DEFAULT_ECONOMY,
@@ -225,8 +255,8 @@ test('load 返回值与默认值隔离：修改结果不影响后续读取', () 
 
   assert.deepEqual(storage.load(), DEFAULT_CONFIG);
   const defaults = storage.getDefaults();
-  defaults.muted = false;
-  assert.equal(storage.getDefaults().muted, true);
+  defaults.muted = true;
+  assert.equal(storage.getDefaults().muted, false);
 });
 
 test('mergeWithDefaults 支持嵌套对象深合并、数组保持默认类型', () => {
@@ -311,7 +341,9 @@ test('localStorage 风格适配器按前缀读写并支持完整存取', () => {
     schema_version: 1,
     scale: 1,
     muted: true,
+    sfx_volume: 3,
     tears_enabled: true,
+    coin_drop_enabled: true,
     position: { x: 50, y: 60 },
     skin: 'classic',
     economy: DEFAULT_ECONOMY,
