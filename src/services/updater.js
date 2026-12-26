@@ -29,6 +29,7 @@ const ALLOWED_REPO_PATH_PREFIX = `/${REPO_OWNER.toLowerCase()}/${REPO_NAME.toLow
 const DEFAULT_TIMEOUT_MS = 6000;
 const STARTUP_CHECK_DELAY_MS = 4000;
 const PROGRESS_THROTTLE_MS = 120;
+const AUTO_INSTALL_DELAY_MS = 800;
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 const MAX_REDIRECTS = 3;
 
@@ -510,6 +511,8 @@ class UpdateService {
    *   timeoutMs?: number,
    *   startupDelayMs?: number,
    *   progressThrottleMs?: number,
+   *   autoInstallDelayMs?: number,
+   *   onBeforeQuitAndInstall?: Function | null,
    *   fetchImpl?: Function,
    *   fetchJson?: Function,
    *   autoUpdater?: object | null,
@@ -543,6 +546,12 @@ class UpdateService {
       Number.isFinite(opts.progressThrottleMs) && opts.progressThrottleMs >= 0
         ? Math.round(opts.progressThrottleMs)
         : PROGRESS_THROTTLE_MS;
+    this._autoInstallDelayMs =
+      Number.isFinite(opts.autoInstallDelayMs) && opts.autoInstallDelayMs >= 0
+        ? Math.round(opts.autoInstallDelayMs)
+        : AUTO_INSTALL_DELAY_MS;
+    this._onBeforeQuitAndInstall =
+      typeof opts.onBeforeQuitAndInstall === 'function' ? opts.onBeforeQuitAndInstall : null;
     this._fetchImpl = typeof opts.fetchImpl === 'function' ? opts.fetchImpl : null;
     this._fetchJson = typeof opts.fetchJson === 'function' ? opts.fetchJson : fetchJsonWithTimeout;
     this._now = typeof opts.now === 'function' ? opts.now : () => Date.now();
@@ -570,6 +579,7 @@ class UpdateService {
     this._listeners = new Set();
     this._inFlightCheck = null;
     this._startupTimer = null;
+    this._autoInstallTimer = null;
     this._disposed = false;
     this._autoUpdater = null;
     this._autoUpdaterBound = false;
@@ -708,6 +718,9 @@ class UpdateService {
         percent: 100,
         errorCode: null,
       });
+      if (this._state.canAutoInstall) {
+        this._scheduleAutoQuitAndInstall();
+      }
     };
 
     const onError = (err) => {
@@ -871,11 +884,62 @@ class UpdateService {
     return this._inFlightCheck;
   }
 
+  _scheduleAutoQuitAndInstall() {
+    this._cancelAutoQuitAndInstall();
+    this._autoInstallTimer = setTimeout(() => {
+      this._autoInstallTimer = null;
+      if (this._disposed || this._state.status !== 'downloaded') return;
+      this._executeQuitAndInstall();
+    }, this._autoInstallDelayMs);
+    if (this._autoInstallTimer && typeof this._autoInstallTimer.unref === 'function') {
+      this._autoInstallTimer.unref();
+    }
+  }
+
+  _cancelAutoQuitAndInstall() {
+    if (this._autoInstallTimer !== null) {
+      clearTimeout(this._autoInstallTimer);
+      this._autoInstallTimer = null;
+    }
+  }
+
+  _executeQuitAndInstall() {
+    this._cancelAutoQuitAndInstall();
+    const updater = this._autoUpdater || this._resolveAutoUpdaterInstance();
+    if (!this._state.canAutoInstall || !updater || typeof updater.quitAndInstall !== 'function') {
+      return { ok: false, action: 'unavailable', state: this.getState() };
+    }
+    if (this._onBeforeQuitAndInstall) {
+      try {
+        this._onBeforeQuitAndInstall();
+      } catch (err) {
+        if (this._logger && typeof this._logger.warn === 'function') {
+          this._logger.warn('[updater] onBeforeQuitAndInstall 执行异常，继续静默安装重启:', err);
+        }
+      }
+    }
+    try {
+      updater.quitAndInstall(true, true);
+      return { ok: true, action: 'quit_and_install', state: this.getState() };
+    } catch (err) {
+      if (this._logger && typeof this._logger.warn === 'function') {
+        this._logger.warn('[updater] quitAndInstall 失败，降级为打开 Release 页:', err);
+      }
+      this._setState({
+        status: 'error',
+        canAutoInstall: false,
+        hasUpdate: true,
+        errorCode: 'install_failed',
+      });
+      return { ok: false, action: 'install_failed', state: this.getState() };
+    }
+  }
+
   /**
    * 触发当前状态对应的主操作：
    *   - idle / up-to-date / error(无已知新版) -> 手动检查更新
    *   - available -> 自动下载（canAutoInstall=true）或安全打开 GitHub Release 页
-   *   - downloaded -> quitAndInstall(false, true)（异常降级打开 Release 页）
+   *   - downloaded -> 静默安装并自动重启 quitAndInstall(true, true)（异常降级打开 Release 页）
    *   - error(有已知新版) -> 降级安全打开 GitHub Release 页
    *   - checking / downloading -> 静默忽略防连点
    */
@@ -897,19 +961,8 @@ class UpdateService {
 
     if (cur.status === 'downloaded') {
       if (cur.canAutoInstall && this._initAutoUpdater() && this._autoUpdater && typeof this._autoUpdater.quitAndInstall === 'function') {
-        try {
-          this._autoUpdater.quitAndInstall(false, true);
-          return { ok: true, action: 'quit_and_install', state: this.getState() };
-        } catch (err) {
-          if (this._logger && typeof this._logger.warn === 'function') {
-            this._logger.warn('[updater] quitAndInstall 失败，降级为打开 Release 页:', err);
-          }
-          this._setState({
-            status: 'error',
-            canAutoInstall: false,
-            errorCode: 'install_failed',
-          });
-        }
+        const res = this._executeQuitAndInstall();
+        if (res.ok) return res;
       }
       return this._openReleaseUrlExternal();
     }
@@ -1017,6 +1070,7 @@ class UpdateService {
   dispose() {
     this._disposed = true;
     this.cancelStartupCheck();
+    this._cancelAutoQuitAndInstall();
     if (this._autoUpdater && this._autoUpdaterHandlers && typeof this._autoUpdater.removeListener === 'function') {
       try {
         this._autoUpdater.removeListener('update-available', this._autoUpdaterHandlers.onUpdateAvailable);
@@ -1041,6 +1095,7 @@ module.exports = {
   DEFAULT_TIMEOUT_MS,
   STARTUP_CHECK_DELAY_MS,
   PROGRESS_THROTTLE_MS,
+  AUTO_INSTALL_DELAY_MS,
   parseSemver,
   compareSemver,
   isAllowedReleaseUrl,

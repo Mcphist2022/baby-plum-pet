@@ -11,7 +11,9 @@
   "scripts": {
     "start": "electron .",
     "test": "node --test",
-    "build:icon": "node scripts/generate_icon.js"
+    "build:icon": "node scripts/generate_icon.js",
+    "dist:clean": "node scripts/build_dist.js --mode=clean",
+    "dist:full": "node scripts/build_dist.js --mode=full"
   },
   "keywords": [
     "electron",
@@ -22,7 +24,8 @@
   ],
   "license": "MIT",
   "devDependencies": {
-    "electron": "^45.8.2"
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
   },
   "dependencies": {
     "electron-updater": "^6.8.11",

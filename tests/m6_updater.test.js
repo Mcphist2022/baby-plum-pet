@@ -265,7 +265,7 @@ test('M6-B2 GitHub Releases API 真实 HTTP 解析 + 404 / 限流 / 超时 / 断
   offlineSvc.dispose();
 });
 
-test('M6-B3 双轨状态机流转（idle -> checking -> available -> downloading -> downloaded -> quitAndInstall）与下载报错降级', async () => {
+test('M6-B3 双轨状态机流转（一键点击 -> downloadUpdate -> update-downloaded -> 自动静默重启安装 + 手动兜底 + 下载报错降级）', async () => {
   const tmp = makeTempDir('baby-plum-m6b-res-');
   try {
     // 准备 resources/app-update.yml 以激活 canAutoInstall = true
@@ -280,6 +280,7 @@ test('M6-B3 双轨状态机流转（idle -> checking -> available -> downloading
         this.downloadCalls = 0;
         this.quitCalls = [];
         this.shouldFailDownload = false;
+        this.onQuitCall = null;
       }
       async checkForUpdates() {
         this.checkCalls += 1;
@@ -302,6 +303,9 @@ test('M6-B3 双轨状态机流转（idle -> checking -> available -> downloading
       }
       quitAndInstall(isSilent, isForceRunAfter) {
         this.quitCalls.push([isSilent, isForceRunAfter]);
+        if (typeof this.onQuitCall === 'function') {
+          this.onQuitCall(isSilent, isForceRunAfter);
+        }
       }
     }
 
@@ -309,12 +313,20 @@ test('M6-B3 双轨状态机流转（idle -> checking -> available -> downloading
     const fakeAuto = new FakeAutoUpdater();
     const openedUrls = [];
     const transitions = [];
+    const lifecycleLog = [];
+    fakeAuto.onQuitCall = (isSilent, isForceRunAfter) => {
+      lifecycleLog.push(`quitAndInstall:${isSilent}:${isForceRunAfter}`);
+    };
 
     const svc = new updaterMod.UpdateService({
       currentVersion: '1.0.0',
       app: { isPackaged: true },
       resourcesPath: tmp,
       autoUpdater: fakeAuto,
+      autoInstallDelayMs: 30,
+      onBeforeQuitAndInstall: () => {
+        lifecycleLog.push('onBeforeQuitAndInstall');
+      },
       shell: {
         openExternal: async (u) => {
           openedUrls.push(u);
@@ -333,6 +345,7 @@ test('M6-B3 双轨状态机流转（idle -> checking -> available -> downloading
       }),
     });
 
+    assert.equal(updaterMod.AUTO_INSTALL_DELAY_MS, 800);
     assert.equal(svc.getState().canAutoInstall, true);
     assert.equal(fakeAuto.autoDownload, false);
     assert.equal(fakeAuto.autoInstallOnAppQuit, true);
@@ -345,7 +358,7 @@ test('M6-B3 双轨状态机流转（idle -> checking -> available -> downloading
     assert.equal(afterCheck.hasUpdate, true);
     assert.equal(afterCheck.latestVersion, '1.0.1');
 
-    // 2. available -> downloading (节流进度) -> downloaded
+    // 2. 一键点击 available -> downloading (节流进度) -> downloaded -> 自动延迟执行 onBeforeQuitAndInstall + quitAndInstall(true, true)
     const afterDownload = await svc.triggerUpdateAction();
     assert.equal(afterDownload.ok, true);
     assert.equal(fakeAuto.checkCalls, 1);
@@ -353,6 +366,8 @@ test('M6-B3 双轨状态机流转（idle -> checking -> available -> downloading
     assert.equal(svc.getState().status, 'downloaded');
     assert.equal(svc.getState().percent, 100);
     assert.equal(svc.getState().hasUpdate, true);
+    // 刚切入 downloaded 时处于延迟窗口，尚未立即调用 quitAndInstall
+    assert.deepEqual(fakeAuto.quitCalls, []);
 
     assert.deepEqual(transitions, [
       'checking:0',
@@ -364,14 +379,81 @@ test('M6-B3 双轨状态机流转（idle -> checking -> available -> downloading
       'downloaded:100',
     ]);
 
-    // 3. downloaded -> 重启安装 quitAndInstall(false, true)
-    const afterInstall = await svc.triggerUpdateAction();
-    assert.equal(afterInstall.ok, true);
-    assert.equal(afterInstall.action, 'quit_and_install');
-    assert.deepEqual(fakeAuto.quitCalls, [[false, true]]);
+    // 等待自动重启延迟到期，自动按序触发 onBeforeQuitAndInstall -> quitAndInstall(true, true)
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.deepEqual(lifecycleLog, ['onBeforeQuitAndInstall', 'quitAndInstall:true:true']);
+    assert.deepEqual(fakeAuto.quitCalls, [[true, true]]);
     svc.dispose();
 
-    // 4. 下载报错自动降级保留 releaseUrl 供一键打开下载页
+    // 3. 兜底手动点击：downloaded 状态下在定时器到期前点击，立即静默重启并取消定时器不重复触发
+    const fakeAutoManual = new FakeAutoUpdater();
+    const manualLog = [];
+    fakeAutoManual.onQuitCall = (isSilent, isForceRunAfter) => {
+      manualLog.push(`quitAndInstall:${isSilent}:${isForceRunAfter}`);
+    };
+    const svcManual = new updaterMod.UpdateService({
+      currentVersion: '1.0.0',
+      app: { isPackaged: true },
+      resourcesPath: tmp,
+      autoUpdater: fakeAutoManual,
+      autoInstallDelayMs: 60,
+      onBeforeQuitAndInstall: () => manualLog.push('onBeforeQuitAndInstall'),
+      fetchJson: async () => ({
+        ok: true,
+        statusCode: 200,
+        data: {
+          tag_name: 'v1.0.1',
+          html_url: 'https://github.com/Mcphist2022/baby-plum-pet/releases/tag/v1.0.1',
+        },
+        errorCode: null,
+      }),
+    });
+    await svcManual.checkForUpdates();
+    await svcManual.triggerUpdateAction();
+    assert.equal(svcManual.getState().status, 'downloaded');
+    const afterInstall = await svcManual.triggerUpdateAction();
+    assert.equal(afterInstall.ok, true);
+    assert.equal(afterInstall.action, 'quit_and_install');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.deepEqual(manualLog, ['onBeforeQuitAndInstall', 'quitAndInstall:true:true']);
+    assert.deepEqual(fakeAutoManual.quitCalls, [[true, true]]);
+    svcManual.dispose();
+
+    // 4. 主进程 prepareForUpdateQuitAndInstall 放行退出钩子校验（置 isQuitting、停后台、落盘、销毁托盘、移除 close 拦截并隐藏双窗）
+    const prepEvents = [];
+    const makeFakeWin = (name) => ({
+      isDestroyed: () => false,
+      removeAllListeners: (evt) => prepEvents.push(`${name}.removeAllListeners:${evt}`),
+      hide: () => prepEvents.push(`${name}.hide`),
+    });
+    mainMod.prepareForUpdateQuitAndInstall({
+      setIsQuitting: (v) => prepEvents.push(`isQuitting:${v}`),
+      stopBackgroundServices: () => prepEvents.push('stopBackgroundServices'),
+      flushConfig: () => prepEvents.push('flushConfig'),
+      tray: {
+        isDestroyed: () => false,
+        destroy: () => prepEvents.push('tray.destroy'),
+      },
+      panelWindow: makeFakeWin('panel'),
+      mainWindow: makeFakeWin('main'),
+    });
+    assert.deepEqual(prepEvents, [
+      'isQuitting:true',
+      'stopBackgroundServices',
+      'flushConfig',
+      'tray.destroy',
+      'panel.removeAllListeners:close',
+      'panel.removeAllListeners:blur',
+      'panel.hide',
+      'main.removeAllListeners:close',
+      'main.removeAllListeners:blur',
+      'main.hide',
+    ]);
+
+    const mainSrc = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+    assert.match(mainSrc, /onBeforeQuitAndInstall:\s*\(\)\s*=>\s*prepareForUpdateQuitAndInstall\(\)/);
+
+    // 5. 下载报错自动降级保留 releaseUrl 供一键打开下载页
     const failingAuto = new FakeAutoUpdater();
     failingAuto.shouldFailDownload = true;
     const svcFail = new updaterMod.UpdateService({
@@ -440,36 +522,119 @@ test('M6-B4 主进程 IPC / panel_preload 暴露与托盘工具入口（打开�
   assert.ok(macLabels.includes('打开素材目录'));
   assert.equal(macLabels.includes('创建桌面快捷方式'), false);
 
-  // 3. openExternalRawAssetsDir 确保目录存在并调用 shell.openPath
+  // 3. openExternalRawAssetsDir：开发态 L1 空回退 L3、开发态 L1 非空打开 L1、打包态空目录自动生成说明文件
   const tmp = makeTempDir('baby-plum-m6b-tray-');
   try {
-    const openedDirs = [];
-    const rawRes = mainMod.openExternalRawAssetsDir({
+    const devRoot = path.join(tmp, 'devAppRoot');
+    const devL3Raw = path.join(devRoot, 'assets', 'raw');
+    fs.mkdirSync(devL3Raw, { recursive: true });
+    fs.writeFileSync(path.join(devL3Raw, 'babyplum.png'), 'PNG');
+
+    // 3a. 开发态 L1 为空且 L3 有文件 -> 直接打开 L3 真实素材目录
+    const openedDevFallback = [];
+    const devFallbackRes = mainMod.openExternalRawAssetsDir({
       env: {},
-      app: { getPath: () => path.join(tmp, 'userData') },
+      appRootDir: devRoot,
+      app: { isPackaged: false, getPath: () => path.join(tmp, 'devUserDataEmpty') },
       shell: {
         openPath: (p) => {
-          openedDirs.push(p);
+          openedDevFallback.push(p);
           return Promise.resolve('');
         },
       },
     });
-    const expectedRawDir = path.join(tmp, 'userData', 'assets', 'raw');
-    assert.equal(rawRes.ok, true);
-    assert.equal(rawRes.dir, expectedRawDir);
-    assert.equal(fs.existsSync(expectedRawDir), true);
-    assert.deepEqual(openedDirs, [expectedRawDir]);
+    assert.equal(devFallbackRes.ok, true);
+    assert.equal(devFallbackRes.tier, 'L3');
+    assert.equal(devFallbackRes.dir, devL3Raw);
+    assert.deepEqual(openedDevFallback, [devL3Raw]);
 
-    // 4. createDesktopShortcut 使用 Electron 原生 shell.writeShortcutLink，绝不调 .bat/.vbs
+    // 3b. 开发态 L1 非空 -> 打开 L1
+    const devL1UserData = path.join(tmp, 'devUserDataFilled');
+    const devL1Raw = path.join(devL1UserData, 'assets', 'raw');
+    fs.mkdirSync(devL1Raw, { recursive: true });
+    fs.writeFileSync(path.join(devL1Raw, 'custom.png'), 'PNG');
+    const openedDevL1 = [];
+    const devL1Res = mainMod.openExternalRawAssetsDir({
+      env: {},
+      appRootDir: devRoot,
+      app: { isPackaged: false, getPath: () => devL1UserData },
+      shell: {
+        openPath: (p) => {
+          openedDevL1.push(p);
+          return Promise.resolve('');
+        },
+      },
+    });
+    assert.equal(devL1Res.ok, true);
+    assert.equal(devL1Res.tier, 'L1');
+    assert.equal(devL1Res.dir, devL1Raw);
+    assert.deepEqual(openedDevL1, [devL1Raw]);
+
+    // 3c. 打包态干净版 L1 为空 -> 自动写入 UTF-8 素材放置说明.txt 后打开 L1
+    const pkgCleanUserData = path.join(tmp, 'pkgCleanUserData');
+    const expectedPkgCleanRaw = path.join(pkgCleanUserData, 'assets', 'raw');
+    const openedPkgClean = [];
+    const pkgCleanRes = mainMod.openExternalRawAssetsDir({
+      env: {},
+      appRootDir: devRoot,
+      app: { isPackaged: true, getPath: () => pkgCleanUserData },
+      shell: {
+        openPath: (p) => {
+          openedPkgClean.push(p);
+          return Promise.resolve('');
+        },
+      },
+    });
+    const readmePath = path.join(expectedPkgCleanRaw, mainMod.RAW_ASSETS_README_FILENAME);
+    assert.equal(pkgCleanRes.ok, true);
+    assert.equal(pkgCleanRes.tier, 'L1');
+    assert.equal(pkgCleanRes.dir, expectedPkgCleanRaw);
+    assert.equal(pkgCleanRes.readmeCreated, true);
+    assert.equal(fs.existsSync(readmePath), true);
+    const readmeText = fs.readFileSync(readmePath, 'utf8');
+    assert.ok(readmeText.includes('解包素材') && readmeText.includes('重启'));
+    assert.deepEqual(openedPkgClean, [expectedPkgCleanRaw]);
+
+    // 3d. 打包态完整版 L1 已有素材 -> 直接打开 L1 且不写入说明文件
+    const pkgFullUserData = path.join(tmp, 'pkgFullUserData');
+    const pkgFullRaw = path.join(pkgFullUserData, 'assets', 'raw');
+    fs.mkdirSync(pkgFullRaw, { recursive: true });
+    fs.writeFileSync(path.join(pkgFullRaw, 'babyplum.png'), 'PNG');
+    const openedPkgFull = [];
+    const pkgFullRes = mainMod.openExternalRawAssetsDir({
+      env: {},
+      appRootDir: devRoot,
+      app: { isPackaged: true, getPath: () => pkgFullUserData },
+      shell: {
+        openPath: (p) => {
+          openedPkgFull.push(p);
+          return Promise.resolve('');
+        },
+      },
+    });
+    assert.equal(pkgFullRes.ok, true);
+    assert.equal(pkgFullRes.tier, 'L1');
+    assert.equal(pkgFullRes.readmeCreated, false);
+    assert.equal(fs.existsSync(path.join(pkgFullRaw, mainMod.RAW_ASSETS_README_FILENAME)), false);
+    assert.deepEqual(openedPkgFull, [pkgFullRaw]);
+
+    // 4. createDesktopShortcut 使用 Electron 原生 shell.writeShortcutLink('create')，支持打包态与开发态 + 托盘气泡反馈
     const shortcutCalls = [];
+    const balloonCalls = [];
+    const fakeTray = {
+      isDestroyed: () => false,
+      displayBalloon: (payload) => balloonCalls.push(payload),
+    };
     const fakeIco = path.join(tmp, 'appRoot', 'build', 'icon.ico');
     fs.mkdirSync(path.dirname(fakeIco), { recursive: true });
     fs.writeFileSync(fakeIco, 'ICO');
 
-    const scRes = mainMod.createDesktopShortcut({
+    // 4a. 打包态：icon 直接使用 process.execPath（已内嵌 7 层像素图标），无 args，operation 为 'create'
+    const scPackaged = mainMod.createDesktopShortcut({
       platform: 'win32',
       appRootDir: path.join(tmp, 'appRoot'),
-      execPath: 'C:\\Program Files\\BabyPlum\\BabyPlum.exe',
+      execPath: 'C:\\Program Files\\BabyPlum\\糖梅宝宝桌宠.exe',
+      tray: fakeTray,
       app: { isPackaged: true, getPath: (name) => (name === 'desktop' ? path.join(tmp, 'Desktop') : tmp) },
       shell: {
         writeShortcutLink: (targetPath, op, opts) => {
@@ -478,12 +643,56 @@ test('M6-B4 主进程 IPC / panel_preload 暴露与托盘工具入口（打开�
         },
       },
     });
-    assert.equal(scRes.ok, true);
+    assert.equal(scPackaged.ok, true);
     assert.equal(shortcutCalls.length, 1);
     assert.equal(shortcutCalls[0].targetPath, path.join(tmp, 'Desktop', '糖梅宝宝桌宠.lnk'));
-    assert.equal(shortcutCalls[0].op, 'replace');
-    assert.equal(shortcutCalls[0].opts.target, 'C:\\Program Files\\BabyPlum\\BabyPlum.exe');
-    assert.equal(shortcutCalls[0].opts.icon, fakeIco);
+    assert.equal(shortcutCalls[0].op, 'create');
+    assert.equal(shortcutCalls[0].opts.target, 'C:\\Program Files\\BabyPlum\\糖梅宝宝桌宠.exe');
+    assert.equal(shortcutCalls[0].opts.cwd, 'C:\\Program Files\\BabyPlum');
+    assert.equal(shortcutCalls[0].opts.icon, 'C:\\Program Files\\BabyPlum\\糖梅宝宝桌宠.exe');
+    assert.equal(shortcutCalls[0].opts.iconIndex, 0);
+    assert.equal(shortcutCalls[0].opts.description, '糖梅宝宝桌宠');
+    assert.equal('args' in shortcutCalls[0].opts, false);
+    assert.equal(balloonCalls.length, 1);
+    assert.equal(balloonCalls[0].iconType, 'info');
+    assert.ok(balloonCalls[0].content.includes('已创建桌面快捷方式'));
+
+    // 4b. 开发态：带 args: `"<rootDir>"`、cwd: rootDir、优先 build/icon.ico
+    const scDev = mainMod.createDesktopShortcut({
+      platform: 'win32',
+      appRootDir: path.join(tmp, 'appRoot'),
+      execPath: 'C:\\node\\electron.exe',
+      tray: fakeTray,
+      app: { isPackaged: false, getPath: (name) => (name === 'desktop' ? path.join(tmp, 'Desktop') : tmp) },
+      shell: {
+        writeShortcutLink: (targetPath, op, opts) => {
+          shortcutCalls.push({ targetPath, op, opts });
+          return true;
+        },
+      },
+    });
+    assert.equal(scDev.ok, true);
+    assert.equal(shortcutCalls[1].op, 'create');
+    assert.equal(shortcutCalls[1].opts.target, 'C:\\node\\electron.exe');
+    assert.equal(shortcutCalls[1].opts.args, `"${path.join(tmp, 'appRoot')}"`);
+    assert.equal(shortcutCalls[1].opts.cwd, path.join(tmp, 'appRoot'));
+    assert.equal(shortcutCalls[1].opts.icon, fakeIco);
+    assert.equal(shortcutCalls[1].opts.iconIndex, 0);
+
+    // 4c. writeShortcutLink 返回 false -> 明确失败反馈（warning 气泡）
+    const scFail = mainMod.createDesktopShortcut({
+      platform: 'win32',
+      appRootDir: path.join(tmp, 'appRoot'),
+      execPath: 'C:\\node\\electron.exe',
+      tray: fakeTray,
+      app: { isPackaged: false, getPath: (name) => (name === 'desktop' ? path.join(tmp, 'Desktop') : tmp) },
+      shell: {
+        writeShortcutLink: () => false,
+      },
+    });
+    assert.equal(scFail.ok, false);
+    assert.equal(scFail.reason, 'write_returned_false');
+    assert.equal(balloonCalls[balloonCalls.length - 1].iconType, 'warning');
 
     // 非 Windows 安全跳过
     const nonWinRes = mainMod.createDesktopShortcut({ platform: 'linux' });
@@ -555,11 +764,20 @@ test('M6-B5 面板红点、紧凑更新行、全部 7 态文案与零回归红�
   assert.equal(dlUi.disabled, true);
   assert.equal(dlUi.showDot, true);
 
-  const doneUi = panelMod.resolveUpdateActionUi({ status: 'downloaded', hasUpdate: true, percent: 100 });
-  assert.equal(doneUi.label, '重启安装');
-  assert.equal(doneUi.color, '#c82828');
-  assert.equal(doneUi.disabled, false);
-  assert.equal(doneUi.showDot, true);
+  const doneAutoUi = panelMod.resolveUpdateActionUi({ status: 'downloaded', hasUpdate: true, percent: 100 });
+  assert.equal(doneAutoUi.label, '正在重启...');
+  assert.equal(doneAutoUi.color, '#c82828');
+  assert.equal(doneAutoUi.disabled, false);
+  assert.equal(doneAutoUi.showDot, true);
+
+  const doneManualUi = panelMod.resolveUpdateActionUi(
+    { status: 'downloaded', hasUpdate: true, percent: 100 },
+    { showManualRestart: true }
+  );
+  assert.equal(doneManualUi.label, '重启安装');
+  assert.equal(doneManualUi.color, '#c82828');
+  assert.equal(doneManualUi.disabled, false);
+  assert.equal(doneManualUi.showDot, true);
 
   const errRetryUi = panelMod.resolveUpdateActionUi({ status: 'error', hasUpdate: false });
   assert.equal(errRetryUi.label, '重试检查');

@@ -65,12 +65,13 @@
       };
     }
     if (status === 'downloaded') {
+      const showManualRestart = Boolean(options && options.showManualRestart);
       return {
-        label: '重启安装',
+        label: showManualRestart ? '重启安装' : '正在重启...',
         color: PANEL_INK.updateRed,
         disabled: false,
         showDot: true,
-        ariaLabel: '重启并安装新版本',
+        ariaLabel: showManualRestart ? '重启并安装新版本' : '正在自动重启并安装新版本，若未退出可点击手动重启安装',
       };
     }
     if (status === 'error') {
@@ -1191,6 +1192,8 @@
     let lastFeedFailNoticeTs = 0;
     let upToDateDisplayUntil = 0;
     let upToDateResetTimer = null;
+    let downloadedFallbackReady = false;
+    let downloadedFallbackTimer = null;
     let lastUpdateStatus = 'idle';
     let lastUpdateBtnText = '检查更新';
 
@@ -1213,10 +1216,31 @@
           upToDateResetTimer = null;
         }
       }
+
+      if (curStatus === 'downloaded' && lastUpdateStatus !== 'downloaded') {
+        downloadedFallbackReady = false;
+        if (downloadedFallbackTimer !== null) {
+          window.clearTimeout(downloadedFallbackTimer);
+        }
+        downloadedFallbackTimer = window.setTimeout(() => {
+          downloadedFallbackTimer = null;
+          downloadedFallbackReady = true;
+          renderUpdateUi();
+        }, 3500);
+      } else if (curStatus !== 'downloaded') {
+        downloadedFallbackReady = false;
+        if (downloadedFallbackTimer !== null) {
+          window.clearTimeout(downloadedFallbackTimer);
+          downloadedFallbackTimer = null;
+        }
+      }
       lastUpdateStatus = curStatus;
 
       const showUpToDateBrief = curStatus === 'up-to-date' && Date.now() < upToDateDisplayUntil;
-      const ui = resolveUpdateActionUi(upd, { showUpToDateBrief });
+      const ui = resolveUpdateActionUi(upd, {
+        showUpToDateBrief,
+        showManualRestart: downloadedFallbackReady,
+      });
       const dotVisible = Boolean(upd && upd.hasUpdate === true);
       lastUpdateBtnText = ui.label;
 

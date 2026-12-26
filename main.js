@@ -2708,6 +2708,7 @@ function ensureUpdateService() {
         ? process.resourcesPath
         : null,
     env: process.env,
+    onBeforeQuitAndInstall: () => prepareForUpdateQuitAndInstall(),
   });
   unsubscribeUpdateService = updateService.onStateChange(() => {
     if (!isQuitting) {
@@ -3165,28 +3166,118 @@ function resolveUserRawAssetsDir(deps = null) {
   return path.join(rootDir, 'assets', 'raw');
 }
 
+const RAW_ASSETS_README_FILENAME = '素材放置说明.txt';
+const RAW_ASSETS_README_CONTENT = [
+  '糖梅宝宝桌宠 · 外置素材目录说明',
+  '==================================',
+  '将《以撒的结合》原版解包素材（如 babyplum.png、fonts/、gfx/、sfx/ 等）',
+  '放入当前目录后，完全退出并重启「糖梅宝宝桌宠」即可自动加载生效。',
+  '',
+  '提示：本目录位于用户数据目录中，后续覆盖升级或卸载重装不会删除您已放入的素材。',
+  '',
+].join('\r\n');
+
+function dirHasVisibleFiles(dirPath, fsApi = fs) {
+  if (typeof dirPath !== 'string' || dirPath.trim().length === 0) return false;
+  try {
+    if (!fsApi.existsSync(dirPath)) return false;
+    const stat = fsApi.statSync(dirPath);
+    if (!stat.isDirectory()) return false;
+  } catch (_error) {
+    return false;
+  }
+
+  const stack = [dirPath];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    let entries;
+    try {
+      entries = fsApi.readdirSync(current, { withFileTypes: true });
+    } catch (_error) {
+      continue;
+    }
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i];
+      if (!entry || !entry.name || entry.name.startsWith('.')) continue;
+      if (entry.isFile()) return true;
+      if (entry.isDirectory()) {
+        stack.push(path.join(current, entry.name));
+      }
+    }
+  }
+  return false;
+}
+
 function openExternalRawAssetsDir(deps = null) {
   const fsApi = deps && deps.fs ? deps.fs : fs;
   const shellApi = deps && 'shell' in deps ? deps.shell : shell;
-  const rawDir = resolveUserRawAssetsDir(deps);
-  try {
-    fsApi.mkdirSync(rawDir, { recursive: true });
-  } catch (error) {
-    console.warn('[main] 创建外置素材目录失败:', error);
-    return { ok: false, dir: rawDir, reason: 'mkdir_failed' };
+  const appApi = deps && 'app' in deps ? deps.app : app;
+  const rootDir = deps && typeof deps.appRootDir === 'string' ? deps.appRootDir : __dirname;
+  const isPackaged = Boolean(appApi && appApi.isPackaged);
+  const l1Dir = resolveUserRawAssetsDir(deps);
+  const l3Dir = path.join(rootDir, 'assets', 'raw');
+
+  let targetDir = l1Dir;
+  let tier = 'L1';
+  let readmeCreated = false;
+
+  if (!isPackaged) {
+    if (!dirHasVisibleFiles(l1Dir, fsApi) && dirHasVisibleFiles(l3Dir, fsApi)) {
+      targetDir = l3Dir;
+      tier = 'L3';
+    } else {
+      try {
+        fsApi.mkdirSync(l1Dir, { recursive: true });
+      } catch (error) {
+        console.warn('[main] 创建外置素材目录失败:', error);
+        return { ok: false, dir: l1Dir, tier: 'L1', readmeCreated: false, reason: 'mkdir_failed' };
+      }
+    }
+  } else {
+    try {
+      fsApi.mkdirSync(l1Dir, { recursive: true });
+    } catch (error) {
+      console.warn('[main] 创建外置素材目录失败:', error);
+      return { ok: false, dir: l1Dir, tier: 'L1', readmeCreated: false, reason: 'mkdir_failed' };
+    }
+    if (!dirHasVisibleFiles(l1Dir, fsApi)) {
+      const readmePath = path.join(l1Dir, RAW_ASSETS_README_FILENAME);
+      try {
+        fsApi.writeFileSync(readmePath, RAW_ASSETS_README_CONTENT, 'utf8');
+        readmeCreated = true;
+      } catch (error) {
+        console.warn('[main] 写入素材放置说明失败:', error);
+      }
+    }
   }
+
   if (!shellApi || typeof shellApi.openPath !== 'function') {
-    return { ok: false, dir: rawDir, reason: 'shell_unavailable' };
+    return { ok: false, dir: targetDir, tier, readmeCreated, reason: 'shell_unavailable' };
   }
   try {
-    const res = shellApi.openPath(rawDir);
+    const res = shellApi.openPath(targetDir);
     if (res && typeof res.catch === 'function') {
       res.catch((err) => console.warn('[main] 打开外置素材目录失败:', err));
     }
-    return { ok: true, dir: rawDir };
+    return { ok: true, dir: targetDir, tier, readmeCreated };
   } catch (error) {
     console.warn('[main] 打开外置素材目录失败:', error);
-    return { ok: false, dir: rawDir, reason: 'open_failed' };
+    return { ok: false, dir: targetDir, tier, readmeCreated, reason: 'open_failed' };
+  }
+}
+
+function showTrayBalloonSafe(trayApi, ok, content) {
+  if (!trayApi || typeof trayApi.displayBalloon !== 'function') return false;
+  try {
+    if (typeof trayApi.isDestroyed === 'function' && trayApi.isDestroyed()) return false;
+    trayApi.displayBalloon({
+      iconType: ok ? 'info' : 'warning',
+      title: '糖梅宝宝桌宠',
+      content,
+    });
+    return true;
+  } catch (_error) {
+    return false;
   }
 }
 
@@ -3198,19 +3289,18 @@ function createDesktopShortcut(deps = null) {
   const appApi = deps && 'app' in deps ? deps.app : app;
   const shellApi = deps && 'shell' in deps ? deps.shell : shell;
   const fsApi = deps && deps.fs ? deps.fs : fs;
+  const trayApi = deps && 'tray' in deps ? deps.tray : tray;
   const rootDir = deps && typeof deps.appRootDir === 'string' ? deps.appRootDir : __dirname;
   const execPath = deps && typeof deps.execPath === 'string' ? deps.execPath : process.execPath;
-  const resourcesPath =
-    deps && 'resourcesPath' in deps
-      ? deps.resourcesPath
-      : typeof process.resourcesPath === 'string' && process.resourcesPath.length > 0
-      ? process.resourcesPath
-      : null;
 
   if (!shellApi || typeof shellApi.writeShortcutLink !== 'function') {
+    console.warn('[main] 创建桌面快捷方式失败: shell.writeShortcutLink 不可用');
+    showTrayBalloonSafe(trayApi, false, '创建桌面快捷方式失败：系统接口不可用');
     return { ok: false, reason: 'unsupported' };
   }
   if (!appApi || typeof appApi.getPath !== 'function') {
+    console.warn('[main] 创建桌面快捷方式失败: 无法解析桌面路径');
+    showTrayBalloonSafe(trayApi, false, '创建桌面快捷方式失败：无法定位桌面目录');
     return { ok: false, reason: 'no_desktop_dir' };
   }
 
@@ -3221,25 +3311,23 @@ function createDesktopShortcut(deps = null) {
     desktopDir = '';
   }
   if (typeof desktopDir !== 'string' || desktopDir.trim().length === 0) {
+    console.warn('[main] 创建桌面快捷方式失败: 桌面目录为空');
+    showTrayBalloonSafe(trayApi, false, '创建桌面快捷方式失败：未找到桌面目录');
     return { ok: false, reason: 'no_desktop_dir' };
   }
 
   const isPackaged = Boolean(appApi.isPackaged);
   const shortcutPath = path.join(desktopDir, '糖梅宝宝桌宠.lnk');
 
-  const iconCandidates = [path.join(rootDir, 'build', 'icon.ico')];
-  if (typeof resourcesPath === 'string' && resourcesPath.trim().length > 0) {
-    iconCandidates.push(path.join(resourcesPath, 'icon.ico'));
-  }
   let iconPath = execPath;
-  for (let i = 0; i < iconCandidates.length; i += 1) {
+  if (!isPackaged) {
+    const devIcoPath = path.join(rootDir, 'build', 'icon.ico');
     try {
-      if (fsApi.existsSync(iconCandidates[i]) && fsApi.statSync(iconCandidates[i]).isFile()) {
-        iconPath = iconCandidates[i];
-        break;
+      if (fsApi.existsSync(devIcoPath) && fsApi.statSync(devIcoPath).isFile()) {
+        iconPath = devIcoPath;
       }
     } catch (_error) {
-      /* 忽略单次图标探测异常 */
+      /* 图标探测异常时安全回退 process.execPath */
     }
   }
 
@@ -3255,11 +3343,23 @@ function createDesktopShortcut(deps = null) {
   }
 
   try {
-    const ok = Boolean(shellApi.writeShortcutLink(shortcutPath, 'replace', options));
-    return { ok, shortcutPath, options };
+    // 必须使用 'create'（SHORTCUT_CREATE_ALWAYS）：不存在时新建、已存在时覆盖；'replace' 在目标缺失时会静默失败返回 false
+    const ok = Boolean(shellApi.writeShortcutLink(shortcutPath, 'create', options));
+    if (!ok) {
+      console.warn('[main] 创建桌面快捷方式失败（writeShortcutLink 返回 false）:', {
+        shortcutPath,
+        isPackaged,
+        options,
+      });
+      showTrayBalloonSafe(trayApi, false, '创建桌面快捷方式失败，请检查桌面写入权限');
+      return { ok: false, shortcutPath, options, reason: 'write_returned_false' };
+    }
+    showTrayBalloonSafe(trayApi, true, '已创建桌面快捷方式');
+    return { ok: true, shortcutPath, options };
   } catch (error) {
-    console.warn('[main] 创建桌面快捷方式失败:', error);
-    return { ok: false, shortcutPath, reason: 'write_failed' };
+    console.warn('[main] 创建桌面快捷方式失败:', { shortcutPath, isPackaged, options, error });
+    showTrayBalloonSafe(trayApi, false, '创建桌面快捷方式失败，请稍后重试');
+    return { ok: false, shortcutPath, options, reason: 'write_failed' };
   }
 }
 
@@ -3848,6 +3948,119 @@ function cleanupResources() {
   }
 }
 
+function prepareForUpdateQuitAndInstall(deps = null) {
+  if (deps && typeof deps === 'object') {
+    if (typeof deps.setIsQuitting === 'function') deps.setIsQuitting(true);
+    if (typeof deps.stopBackgroundServices === 'function') deps.stopBackgroundServices();
+    if (typeof deps.flushConfig === 'function') deps.flushConfig();
+    if (deps.tray) {
+      try {
+        if (typeof deps.tray.isDestroyed !== 'function' || !deps.tray.isDestroyed()) {
+          deps.tray.destroy();
+        }
+      } catch (_error) {
+        /* 忽略 */
+      }
+    }
+    const wins = [deps.panelWindow, deps.mainWindow];
+    for (let i = 0; i < wins.length; i += 1) {
+      const win = wins[i];
+      if (!win) continue;
+      try {
+        if (typeof win.isDestroyed === 'function' && win.isDestroyed()) continue;
+        if (typeof win.removeAllListeners === 'function') {
+          win.removeAllListeners('close');
+          win.removeAllListeners('blur');
+        }
+        if (typeof win.hide === 'function') {
+          win.hide();
+        }
+      } catch (_error) {
+        /* 忽略 */
+      }
+    }
+    return { ok: true };
+  }
+
+  isQuitting = true;
+  isPanelOpen = false;
+  isParchmentVisible = false;
+  isContextMenuOpen = false;
+
+  stopCaptureWatchdog();
+  stopThroughCursorPoll();
+  stopParchmentOutsideClickMonitor();
+  clearPanelBlurRecheckTimer();
+  stopDshLoopbackServer();
+
+  if (quitFallbackTimer !== null) {
+    clearTimeout(quitFallbackTimer);
+    quitFallbackTimer = null;
+  }
+
+  flushConfigOnQuit();
+
+  try {
+    globalShortcut.unregisterAll();
+  } catch (_error) {
+    /* 忽略 */
+  }
+
+  if (displayListenerAttached) {
+    try {
+      screen.removeListener('display-metrics-changed', handleDisplayMetricsChanged);
+      screen.removeListener('display-added', handleDisplayMetricsChanged);
+      screen.removeListener('display-removed', handleDisplayMetricsChanged);
+    } catch (_error) {
+      /* 忽略 */
+    }
+    displayListenerAttached = false;
+  }
+
+  if (powerListenersAttached && powerMonitor) {
+    try {
+      powerMonitor.removeListener('suspend', handlePowerSuspend);
+      powerMonitor.removeListener('lock-screen', handleLockScreen);
+      powerMonitor.removeListener('unlock-screen', handleUnlockScreen);
+      powerMonitor.removeListener('resume', handlePowerResume);
+    } catch (_error) {
+      /* 忽略 */
+    }
+    powerListenersAttached = false;
+  }
+
+  if (tray) {
+    try {
+      if (!tray.isDestroyed()) tray.destroy();
+    } catch (_error) {
+      /* 忽略 */
+    }
+    tray = null;
+  }
+
+  if (panelWindow && !panelWindow.isDestroyed()) {
+    try {
+      panelWindow.removeAllListeners('close');
+      panelWindow.removeAllListeners('blur');
+      panelWindow.hide();
+    } catch (_error) {
+      /* 忽略 */
+    }
+  }
+
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      mainWindow.removeAllListeners('close');
+      mainWindow.removeAllListeners('blur');
+      mainWindow.hide();
+    } catch (_error) {
+      /* 忽略 */
+    }
+  }
+
+  return { ok: true };
+}
+
 function quitCleanly() {
   if (isQuitting) return;
   isQuitting = true;
@@ -4043,8 +4256,11 @@ module.exports = {
   resolveExternalRawBaseDir,
   getRawAssetResolveOptions,
   resolveUserRawAssetsDir,
+  RAW_ASSETS_README_FILENAME,
+  dirHasVisibleFiles,
   openExternalRawAssetsDir,
   createDesktopShortcut,
+  prepareForUpdateQuitAndInstall,
   buildTrayMenuTemplate,
   bootstrapSingleInstance,
   sanitizeDisabledInteractiveIds,
