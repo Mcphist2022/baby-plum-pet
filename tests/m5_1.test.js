@@ -8,6 +8,7 @@ const path = require('node:path');
 const zlib = require('node:zlib');
 
 const { EventBus } = require('../src/core/event_bus.js');
+const { AudioManager } = require('../src/core/audio.js');
 const { Storage, DEFAULT_ECONOMY, createFileAdapter } = require('../src/core/storage.js');
 const economyCore = require('../src/core/economy.js');
 const { BulletPool } = require('../src/engine/bullet_pool.js');
@@ -22,7 +23,7 @@ const {
   IDLE_MICRO_EXPRESSIONS,
 } = require('../src/pet/sprite_loader.js');
 const { InputRouter } = require('../src/pet/input_router.js');
-const { PetStateMachine } = require('../src/pet/state_machine.js');
+const { PetStateMachine, HAPPY_ANIM_CONFIG } = require('../src/pet/state_machine.js');
 const { Pomodoro } = require('../src/features/pomodoro.js');
 const { ContextMenu } = require('../src/features/context_menu.js');
 const { PassThroughController, createSafeFrameRunner, isPointInCircle } = require('../src/app.js');
@@ -1256,4 +1257,201 @@ test('M5.2-2 DeepSeek Harness 本地 127.0.0.1 回环推送服务：白名单校
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('M5.2-3 原版硬币/钥匙上限(99/999)与补零格式化规则：getCoinCap / formatPickupCount / total_coins_earned 不截断', () => {
+  // 1. getCoinCap 常规 99 与深口袋 999
+  assert.equal(economyCore.getCoinCap(null), 99);
+  assert.equal(economyCore.getCoinCap({}), 99);
+  assert.equal(economyCore.getCoinCap({ has_deep_pockets: false }), 99);
+  assert.equal(economyCore.getCoinCap({ has_deep_pockets: true }), 999);
+
+  // 2. formatPickupCount 全边界：常规 99 (2 位补零)
+  assert.equal(economyCore.formatPickupCount(0, 99), '00');
+  assert.equal(economyCore.formatPickupCount(5, 99), '05');
+  assert.equal(economyCore.formatPickupCount(66, 99), '66');
+  assert.equal(economyCore.formatPickupCount(99, 99), '99');
+  assert.equal(economyCore.formatPickupCount(150, 99), '99');
+  assert.equal(economyCore.formatPickupCount(-3, 99), '00');
+
+  // 3. formatPickupCount 全边界：深口袋 999 (3 位补零)
+  assert.equal(economyCore.formatPickupCount(0, 999), '000');
+  assert.equal(economyCore.formatPickupCount(5, 999), '005');
+  assert.equal(economyCore.formatPickupCount(66, 999), '066');
+  assert.equal(economyCore.formatPickupCount(640, 999), '640');
+  assert.equal(economyCore.formatPickupCount(999, 999), '999');
+  assert.equal(economyCore.formatPickupCount(1234, 999), '999');
+
+  // 4. 存档归一化：无深口袋旧存档超过 99 的硬币按 99 封顶，total_coins_earned 保留历史累计不截断；钥匙封顶 99
+  const cappedLegacy = economyCore.sanitizeEconomyState({
+    coins: 185,
+    keys: 120,
+    has_deep_pockets: false,
+    total_coins_earned: 185,
+  });
+  assert.equal(cappedLegacy.coins, 99);
+  assert.equal(cappedLegacy.keys, 99);
+  assert.equal(cappedLegacy.has_deep_pockets, false);
+  assert.equal(cappedLegacy.total_coins_earned, 185);
+
+  // 5. 加币封顶 99 且 total_coins_earned 持续累加不截断
+  const nearCap = economyCore.sanitizeEconomyState({ coins: 95, total_coins_earned: 95, has_deep_pockets: false });
+  const addRes = economyCore.addCoins(nearCap, 10);
+  assert.equal(addRes.ok, true);
+  assert.equal(addRes.economy.coins, 99);
+  assert.equal(addRes.economy.total_coins_earned, 105);
+
+  // 深口袋开启时允许突破 99 并在 999 封顶，total_coins_earned 依然不截断
+  const deepPocketState = economyCore.sanitizeEconomyState({
+    coins: 995,
+    total_coins_earned: 995,
+    has_deep_pockets: true,
+  });
+  assert.equal(deepPocketState.coins, 995);
+  const addDeepRes = economyCore.addCoins(deepPocketState, 20);
+  assert.equal(addDeepRes.ok, true);
+  assert.equal(addDeepRes.economy.coins, 999);
+  assert.equal(addDeepRes.economy.total_coins_earned, 1015);
+
+  // 6. addKeys 严格封顶 99，且 buildEconomyView 透传 keys / has_deep_pockets / coinCap / keyCap
+  const k1 = economyCore.addKeys(nearCap, 5);
+  assert.equal(k1.ok, true);
+  assert.equal(k1.economy.keys, 5);
+  const k2 = economyCore.addKeys(k1.economy, 200);
+  assert.equal(k2.ok, true);
+  assert.equal(k2.economy.keys, 99);
+  assert.equal(economyCore.addKeys(k2.economy, -1).ok, false);
+
+  const view = economyCore.buildEconomyView(addDeepRes.economy);
+  assert.equal(view.has_deep_pockets, true);
+  assert.equal(view.coinCap, 999);
+  assert.equal(view.keyCap, 99);
+  assert.equal(view.keys, 0);
+});
+
+test('M5.2-4 喂食开心闭环：成功触发 happy(Leave 0..20 原地挥手)+糖梅笛音效(静音不发声)、失败不触发、spared/dragging 状态安全守卫', () => {
+  const bossAnm2 = parseAnm2Xml(BOSS_XML);
+  assert.ok(bossAnm2 && bossAnm2.animations[HAPPY_ANIM_CONFIG.animName], 'HAPPY_ANIM_CONFIG must reference real .anm2 animation');
+  const leaveAnim = bossAnm2.animations[HAPPY_ANIM_CONFIG.animName];
+  const leaveFrames = leaveAnim.layers[0].frames;
+  // 校验选用的帧区间 [0..20] 在真实 .anm2 中全部原地不动（YPosition === -28，绝不飞走）
+  for (let i = HAPPY_ANIM_CONFIG.startFrame; i <= HAPPY_ANIM_CONFIG.settleEndFrame; i += 1) {
+    assert.equal(leaveFrames[i].yPosition, -28, `Leave frame ${i} must stay stationary (YPosition=-28)`);
+  }
+
+  const bus = new EventBus();
+  const playedSfx = [];
+  const audioPlayCalls = [];
+  const audioMgr = new AudioManager({
+    muted: false,
+    sfxVolume: 3,
+    audioContextFactory: () => null,
+    audioFactory: (src) => ({
+      src,
+      volume: 1,
+      paused: true,
+      currentTime: 0,
+      play() {
+        audioPlayCalls.push({ src, volume: this.volume });
+        return Promise.resolve();
+      },
+      pause() {
+        this.paused = true;
+      },
+    }),
+  });
+  audioMgr.register('flute', 'flute.wav');
+
+  bus.on('audio:play', (p) => {
+    playedSfx.push(p.name);
+    audioMgr.play(p.name);
+  });
+
+  const transitions = [];
+  bus.on('pet:state_change', (p) => transitions.push(`${p.from}->${p.to}`));
+
+  const sm = new PetStateMachine({
+    eventBus: bus,
+    skillsConfig: SKILLS_FILE.skills,
+    anm2Data: bossAnm2,
+    enableSkills: true,
+    getAnchor: () => ({ x: 400, y: 300 }),
+  });
+
+  // 1. 扣币投喂成功 -> 触发 pet:feed_happy -> 进入 happy 状态并播糖梅溜溜笛音效
+  const ecoBefore = economyCore.sanitizeEconomyState({ coins: 10 });
+  const feedOk = economyCore.applyCareSupply(ecoBefore, 'heart_candy', Date.now(), SKILLS_FILE.economy);
+  assert.equal(feedOk.ok, true);
+  assert.equal(feedOk.economy.coins, 5);
+  bus.emit('pet:feed_happy', { supplyId: 'heart_candy', timestamp: 1000 });
+
+  assert.equal(sm.getState(), 'happy');
+  assert.equal(sm.getStateLabel(), 'HAPPY');
+  assert.deepEqual(playedSfx, ['flute']);
+  assert.equal(audioPlayCalls.length, 1);
+  assert.ok(audioPlayCalls[0].volume > 0, 'flute must play with configured loudness gain when unmuted');
+
+  // 推进全过程：帧号严格锁在 [0..20]，出现轻微原地弹跳，结束后自动回到 idle 且 extraLiftPx 归零
+  let maxTick = 0;
+  let maxHop = 0;
+  for (let step = 1; step <= 26; step += 1) {
+    sm.update(50, 1000 + step * 50);
+    const anim = sm.getAnimationState();
+    if (sm.getState() === 'happy') {
+      assert.equal(anim.name, 'Leave');
+      assert.ok(anim.tick >= HAPPY_ANIM_CONFIG.startFrame && anim.tick <= HAPPY_ANIM_CONFIG.settleEndFrame, `tick ${anim.tick} OOB`);
+      maxTick = Math.max(maxTick, anim.tick);
+      maxHop = Math.max(maxHop, anim.extraLiftPx);
+    }
+  }
+  assert.ok(maxTick >= 15 && maxTick <= HAPPY_ANIM_CONFIG.settleEndFrame);
+  assert.ok(maxHop > 2 && maxHop <= HAPPY_ANIM_CONFIG.hopHeightPx + 0.1);
+  assert.equal(sm.getState(), 'idle');
+  assert.equal(sm.getAnimationState().extraLiftPx, 0);
+  assert.deepEqual(transitions.slice(-2), ['idle->happy', 'happy->idle']);
+
+  // 2. 静音状态下投喂成功：依然播开心动作，但 AudioManager 静默不发声（sfxVolume=0 同理）
+  audioMgr.setMuted(true);
+  const callsBeforeMute = audioPlayCalls.length;
+  bus.emit('pet:feed_happy', { supplyId: 'soul_soda', timestamp: 3000 });
+  assert.equal(sm.getState(), 'happy');
+  assert.equal(audioPlayCalls.length, callsBeforeMute, 'muted audio must NOT emit flute sound');
+  for (let step = 1; step <= 26; step += 1) sm.update(50, 3000 + step * 50);
+  assert.equal(sm.getState(), 'idle');
+
+  audioMgr.setMuted(false);
+  audioMgr.setVolume(0);
+  bus.emit('pet:feed_happy', { supplyId: 'heart_candy', timestamp: 5000 });
+  assert.equal(sm.getState(), 'happy');
+  assert.equal(audioPlayCalls.length, callsBeforeMute, 'sfx_volume=0 must NOT emit flute sound');
+  // 开心演出期间被拖拽立刻打断无死锁
+  bus.emit('pet:drag_start', { x: 400, y: 300, timestamp: 5200 });
+  assert.equal(sm.getState(), 'dragging');
+
+  // 3. dragging 态下收到 pet:feed_happy：安全忽略，绝不打断拖拽
+  const sfxBeforeDragging = playedSfx.length;
+  bus.emit('pet:feed_happy', { supplyId: 'heart_candy', timestamp: 5300 });
+  assert.equal(sm.getState(), 'dragging');
+  assert.equal(playedSfx.length, sfxBeforeDragging);
+  bus.emit('pet:drag_end', { x: 400, y: 300, timestamp: 5400 });
+  assert.equal(sm.getState(), 'idle');
+
+  // 4. 余额不足投喂失败：applyCareSupply 返回 ok=false，不触发开心事件与笛声
+  const poor = economyCore.sanitizeEconomyState({ coins: 2 });
+  const feedFail = economyCore.applyCareSupply(poor, 'heart_candy', Date.now(), SKILLS_FILE.economy);
+  assert.equal(feedFail.ok, false);
+  assert.equal(feedFail.reason, 'insufficient_coins');
+
+  // 5. spared / flute_hidden 态下收到 pet:feed_happy：严禁强行显形或破坏溜溜笛流程
+  bus.emit('flute:collapse', { timestamp: 6000 });
+  assert.equal(sm.getState(), 'spared');
+  for (let i = 0; i < 45; i += 1) sm.update(50, 6000 + i * 50);
+  assert.equal(sm.getSubPhase(), 'flute');
+  assert.equal(sm.isPetVisible(), false);
+  const sfxBeforeSpared = playedSfx.length;
+  bus.emit('pet:feed_happy', { supplyId: 'heart_candy', timestamp: 9000 });
+  assert.equal(sm.getState(), 'spared');
+  assert.equal(sm.getSubPhase(), 'flute');
+  assert.equal(sm.isPetVisible(), false);
+  assert.equal(playedSfx.length, sfxBeforeSpared);
 });

@@ -22,8 +22,14 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
+  const DEFAULT_COIN_CAP = 99;
+  const DEEP_POCKETS_COIN_CAP = 999;
+  const DEFAULT_KEY_CAP = 99;
+
   const DEFAULT_ECONOMY_STATE = Object.freeze({
     coins: 0,
+    keys: 0,
+    has_deep_pockets: false,
     xp: 0,
     level: 1,
     vitality: 80,
@@ -87,6 +93,32 @@
 
   const MAX_STORED_LUCK = 10;
   const MAX_EFFECTIVE_LUCK = 15;
+
+  /**
+   * 获取当前口袋硬币上限：常规 99，解锁「深口袋」后为 999。
+   * @param {{ has_deep_pockets?: boolean } | null | undefined} economy
+   * @returns {number}
+   */
+  function getCoinCap(economy) {
+    return Boolean(economy && economy.has_deep_pockets) ? DEEP_POCKETS_COIN_CAP : DEFAULT_COIN_CAP;
+  }
+
+  /**
+   * 以撒原版计数补零格式化：
+   *   - 上限 99（普通硬币 & 钥匙）：封顶 99，2 位补零（00~99）；
+   *   - 上限 999（深口袋硬币）：封顶 999，3 位补零（000~999）。
+   * @param {number} value
+   * @param {number} [cap=99]
+   * @returns {string}
+   */
+  function formatPickupCount(value, cap = DEFAULT_COIN_CAP) {
+    const safeCap =
+      typeof cap === 'number' && Number.isFinite(cap) && cap >= 1 ? Math.floor(cap) : DEFAULT_COIN_CAP;
+    const digits = safeCap >= 100 ? String(safeCap).length : 2;
+    const safeVal = typeof value === 'number' && Number.isFinite(value) ? Math.floor(value) : 0;
+    const clamped = Math.min(safeCap, Math.max(0, safeVal));
+    return String(clamped).padStart(digits, '0');
+  }
 
   function nonNegativeInt(val, fallback) {
     return typeof val === 'number' && Number.isFinite(val) && val >= 0 ? Math.floor(val) : fallback;
@@ -209,8 +241,12 @@
     const src = raw && typeof raw === 'object' ? raw : {};
     const xp = nonNegativeInt(src.xp, DEFAULT_ECONOMY_STATE.xp);
     const progress = computeLevelProgress(xp, cfg);
-    const coins = nonNegativeInt(src.coins, DEFAULT_ECONOMY_STATE.coins);
-    const totalEarned = Math.max(coins, nonNegativeInt(src.total_coins_earned, DEFAULT_ECONOMY_STATE.total_coins_earned));
+    const hasDeepPockets = Boolean(src.has_deep_pockets);
+    const coinCap = hasDeepPockets ? DEEP_POCKETS_COIN_CAP : DEFAULT_COIN_CAP;
+    const rawCoins = nonNegativeInt(src.coins, DEFAULT_ECONOMY_STATE.coins);
+    const coins = Math.min(coinCap, rawCoins);
+    const keys = Math.min(DEFAULT_KEY_CAP, nonNegativeInt(src.keys, DEFAULT_ECONOMY_STATE.keys));
+    const totalEarned = Math.max(rawCoins, nonNegativeInt(src.total_coins_earned, DEFAULT_ECONOMY_STATE.total_coins_earned));
     const dateStr =
       typeof src.last_checkin_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(src.last_checkin_date)
         ? src.last_checkin_date
@@ -218,6 +254,8 @@
 
     return {
       coins,
+      keys,
+      has_deep_pockets: hasDeepPockets,
       xp,
       level: progress.level,
       vitality: clampStat(
@@ -344,9 +382,10 @@
     const nextXp = cur.xp + cfg.checkin_xp;
     const progress = computeLevelProgress(nextXp, cfg);
 
+    const coinCap = getCoinCap(cur);
     const nextEconomy = sanitizeEconomyState(
       Object.assign({}, cur, {
-        coins: cur.coins + rewardCoins,
+        coins: Math.min(coinCap, cur.coins + rewardCoins),
         total_coins_earned: cur.total_coins_earned + rewardCoins,
         xp: nextXp,
         level: progress.level,
@@ -443,10 +482,12 @@
     const moodGain = nonNegativeInt(options.moodGain, 0);
     const nextXp = cur.xp + xpGain;
     const progress = computeLevelProgress(nextXp, cfg);
+    const coinCap = getCoinCap(cur);
+    const nextCoins = Math.min(coinCap, cur.coins + added);
 
     const nextEconomy = sanitizeEconomyState(
       Object.assign({}, cur, {
-        coins: cur.coins + added,
+        coins: nextCoins,
         total_coins_earned: cur.total_coins_earned + added,
         xp: nextXp,
         level: progress.level,
@@ -456,7 +497,34 @@
       cfg
     );
 
-    return { ok: true, added, economy: nextEconomy };
+    return { ok: true, added, pocketAdded: nextCoins - cur.coins, coinCap, economy: nextEconomy };
+  }
+
+  /**
+   * 增加钥匙（仅允许正整数入账，严格遵守 99 上限）。
+   */
+  function addKeys(economy, amount, options = {}) {
+    const cfg = normalizeEconomyConfig(options.config);
+    const safeNow = nonNegativeInt(options.nowMs, Date.now());
+    const cur = sanitizeEconomyState(economy, cfg);
+
+    if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) {
+      return { ok: false, added: 0, economy: cur };
+    }
+
+    const added = Math.floor(amount);
+    if (added <= 0) return { ok: false, added: 0, economy: cur };
+
+    const nextKeys = Math.min(DEFAULT_KEY_CAP, cur.keys + added);
+    const nextEconomy = sanitizeEconomyState(
+      Object.assign({}, cur, {
+        keys: nextKeys,
+        last_care_ts: safeNow,
+      }),
+      cfg
+    );
+
+    return { ok: true, added, pocketAdded: nextKeys - cur.keys, keyCap: DEFAULT_KEY_CAP, economy: nextEconomy };
   }
 
   /**
@@ -487,6 +555,8 @@
     const previewBonus = Math.min(cfg.checkin_max_streak_bonus, (previewStreak - 1) * cfg.checkin_streak_bonus_coins);
     const nextCheckinReward = cfg.checkin_base_coins + previewBonus;
     return Object.assign({}, e, {
+      coinCap: getCoinCap(e),
+      keyCap: DEFAULT_KEY_CAP,
       title: progress.title,
       currentLevelXp: progress.currentLevelXp,
       nextLevelXp: progress.nextLevelXp,
@@ -499,9 +569,14 @@
   }
 
   return {
+    DEFAULT_COIN_CAP,
+    DEEP_POCKETS_COIN_CAP,
+    DEFAULT_KEY_CAP,
     DEFAULT_ECONOMY_STATE,
     DEFAULT_ECONOMY_CONFIG,
     LEVEL_TITLES,
+    getCoinCap,
+    formatPickupCount,
     normalizeEconomyConfig,
     sanitizeEconomyState,
     getLocalDateKey,
@@ -512,6 +587,7 @@
     performDailyCheckin,
     applyCareSupply,
     addCoins,
+    addKeys,
     computeTimerRewardCoins,
     buildEconomyView,
   };

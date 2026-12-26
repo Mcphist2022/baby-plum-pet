@@ -31,6 +31,8 @@
 
   const DEFAULT_ECONOMY = Object.freeze({
     coins: 0,
+    keys: 0,
+    has_deep_pockets: false,
     xp: 0,
     level: 1,
     vitality: 80,

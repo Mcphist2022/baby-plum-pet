@@ -283,7 +283,7 @@ test('Hardening-4 P1/P2 看门狗 koffi 缺失超时脱困、非拖拽失联 500
   assert.equal(popupCount, 1);
 });
 
-test('Hardening-5 终极紧凑面板 496x332 契约、8px 透明边距、左栏三纸叠压耦合（硬币+钥匙小羊皮纸无炸弹）与去白边/去死留白', () => {
+test('Hardening-5 终极紧凑面板 496x332 契约、8px 透明边距、左栏清爽双纸（档案便签内嵌横向硬币|钥匙无炸弹）、投喂提示内联不压底边与去白边', () => {
   assert.equal(mainExports.PANEL_WIDTH, 496);
   assert.equal(mainExports.PANEL_HEIGHT, 332);
   const panelHtml = fs.readFileSync(path.join(ROOT, 'panel.html'), 'utf8');
@@ -302,20 +302,27 @@ test('Hardening-5 终极紧凑面板 496x332 契约、8px 透明边距、左栏�
   assert.ok(footerMatch, 'missing .settings-footer rule');
   assert.doesNotMatch(footerMatch[0], /margin-top:\s*auto/, '.settings-footer must not push to bottom with margin-top: auto');
 
-  // 方案 A：独立硬币 + 钥匙小羊皮纸（严格两行，绝不含炸弹）
-  const pickupSection = panelHtml.match(/<div class="pickup-note"[\s\S]*?<\/div>\s*\n\s*<!-- 底层/);
-  assert.ok(pickupSection, 'panel.html must contain .pickup-note');
-  assert.ok(pickupSection[0].includes('id="pickup-coin-canvas"'));
-  assert.ok(pickupSection[0].includes('id="bm-coin-value"'));
-  assert.ok(pickupSection[0].includes('id="pickup-key-canvas"'));
-  assert.ok(pickupSection[0].includes('id="bm-key-value"'));
-  assert.doesNotMatch(pickupSection[0], /bomb|炸弹/i, '.pickup-note must NOT contain bomb row');
+  // 左栏清爽双纸结构：彻底删除中间 .pickup-note 小羊皮纸，顶部 .profile-note 底部内嵌横向「硬币 | 钥匙」两栏（无炸弹）
+  assert.equal(panelHtml.includes('pickup-note'), false, '.pickup-note must be removed for two-paper sidebar');
+  assert.equal(panelCss.includes('.pickup-note'), false, '.pickup-note CSS must be removed');
+  const profileSection = panelHtml.match(/<div class="profile-note">[\s\S]*?<\/div>\s*\n\s*<!-- 底层/);
+  assert.ok(profileSection, 'panel.html must contain .profile-note directly above .tab-nav');
+  assert.ok(profileSection[0].includes('class="profile-pickups"'), '.profile-note must embed .profile-pickups');
+  assert.ok(profileSection[0].includes('id="pickup-coin-canvas"'));
+  assert.ok(profileSection[0].includes('id="bm-coin-value"'));
+  assert.ok(profileSection[0].includes('id="pickup-key-canvas"'));
+  assert.ok(profileSection[0].includes('id="bm-key-value"'));
+  assert.doesNotMatch(profileSection[0], /bomb|炸弹/i, '.profile-pickups must NOT contain bomb');
+  assert.match(panelCss, /\.profile-pickups\s*\{[\s\S]*?grid-template-columns:\s*1fr\s+1fr;/);
   assert.match(panelJs, /drawPickupKeyIcon/);
   assert.match(panelJs, /drawImage\(hudPickupsImg,\s*16,\s*0,\s*16,\s*16/);
   assert.match(panelJs, /formatPickupCount/);
 
-  // 全部 5 块撕边纸外层背景必须全部为 transparent，杜绝 border-image 外圈发白矩形封边
-  for (const selector of ['\\.profile-note', '\\.pickup-note', '\\.tab-nav', '\\.floating-timer-note', '\\.stage-sheet']) {
+  // 投喂提示 .care-notice 位于「签到与补给」.section-head 内联不撑高，确保底部按钮远离撕边纸底边
+  assert.match(panelHtml, /data-bm-static="签到与补给"[\s\S]{0,420}id="care-notice"/);
+
+  // 全部 4 块撕边纸外层背景必须全部为 transparent，杜绝 border-image 外圈发白矩形封边
+  for (const selector of ['\\.profile-note', '\\.tab-nav', '\\.floating-timer-note', '\\.stage-sheet']) {
     const blockRe = new RegExp(`${selector}\\s*\\{[\\s\\S]*?\\}`);
     const match = panelCss.match(blockRe);
     assert.ok(match, `missing CSS rule for ${selector}`);
@@ -869,4 +876,131 @@ test('Hardening-9 原子解锁防反向漂移 + 双向漂移自愈 + 待定单�
   assert.equal(resRelease.buttonReleasedEdge, true);
   assert.equal(resRelease.resync, true);
   assert.equal(toolChecks, 2);
+});
+
+test('Hardening-10 UIPI 致盲下降沿门禁：任务管理器前台 10 拍(1000ms)绝不断连 + 心跳续期 10s+ 不断 + 正常场景 2 拍(200ms)精准脱困', () => {
+  // 1. UIPI 致盲场景：hasAsyncKeyState=true 但从按压起始起 GetAsyncKeyState 恒返回 0（anyPhysicalButtonDown=false）
+  let sawDown = false;
+  let upTicks = 0;
+  let lastPressAt = 1000;
+  for (let tick = 1; tick <= 10; tick += 1) {
+    const res = mainExports.evaluateCaptureWatchdogTick({
+      nowMs: 1000 + tick * 100,
+      isDraggingActive: true,
+      hasAsyncKeyState: true,
+      anyPhysicalButtonDown: false,
+      sawPhysicalButtonDownInPress: sawDown,
+      watchdogButtonUpTicks: upTicks,
+      lastPetPressAt: lastPressAt,
+    });
+    assert.equal(res.action, 'keep-drag', `UIPI blinded tick ${tick} must NOT trigger watchdog-button-released`);
+    assert.equal(res.nextButtonUpTicks, 0);
+    assert.equal(res.nextSawPhysicalButtonDownInPress, false);
+    assert.equal(res.reportedPhysicalButtonsDown, null, 'UIPI blinded drag must report physicalButtonsDown=null');
+    sawDown = res.nextSawPhysicalButtonDownInPress;
+    upTicks = res.nextButtonUpTicks;
+  }
+
+  // 2. 心跳续期：在 UIPI 致盲下持续拖拽 12 秒（每秒刷新 lastPetPressAt），绝不触发 DRAG_FALLBACK_TIMEOUT_MS 误断
+  for (let sec = 1; sec <= 12; sec += 1) {
+    lastPressAt = 1000 + sec * 1000;
+    const res = mainExports.evaluateCaptureWatchdogTick({
+      nowMs: lastPressAt + 500,
+      isDraggingActive: true,
+      hasAsyncKeyState: true,
+      anyPhysicalButtonDown: false,
+      sawPhysicalButtonDownInPress: false,
+      watchdogButtonUpTicks: 0,
+      lastPetPressAt: lastPressAt,
+    });
+    assert.equal(res.action, 'keep-drag', `active heartbeat at ${sec}s must keep drag alive`);
+    assert.equal(res.reportedPhysicalButtonsDown, null);
+  }
+
+  // 心跳停止并超过 DRAG_FALLBACK_TIMEOUT_MS 后，仍安全走超时兜底恢复 THROUGH
+  const timedOut = mainExports.evaluateCaptureWatchdogTick({
+    nowMs: lastPressAt + mainExports.DRAG_FALLBACK_TIMEOUT_MS,
+    isDraggingActive: true,
+    hasAsyncKeyState: true,
+    anyPhysicalButtonDown: false,
+    sawPhysicalButtonDownInPress: false,
+    watchdogButtonUpTicks: 0,
+    lastPetPressAt: lastPressAt,
+  });
+  assert.equal(timedOut.action, 'force-through');
+  assert.equal(timedOut.reason, 'watchdog-drag-timeout');
+
+  // 3. 正常场景（非管理员前台）：先观测到物理按键按下 (true)，再松手 (false) -> 精确 2 拍(200ms)触发 watchdog-button-released
+  const seenDown = mainExports.evaluateCaptureWatchdogTick({
+    nowMs: 2000,
+    isDraggingActive: true,
+    hasAsyncKeyState: true,
+    anyPhysicalButtonDown: true,
+    sawPhysicalButtonDownInPress: false,
+    watchdogButtonUpTicks: 0,
+    lastPetPressAt: 2000,
+  });
+  assert.equal(seenDown.action, 'keep-drag');
+  assert.equal(seenDown.nextSawPhysicalButtonDownInPress, true);
+  assert.equal(seenDown.reportedPhysicalButtonsDown, true);
+
+  const upTick1 = mainExports.evaluateCaptureWatchdogTick({
+    nowMs: 2100,
+    isDraggingActive: true,
+    hasAsyncKeyState: true,
+    anyPhysicalButtonDown: false,
+    sawPhysicalButtonDownInPress: seenDown.nextSawPhysicalButtonDownInPress,
+    watchdogButtonUpTicks: seenDown.nextButtonUpTicks,
+    lastPetPressAt: 2000,
+  });
+  assert.equal(upTick1.action, 'keep-drag');
+  assert.equal(upTick1.nextButtonUpTicks, 1);
+  assert.equal(upTick1.nextSawPhysicalButtonDownInPress, true);
+
+  const upTick2 = mainExports.evaluateCaptureWatchdogTick({
+    nowMs: 2200,
+    isDraggingActive: true,
+    hasAsyncKeyState: true,
+    anyPhysicalButtonDown: false,
+    sawPhysicalButtonDownInPress: upTick1.nextSawPhysicalButtonDownInPress,
+    watchdogButtonUpTicks: upTick1.nextButtonUpTicks,
+    lastPetPressAt: 2000,
+  });
+  assert.equal(upTick2.action, 'force-through');
+  assert.equal(upTick2.reason, 'watchdog-button-released');
+  assert.equal(upTick2.nextSawPhysicalButtonDownInPress, false);
+
+  // 4. 渲染层 createWatchdogCursorHandler 收到 physicalButtonsDown: null 时，即使超过 220ms 宽限期也绝不误清锁态
+  const ipcCalls = [];
+  const passThrough = new PassThroughController({
+    setIgnoreMouseEvents(ignore, opts) {
+      ipcCalls.push({ ignore, opts });
+    },
+  });
+  passThrough.setPressLock(true);
+  ipcCalls.length = 0;
+
+  // 心跳发送校验：锁定态发送 heartbeat: true，未锁态不发
+  assert.equal(passThrough.sendDragHeartbeat(), true);
+  assert.deepEqual(ipcCalls[0], {
+    ignore: false,
+    opts: { forward: true, dragging: true, heartbeat: true },
+  });
+
+  let staleCleaned = 0;
+  const onWatchdog = createWatchdogCursorHandler({
+    passThrough,
+    handlePointerCoordinates: () => {},
+    getLastPointerActivityAt: () => 1000,
+    now: () => 1000 + STALE_LOCK_GRACE_MS + 500,
+    onStaleLockCleanup: () => {
+      staleCleaned += 1;
+    },
+  });
+  onWatchdog({ x: 500, y: 500, mainIgnoreMouse: false, physicalButtonsDown: null, resync: false });
+  assert.equal(staleCleaned, 0, 'physicalButtonsDown=null must NEVER clear active drag/press lock');
+  assert.equal(passThrough.isLocked(), true);
+
+  passThrough.forceThrough({ reason: 'done', notifyMain: false });
+  assert.equal(passThrough.sendDragHeartbeat(), false);
 });

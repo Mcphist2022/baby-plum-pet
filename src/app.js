@@ -43,6 +43,7 @@
   const MAX_FRAME_DT_MS = 50;
   const RENDERER_WATCHDOG_MS = 200;
   const STALE_LOCK_GRACE_MS = 220;
+  const DRAG_HEARTBEAT_INTERVAL_MS = 1000;
   const FPS_SAMPLE_WINDOW_MS = 500;
   const CONFIG_SAVE_DEBOUNCE_MS = 250;
   const PRESS_SQUASH_SCALE_X = 1.06;
@@ -540,6 +541,19 @@
     }
 
     /**
+     * 持续拖拽/按压期间的轻量活跃心跳：向主进程刷新 lastPetPressAt，
+     * 确保在 UIPI 致盲场景（如前台为任务管理器）下持续拖拽超过 10 秒绝不触发 DRAG_FALLBACK_TIMEOUT_MS 误断。
+     */
+    sendDragHeartbeat() {
+      if (!this.isLocked() || this._ignore) return false;
+      if (this._bridge && typeof this._bridge.setIgnoreMouseEvents === 'function') {
+        this._bridge.setIgnoreMouseEvents(false, { forward: true, dragging: true, heartbeat: true });
+        return true;
+      }
+      return false;
+    }
+
+    /**
      * 原子静默清除全部按压/拖拽锁，不向主进程发任何中间 IPC（根治 onStaleLockCleanup 反向漂移）。
      */
     resetLocksSilently(reason = 'silent-unlock', options = {}) {
@@ -796,7 +810,7 @@
     let economySnapshot =
       userConfig && userConfig.economy && typeof userConfig.economy === 'object'
         ? Object.assign({}, userConfig.economy)
-        : { coins: 0, xp: 0, level: 1, vitality: 80, fullness: 80, mood: 80, luck: 0 };
+        : { coins: 0, keys: 0, has_deep_pockets: false, xp: 0, level: 1, vitality: 80, fullness: 80, mood: 80, luck: 0 };
 
     function getEffectiveLuck() {
       if (ns.economy && typeof ns.economy.computeEffectiveLuck === 'function') {
@@ -833,6 +847,7 @@
     let orbitBlend = 1;
     let capturedPointerId = null;
     let lastPointerActivityAt = 0;
+    let lastDragHeartbeatAt = 0;
     const activePressedPointers = new Set();
 
     const mouse = {
@@ -1097,7 +1112,9 @@
      */
     function beginPointerPress(event) {
       if (!event || (event.button !== 0 && event.button !== 2)) return;
-      lastPointerActivityAt = performance.now();
+      const nowPerf = performance.now();
+      lastPointerActivityAt = nowPerf;
+      lastDragHeartbeatAt = nowPerf;
       const pid = Number.isFinite(event.pointerId) ? event.pointerId : 0;
       activePressedPointers.add(pid);
       passThrough.setPressLock(true, mouse, getActiveHitTargets());
@@ -1294,8 +1311,14 @@
     }
 
     function onPointerMove(event) {
-      if (typeof event.buttons === 'number' && (event.buttons & 3) !== 0) {
-        lastPointerActivityAt = performance.now();
+      const nowPerf = performance.now();
+      const buttonsActive = typeof event.buttons === 'number' && (event.buttons & 3) !== 0;
+      if (buttonsActive) {
+        lastPointerActivityAt = nowPerf;
+        if (passThrough.isLocked() && nowPerf - lastDragHeartbeatAt >= DRAG_HEARTBEAT_INTERVAL_MS) {
+          lastDragHeartbeatAt = nowPerf;
+          passThrough.sendDragHeartbeat();
+        }
       }
       handlePointerCoordinates(event.clientX, event.clientY);
       inputRouter.handlePointerMove({
@@ -1303,10 +1326,17 @@
         y: event.clientY,
         pointerId: event.pointerId,
         buttons: event.buttons,
-        timestamp: performance.now(),
+        timestamp: nowPerf,
       });
-      // 若鼠标左右键物理上均已松开（buttons 低两位为 0），说明系统遗漏了 pointerup，立即兜底释放按下锁
-      if (activePressedPointers.size > 0 && typeof event.buttons === 'number' && (event.buttons & 3) === 0) {
+      // 若鼠标左右键物理上均已松开（buttons 低两位为 0），说明系统遗漏了 pointerup，立即兜底释放按下与拖拽锁
+      if (
+        typeof event.buttons === 'number' &&
+        (event.buttons & 3) === 0 &&
+        (activePressedPointers.size > 0 || inputRouter.isDragging() || inputRouter.isPressing())
+      ) {
+        if (inputRouter.isDragging() || inputRouter.isPressing()) {
+          inputRouter.cancel();
+        }
         clearAllPointerPresses();
         passThrough.evaluate(mouse, getActiveHitTargets());
       }
@@ -1726,6 +1756,19 @@
         );
       }
 
+      if (typeof bridge.onFeedHappy === 'function') {
+        unsubscribers.push(
+          bridge.onFeedHappy((payload) => {
+            eventBus.emit('pet:feed_happy', {
+              supplyId: payload && typeof payload.supplyId === 'string' ? payload.supplyId : '',
+              supplyName: payload && typeof payload.supplyName === 'string' ? payload.supplyName : '',
+              spentCoins: payload && Number.isFinite(payload.spentCoins) ? payload.spentCoins : 0,
+              timestamp: performance.now(),
+            });
+          })
+        );
+      }
+
       if (typeof bridge.onWatchdogCursor === 'function') {
         const handleWatchdogCursor = createWatchdogCursorHandler({
           passThrough,
@@ -2023,6 +2066,7 @@
     HIT_BUFFER_PX,
     IDLE_ORBIT_RADIUS_PX,
     STALE_LOCK_GRACE_MS,
+    DRAG_HEARTBEAT_INTERVAL_MS,
     computeScaleMetrics,
     isPointInCircle,
     computeOrbitPosition,

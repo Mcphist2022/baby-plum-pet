@@ -33,6 +33,7 @@ const CHANNELS = Object.freeze({
   PLAY_UI_SFX: 'baby-plum:play-ui-sfx',
   ECONOMY_EARN: 'baby-plum:economy-earn',
   ECONOMY_UPDATED: 'baby-plum:economy-updated',
+  FEED_HAPPY: 'baby-plum:feed-happy',
   SHOW_CONTEXT_MENU: 'baby-plum:show-context-menu',
   CONTEXT_MENU_ACTION: 'baby-plum:context-menu-action',
   OPEN_PANEL: 'baby-plum:open-panel',
@@ -76,7 +77,7 @@ const babyPlumApi = Object.freeze({
   /**
    * 切换窗口鼠标穿透状态。
    * @param {boolean} ignore true 为穿透态 THROUGH，false 为捕获态 CAPTURE
-   * @param {{ forward?: boolean, dragging?: boolean }} [options]
+   * @param {{ forward?: boolean, dragging?: boolean, heartbeat?: boolean }} [options]
    */
   setIgnoreMouseEvents(ignore, options) {
     const normalizedIgnore = Boolean(ignore);
@@ -88,11 +89,19 @@ const babyPlumApi = Object.freeze({
       options && typeof options === 'object' && 'dragging' in options
         ? Boolean(options.dragging)
         : false;
-    ipcRenderer.send(CHANNELS.SET_IGNORE_MOUSE, {
+    const heartbeat =
+      options && typeof options === 'object' && 'heartbeat' in options
+        ? Boolean(options.heartbeat)
+        : false;
+    const payload = {
       ignore: normalizedIgnore,
       forward,
       dragging,
-    });
+    };
+    if (heartbeat) {
+      payload.heartbeat = true;
+    }
+    ipcRenderer.send(CHANNELS.SET_IGNORE_MOUSE, payload);
   },
 
   /**
@@ -219,6 +228,13 @@ const babyPlumApi = Object.freeze({
    */
   onEconomyUpdated(callback) {
     return subscribe(CHANNELS.ECONOMY_UPDATED, callback);
+  },
+
+  /**
+   * 订阅主进程投喂补给成功后的开心互动通知（余额不足或失败时不会触发）。
+   */
+  onFeedHappy(callback) {
+    return subscribe(CHANNELS.FEED_HAPPY, callback);
   },
 
   /**

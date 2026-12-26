@@ -130,12 +130,12 @@ body {
   padding: 6px 6px 5px 6px;
 }
 
-/* ==================== 左侧栏：方案 A 三纸叠压耦合（档案便签 + 独立硬币/钥匙小纸 + 4-Tab 导航） ==================== */
+/* ==================== 左侧栏：清爽双纸结构（顶层档案便签含横向硬币|钥匙 + 底层 4-Tab 导航） ==================== */
 .panel-sidebar {
   display: flex;
   flex-direction: column;
   justify-content: flex-start;
-  gap: 0;
+  gap: 5px;
   min-height: 0;
   padding-top: 2px;
 }
@@ -143,8 +143,8 @@ body {
 .profile-note {
   position: relative;
   z-index: 3;
-  padding: 3px 3px 3px 2px;
-  transform: rotate(1.4deg);
+  padding: 3px 3px 2px 2px;
+  transform: rotate(1.2deg);
   transform-origin: center top;
   background-color: transparent;
   border: 6px solid transparent;
@@ -155,36 +155,29 @@ body {
   filter: drop-shadow(1px 2px 2px rgba(43, 36, 32, 0.22));
 }
 
-/* 中层独立「硬币 + 钥匙」小羊皮纸：紧扣档案便签下方，负边距叠压耦合 + 微反倾 + 贴合锯齿柔影 */
-.pickup-note {
-  position: relative;
-  z-index: 4;
-  margin: -5px 6px 0 4px;
-  padding: 2px 6px 2px 7px;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  transform: rotate(-1.8deg);
-  transform-origin: center center;
-  background-color: transparent;
-  border: 6px solid transparent;
-  border-image-source: var(--ui-paper-card-url);
-  border-image-slice: 16 16 16 16 fill;
-  border-image-width: 6px;
-  border-image-repeat: stretch;
-  filter: drop-shadow(1px 2px 2px rgba(43, 36, 32, 0.24));
+/* 档案便签底部紧凑两栏横向资源行（左硬币 | 右钥匙，无炸弹，均衡对齐） */
+.profile-pickups {
+  margin-top: 3px;
+  padding: 3px 2px 0 2px;
+  border-top: 1px dashed rgba(43, 36, 32, 0.26);
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  align-items: center;
 }
 
-.pickup-row {
+.pickup-cell {
   display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: center;
+  gap: 3px;
+  min-width: 0;
   min-height: 16px;
 }
 
 .pickup-icon {
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
   flex-shrink: 0;
   display: block;
   image-rendering: pixelated;
@@ -272,7 +265,7 @@ body {
   gap: 0;
 }
 
-/* 底层 · 4-Tab 导航撕边纸（承接中层硬币/钥匙小纸下方，纵向留白自然承接 M5.2 地下室/图鉴） */
+/* 底层 · 4-Tab 导航撕边纸（双纸清爽排列，纵向留白自然承接 M5.2 地下室/图鉴） */
 .tab-nav {
   position: relative;
   z-index: 2;
@@ -281,10 +274,10 @@ body {
   display: flex;
   flex-direction: column;
   justify-content: flex-start;
-  gap: 2px;
-  padding: 8px 4px 4px 4px;
-  margin-top: -4px;
-  transform: rotate(0.8deg);
+  gap: 6px;
+  padding: 10px 4px 6px 4px;
+  margin-top: 0;
+  transform: rotate(-0.8deg);
   transform-origin: center center;
   background-color: transparent;
   border: 6px solid transparent;
@@ -449,7 +442,6 @@ body {
 
 /* 无原版纸面贴图（公开仓库降级）时才启用纯色纸底兜底，避免正常态 border-image 外圈发白 */
 html.no-paper-sprites .profile-note,
-html.no-paper-sprites .pickup-note,
 html.no-paper-sprites .tab-nav,
 html.no-paper-sprites .floating-timer-note {
   background-color: var(--note-fallback);
@@ -463,7 +455,7 @@ html.no-paper-sprites .stage-sheet {
 .stage-content {
   flex: 1;
   min-height: 0;
-  padding: 1px 8px 4px 4px;
+  padding: 1px 8px 8px 4px;
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -500,6 +492,15 @@ html.no-paper-sprites .stage-sheet {
   align-items: center;
   justify-content: space-between;
   gap: 4px;
+  min-height: 18px;
+}
+
+.section-head-right {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+  flex-shrink: 1;
 }
 
 /* 柔和炭笔手绘分隔线 */
@@ -631,7 +632,11 @@ html.no-paper-sprites .stage-sheet {
 }
 
 .care-notice {
-  padding: 0 2px;
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  max-width: 196px;
+  overflow: hidden;
 }
 
 .skill-row {

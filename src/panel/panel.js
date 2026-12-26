@@ -28,6 +28,7 @@
   const STATE_BADGE_MAP = Object.freeze({
     IDLE: '待机中',
     DRAGGING: '拖拽中',
+    HAPPY: '开心挥手',
     SLAM: '大坐中',
     SPIN: '螺旋中',
     BOUNCE: '反弹中',
@@ -270,9 +271,15 @@
     }
   }
 
-  function formatPickupCount(value) {
-    const safe = Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
-    return safe < 100 ? String(safe).padStart(2, '0') : String(safe);
+  function formatPickupCount(value, cap = 99) {
+    if (economyHelper && typeof economyHelper.formatPickupCount === 'function') {
+      return economyHelper.formatPickupCount(value, cap);
+    }
+    const safeCap = typeof cap === 'number' && Number.isFinite(cap) && cap >= 1 ? Math.floor(cap) : 99;
+    const digits = safeCap >= 100 ? String(safeCap).length : 2;
+    const safeVal = Number.isFinite(value) ? Math.floor(value) : 0;
+    const clamped = Math.min(safeCap, Math.max(0, safeVal));
+    return String(clamped).padStart(digits, '0');
   }
 
   function drawPickupCoinIcon(canvasEl, hudPickupsImg) {
@@ -461,6 +468,10 @@
       coinDropEnabled: true,
       economy: {
         coins: 0,
+        keys: 0,
+        has_deep_pockets: false,
+        coinCap: 99,
+        keyCap: 99,
         xp: 0,
         level: 1,
         title: '地下室小梅宝',
@@ -769,7 +780,13 @@
         btn.appendChild(descCanvas);
 
         btn.addEventListener('click', () => {
-          playUiSfx('beep');
+          const curCoins =
+            state.economy && Number.isFinite(state.economy.coins) ? state.economy.coins : 0;
+          if (curCoins < item.cost) {
+            playUiSfx('beep');
+            return;
+          }
+          // 投喂成功由主宠物窗口播放糖梅溜溜笛音效，面板侧不叠加通用 beep 避免冲突
           if (bridge) bridge.sendCommand('care:supply', item.id);
         });
 
@@ -923,6 +940,8 @@
       });
     }
 
+    let lastFeedFailNoticeTs = 0;
+
     // 5. 渲染只读状态快照
     function renderState() {
       const normalizedVol =
@@ -943,6 +962,13 @@
       const eco = state.economy && typeof state.economy === 'object' ? state.economy : {};
       const coins = Number.isFinite(eco.coins) ? eco.coins : 0;
       const keys = Number.isFinite(eco.keys) ? eco.keys : 0;
+      const coinCap =
+        economyHelper && typeof economyHelper.getCoinCap === 'function'
+          ? economyHelper.getCoinCap(eco)
+          : eco.has_deep_pockets
+          ? 999
+          : 99;
+      const keyCap = Number.isFinite(eco.keyCap) && eco.keyCap >= 1 ? eco.keyCap : 99;
       const level = Number.isFinite(eco.level) ? eco.level : 1;
       const title = typeof eco.title === 'string' && eco.title.length > 0 ? eco.title : '地下室小梅宝';
       const curXp = Number.isFinite(eco.currentLevelXp) ? eco.currentLevelXp : 0;
@@ -977,15 +1003,15 @@
         seed: 'state-luck',
         padY: 1,
       });
-      paintBmText(bmCoinValue, formatPickupCount(coins), {
-        scale: 0.78,
+      paintBmText(bmCoinValue, formatPickupCount(coins, coinCap), {
+        scale: coinCap >= 100 ? 0.66 : 0.72,
         color: PANEL_INK.primary,
         jitter: 'subtle',
         seed: 'pickup-coin',
         padY: 1,
       });
-      paintBmText(bmKeyValue, formatPickupCount(keys), {
-        scale: 0.78,
+      paintBmText(bmKeyValue, formatPickupCount(keys, keyCap), {
+        scale: 0.72,
         color: PANEL_INK.primary,
         jitter: 'subtle',
         seed: 'pickup-key',
@@ -1062,16 +1088,30 @@
 
       if (careNoticeEl) {
         const notice = state.careNotice;
-        if (notice && typeof notice.text === 'string' && notice.text.length > 0 && Date.now() - notice.timestamp < 15000) {
+        const noticeActive = Boolean(
+          notice && typeof notice.text === 'string' && notice.text.length > 0 && Date.now() - notice.timestamp < 15000
+        );
+        if (noticeActive) {
+          if (
+            notice.ok === false &&
+            (notice.reason === 'insufficient_coins' || notice.reason === 'unknown_supply') &&
+            notice.timestamp !== lastFeedFailNoticeTs
+          ) {
+            lastFeedFailNoticeTs = notice.timestamp;
+            playUiSfx('beep');
+          }
           paintBmText(bmCareNotice, notice.text, {
-            scale: 0.56,
+            scale: 0.48,
             color: notice.ok === false ? PANEL_INK.accent : PANEL_INK.primary,
             jitter: 'subtle',
             seed: 'care-notice',
+            padY: 1,
           });
           careNoticeEl.classList.remove('hidden');
+          if (bmCheckinStreak) bmCheckinStreak.classList.add('hidden');
         } else {
           careNoticeEl.classList.add('hidden');
+          if (bmCheckinStreak) bmCheckinStreak.classList.remove('hidden');
         }
       }
 

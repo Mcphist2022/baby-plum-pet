@@ -25,11 +25,11 @@
         <canvas id="bm-close-x" class="bm-canvas" aria-hidden="true"></canvas>
       </button>
 
-      <!-- 瘦左肥右三纸叠压布局：左栏（档案便签 + 独立硬币/钥匙小羊皮纸 + 4 Tab 导航）；右侧微倾撕边纸主舞台 -->
+      <!-- 瘦左肥右双纸清爽布局：左栏（顶层档案便签含横向硬币|钥匙 + 底层 4 Tab 导航）；右侧微倾撕边纸主舞台 -->
       <div class="panel-workspace">
-        <!-- 左侧栏：三纸叠压耦合（预留 M5.2 地下室/图鉴纵向空间） -->
+        <!-- 左侧栏：清爽双纸结构（预留 M5.2 地下室/图鉴纵向空间） -->
         <aside class="panel-sidebar">
-          <!-- 顶层 · 档案便签（仅留头像、形态、称号与状态/LUCK） -->
+          <!-- 顶层 · 档案便签（头像/形态/称号/LUCK + 底部紧凑两栏横向硬币|钥匙，无炸弹） -->
           <div class="profile-note">
             <span class="paper-pin pin-profile" aria-hidden="true"></span>
             <div class="profile-top">
@@ -42,17 +42,15 @@
                 <canvas id="bm-state-luck" class="bm-canvas" aria-label="运行状态与幸运"></canvas>
               </div>
             </div>
-          </div>
-
-          <!-- 中层 · 独立「硬币 + 钥匙」小羊皮纸（严格两行原版计数，无炸弹） -->
-          <div class="pickup-note" aria-label="硬币与钥匙计数">
-            <div class="pickup-row" title="当前硬币余额">
-              <canvas id="pickup-coin-canvas" class="pickup-icon" width="16" height="16" aria-hidden="true"></canvas>
-              <canvas id="bm-coin-value" class="bm-canvas pickup-count" aria-label="当前硬币"></canvas>
-            </div>
-            <div class="pickup-row" title="当前钥匙数量">
-              <canvas id="pickup-key-canvas" class="pickup-icon" width="16" height="16" aria-hidden="true"></canvas>
-              <canvas id="bm-key-value" class="bm-canvas pickup-count" aria-label="当前钥匙"></canvas>
+            <div class="profile-pickups" aria-label="硬币与钥匙计数">
+              <div class="pickup-cell" title="当前硬币余额">
+                <canvas id="pickup-coin-canvas" class="pickup-icon" width="16" height="16" aria-hidden="true"></canvas>
+                <canvas id="bm-coin-value" class="bm-canvas pickup-count" aria-label="当前硬币"></canvas>
+              </div>
+              <div class="pickup-cell" title="当前钥匙数量">
+                <canvas id="pickup-key-canvas" class="pickup-icon" width="16" height="16" aria-hidden="true"></canvas>
+                <canvas id="bm-key-value" class="bm-canvas pickup-count" aria-label="当前钥匙"></canvas>
+              </div>
             </div>
           </div>
 
@@ -161,7 +159,12 @@
                 <div class="paper-section">
                   <div class="section-head">
                     <canvas class="bm-canvas" data-bm-static="签到与补给" data-bm-scale="0.72" data-bm-jitter="handwritten"></canvas>
-                    <canvas id="bm-checkin-streak" class="bm-canvas"></canvas>
+                    <div class="section-head-right">
+                      <canvas id="bm-checkin-streak" class="bm-canvas"></canvas>
+                      <div id="care-notice" class="care-notice hidden" role="status">
+                        <canvas id="bm-care-notice" class="bm-canvas"></canvas>
+                      </div>
+                    </div>
                   </div>
                   <div class="care-layout">
                     <button id="btn-daily-checkin" class="paper-action checkin-action" type="button">
@@ -173,9 +176,6 @@
                       <canvas id="bm-checkin-sub" class="bm-canvas action-sub-canvas"></canvas>
                     </button>
                     <div id="supply-grid" class="supply-grid"></div>
-                  </div>
-                  <div id="care-notice" class="care-notice hidden" role="status">
-                    <canvas id="bm-care-notice" class="bm-canvas"></canvas>
                   </div>
                 </div>
 

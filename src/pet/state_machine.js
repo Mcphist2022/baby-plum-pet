@@ -34,6 +34,18 @@
   const DEFAULT_FPS = 30;
   const BOUNCE_SFX_INTERVAL_MS = 180;
 
+  // 喂食开心演出配置：复用 assets/raw/908.000_baby plum.anm2 中真实存在的 Leave 原地挥手笑脸前半段帧 [0..20]（严禁到达第 24 帧起飞）
+  const HAPPY_ANIM_CONFIG = Object.freeze({
+    animName: 'Leave',
+    startFrame: 0,
+    waveStartFrame: 6,
+    waveEndFrame: 17,
+    settleEndFrame: 20,
+    durationMs: 1150,
+    hopHeightPx: 10,
+    sfxName: 'flute',
+  });
+
   const MICRO_EXPRESSION_IDS = Object.freeze([
     'happy_giggle',
     'squint_smile',
@@ -676,8 +688,8 @@
             return;
           }
 
-          if (this._state === 'idle') {
-            this._introDescendActive = false;
+          if (this._state === 'idle' || this._state === 'happy') {
+            this._clearSkillRuntime();
             this._triggerFeedback('pet:single_click', payload);
             this._startSlam(ts);
           }
@@ -699,8 +711,8 @@
             return;
           }
 
-          if (this._state === 'idle') {
-            this._introDescendActive = false;
+          if (this._state === 'idle' || this._state === 'happy') {
+            this._clearSkillRuntime();
             this._triggerFeedback('pet:triple_click', payload);
             this._startSpin(payload, ts);
           }
@@ -715,8 +727,8 @@
             return;
           }
 
-          if (this._state === 'idle') {
-            this._introDescendActive = false;
+          if (this._state === 'idle' || this._state === 'happy') {
+            this._clearSkillRuntime();
             this._triggerFeedback('pet:long_press', payload);
             this._startBounce(null, ts);
           }
@@ -731,11 +743,19 @@
             return;
           }
 
-          if (this._state === 'idle') {
-            this._introDescendActive = false;
+          if (this._state === 'idle' || this._state === 'happy') {
+            this._clearSkillRuntime();
             this._triggerFeedback('pet:flick', payload);
             this._startBounce(payload, ts);
           }
+        }),
+
+        // M5.1：喂食成功触发短暂开心挥手动作 + 糖梅溜溜笛音效（严格守卫：仅 idle 可见待机态触发，不破坏拖拽/收起/隐藏/退出/招式）
+        bus.on('pet:feed_happy', (payload) => {
+          if (!this.isPetInteractive() || this._state !== 'idle') return;
+          const ts = payload && Number.isFinite(payload.timestamp) ? payload.timestamp : this._now();
+          this._recordGesture('pet:feed_happy', payload);
+          this._startHappy(ts);
         }),
 
         // M5：控制面板一键触发招式（仅 idle 可交互态接受，严格守卫招式互斥）
@@ -860,7 +880,26 @@
       };
     }
 
-    // ======================== 招式与 M4 演出启动 ========================
+    // ======================== 招式与 M4/M5.1 演出启动 ========================
+
+    _startHappy(timestamp) {
+      this._introDescendActive = false;
+      this._petVisible = true;
+      this._extraLiftPx = 0;
+      this._facingFlipX = false;
+      this._movingUp = false;
+      this._skillRuntime = {
+        kind: 'happy',
+        animName: HAPPY_ANIM_CONFIG.animName,
+        elapsedMs: 0,
+        durationMs: HAPPY_ANIM_CONFIG.durationMs,
+        startFrame: HAPPY_ANIM_CONFIG.startFrame,
+        endFrame: HAPPY_ANIM_CONFIG.settleEndFrame,
+      };
+      this._setAnimation(HAPPY_ANIM_CONFIG.animName, HAPPY_ANIM_CONFIG.startFrame);
+      this._emitAudio(HAPPY_ANIM_CONFIG.sfxName, timestamp);
+      this._transition('happy', timestamp);
+    }
 
     _startSlam(timestamp) {
       const cfg = this._skills.slam;
@@ -1390,7 +1429,9 @@
       }
 
       const runtime = this._skillRuntime;
-      if (runtime.kind === 'slam') {
+      if (runtime.kind === 'happy') {
+        this._updateHappy(runtime, safeDtMs, tickDelta, now);
+      } else if (runtime.kind === 'slam') {
         this._updateSlam(runtime, tickDelta, now);
       } else if (runtime.kind === 'spin') {
         this._updateSpin(runtime, safeDtMs, tickDelta, now);
@@ -1400,6 +1441,41 @@
         this._updateSpared(runtime, safeDtMs, tickDelta, now);
       } else if (runtime.kind === 'hidden') {
         this._updateHidden(runtime, safeDtMs, tickDelta, now);
+      }
+    }
+
+    _updateHappy(runtime, dtMs, _tickDelta, now) {
+      runtime.elapsedMs += dtMs;
+      const progress = Math.min(1, runtime.elapsedMs / runtime.durationMs);
+      const totalTicks = (runtime.elapsedMs / 1000) * this._getFps();
+
+      const waveStart = HAPPY_ANIM_CONFIG.waveStartFrame;
+      const waveEnd = HAPPY_ANIM_CONFIG.waveEndFrame;
+      const settleEnd = HAPPY_ANIM_CONFIG.settleEndFrame;
+      const waveSpan = waveEnd - waveStart + 1;
+
+      let mappedTick;
+      if (totalTicks <= waveEnd) {
+        mappedTick = totalTicks;
+      } else if (totalTicks <= waveEnd + waveSpan) {
+        mappedTick = waveStart + (totalTicks - waveEnd - 1);
+      } else {
+        const tailStartMs = ((waveEnd + waveSpan) / this._getFps()) * 1000;
+        const tailProgress = Math.min(
+          1,
+          Math.max(0, (runtime.elapsedMs - tailStartMs) / Math.max(1, runtime.durationMs - tailStartMs))
+        );
+        mappedTick = waveEnd + 1 + tailProgress * (settleEnd - (waveEnd + 1));
+      }
+
+      this._animName = HAPPY_ANIM_CONFIG.animName;
+      this._animTick = Math.max(HAPPY_ANIM_CONFIG.startFrame, Math.min(settleEnd, mappedTick));
+      // 轻微原地欢快弹跳（3 次柔和轻跳，结束自然归零，绝不起飞离开）
+      this._extraLiftPx = Math.abs(Math.sin(progress * Math.PI * 3)) * HAPPY_ANIM_CONFIG.hopHeightPx * (1 - progress * 0.25);
+
+      if (runtime.elapsedMs >= runtime.durationMs) {
+        this._clearSkillRuntime();
+        this._transition('idle', now);
       }
     }
 
@@ -1895,6 +1971,7 @@
     DEFAULT_SKILLS_CONFIG,
     DEFAULT_EGG_CONFIG,
     DEFAULT_POMODORO_ALERT_CONFIG,
+    HAPPY_ANIM_CONFIG,
     normalizeSkillsConfig,
     normalizeEggConfig,
     FALLBACK_ANIM_TICKS,

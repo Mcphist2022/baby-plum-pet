@@ -80,6 +80,7 @@ const CHANNELS = Object.freeze({
   PLAY_UI_SFX: 'baby-plum:play-ui-sfx',
   ECONOMY_EARN: 'baby-plum:economy-earn',
   ECONOMY_UPDATED: 'baby-plum:economy-updated',
+  FEED_HAPPY: 'baby-plum:feed-happy',
   SHOW_CONTEXT_MENU: 'baby-plum:show-context-menu',
   CONTEXT_MENU_ACTION: 'baby-plum:context-menu-action',
   OPEN_PANEL: 'baby-plum:open-panel',
@@ -178,6 +179,7 @@ const throughPollState = {
   forceNextSync: false,
 };
 let watchdogButtonUpTicks = 0;
+let sawPhysicalButtonDownInPress = false;
 let isParchmentVisible = false;
 let parchmentPetTarget = null;
 let parchmentPrevLeftDown = false;
@@ -818,6 +820,15 @@ function handleCareSupplyInMain(supplyId) {
     deltaCoins: res.ok ? -(res.spentCoins || 0) : 0,
     message: res.message,
   });
+  if (res.ok && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(CHANNELS.FEED_HAPPY, {
+      supplyId: res.supply ? res.supply.id : supplyId,
+      supplyName: res.supply ? res.supply.name : '',
+      spentCoins: res.spentCoins || 0,
+      timestamp: Date.now(),
+    });
+  }
+  return res;
 }
 
 function flushConfigOnQuit() {
@@ -1437,15 +1448,44 @@ function isPointInsideAnyHotZone(relX, relY, zones) {
 }
 
 /**
- * 纯决策辅助函数（便于单元测试覆盖 koffi 缺失脱困与非拖拽 CAPTURE 500ms 失联脱困）。
+ * 计算向渲染层下发 WATCHDOG_CURSOR 时的物理按键态：
+ *   - 无 GetAsyncKeyState 时为 null；
+ *   - 拖拽/按压期间若从未观测到 Win32 物理按键按下边沿（UIPI 致盲场景），必须为 null（严禁报 false），
+ *     彻底杜绝 createWatchdogCursorHandler 在 220ms 误清按压/拖拽锁。
+ */
+function resolveWatchdogPhysicalButtonsDown(ctx) {
+  if (!ctx || !ctx.hasAsyncKeyState) return null;
+  if (ctx.isDraggingActive && !ctx.sawPhysicalButtonDownInPress) return null;
+  return Boolean(ctx.anyPhysicalButtonDown);
+}
+
+/**
+ * 纯决策辅助函数（便于单元测试覆盖 UIPI 致盲下降沿门禁、koffi 缺失脱困与非拖拽 CAPTURE 500ms 失联脱困）。
  */
 function evaluateCaptureWatchdogTick(ctx) {
   const nowMs = Number.isFinite(ctx.nowMs) ? ctx.nowMs : Date.now();
+  const prevSawDown = Boolean(ctx.sawPhysicalButtonDownInPress);
+  const nextSawDown = Boolean(
+    ctx.isDraggingActive && (prevSawDown || (ctx.hasAsyncKeyState && ctx.anyPhysicalButtonDown))
+  );
+  const reportedPhysicalButtonsDown = resolveWatchdogPhysicalButtonsDown({
+    hasAsyncKeyState: Boolean(ctx.hasAsyncKeyState),
+    isDraggingActive: Boolean(ctx.isDraggingActive),
+    sawPhysicalButtonDownInPress: nextSawDown,
+    anyPhysicalButtonDown: Boolean(ctx.anyPhysicalButtonDown),
+  });
 
   if (ctx.isDraggingActive) {
-    if (ctx.hasAsyncKeyState) {
+    // 下降沿门禁：仅当 GetAsyncKeyState 可用且本次按压中确实观测到过按下边沿，才允许按 2 拍（200ms）判定物理松手
+    if (ctx.hasAsyncKeyState && nextSawDown) {
       if (ctx.anyPhysicalButtonDown) {
-        return { action: 'keep-drag', nextButtonUpTicks: 0, nextOutsideSince: 0 };
+        return {
+          action: 'keep-drag',
+          nextButtonUpTicks: 0,
+          nextOutsideSince: 0,
+          nextSawPhysicalButtonDownInPress: true,
+          reportedPhysicalButtonsDown,
+        };
       }
       const nextTicks = (ctx.watchdogButtonUpTicks || 0) + 1;
       if (nextTicks >= WATCHDOG_BUTTON_UP_TICKS) {
@@ -1454,12 +1494,21 @@ function evaluateCaptureWatchdogTick(ctx) {
           reason: 'watchdog-button-released',
           nextButtonUpTicks: 0,
           nextOutsideSince: 0,
+          nextSawPhysicalButtonDownInPress: false,
+          reportedPhysicalButtonsDown,
         };
       }
-      return { action: 'keep-drag', nextButtonUpTicks: nextTicks, nextOutsideSince: 0 };
+      return {
+        action: 'keep-drag',
+        nextButtonUpTicks: nextTicks,
+        nextOutsideSince: 0,
+        nextSawPhysicalButtonDownInPress: true,
+        reportedPhysicalButtonsDown,
+      };
     }
 
-    // koffi / GetAsyncKeyState 不可用时启用安全超时兜底，防止 isDraggingActive 永锁
+    // koffi 不可用或本次按压起就被 UIPI 致盲（GetAsyncKeyState 恒返回 0）：
+    // 走无 koffi 的安全超时兜底（依赖渲染层活跃拖拽心跳续期 lastPetPressAt），绝不 200ms 误杀拖拽或 500ms 长按
     const dragElapsed = nowMs - (Number.isFinite(ctx.lastPetPressAt) ? ctx.lastPetPressAt : nowMs);
     if (dragElapsed >= DRAG_FALLBACK_TIMEOUT_MS) {
       return {
@@ -1467,9 +1516,17 @@ function evaluateCaptureWatchdogTick(ctx) {
         reason: 'watchdog-drag-timeout',
         nextButtonUpTicks: 0,
         nextOutsideSince: 0,
+        nextSawPhysicalButtonDownInPress: false,
+        reportedPhysicalButtonsDown: null,
       };
     }
-    return { action: 'keep-drag', nextButtonUpTicks: 0, nextOutsideSince: 0 };
+    return {
+      action: 'keep-drag',
+      nextButtonUpTicks: 0,
+      nextOutsideSince: 0,
+      nextSawPhysicalButtonDownInPress: false,
+      reportedPhysicalButtonsDown: null,
+    };
   }
 
   if (ctx.outsideWindow) {
@@ -1478,6 +1535,8 @@ function evaluateCaptureWatchdogTick(ctx) {
       reason: 'cursor-outside',
       nextButtonUpTicks: 0,
       nextOutsideSince: 0,
+      nextSawPhysicalButtonDownInPress: false,
+      reportedPhysicalButtonsDown,
     };
   }
 
@@ -1494,6 +1553,8 @@ function evaluateCaptureWatchdogTick(ctx) {
       resync: shouldResync,
       nextButtonUpTicks: 0,
       nextOutsideSince: 0,
+      nextSawPhysicalButtonDownInPress: false,
+      reportedPhysicalButtonsDown,
     };
   }
 
@@ -1505,10 +1566,19 @@ function evaluateCaptureWatchdogTick(ctx) {
       reason: 'watchdog-capture-stale',
       nextButtonUpTicks: 0,
       nextOutsideSince: 0,
+      nextSawPhysicalButtonDownInPress: false,
+      reportedPhysicalButtonsDown,
     };
   }
 
-  return { action: 'forward-cursor', resync: false, nextButtonUpTicks: 0, nextOutsideSince: outsideSince };
+  return {
+    action: 'forward-cursor',
+    resync: false,
+    nextButtonUpTicks: 0,
+    nextOutsideSince: outsideSince,
+    nextSawPhysicalButtonDownInPress: false,
+    reportedPhysicalButtonsDown,
+  };
 }
 
 function resetThroughPollState(options = {}) {
@@ -1657,6 +1727,9 @@ function stopCaptureWatchdog() {
   }
   watchdogButtonUpTicks = 0;
   captureOutsideSince = 0;
+  if (!isDraggingActive) {
+    sawPhysicalButtonDownInPress = false;
+  }
 }
 
 function startCaptureWatchdog() {
@@ -1679,6 +1752,9 @@ function startCaptureWatchdog() {
       const anyPhysicalButtonDown = hasAsyncKeyState
         ? isWin32KeyDown(VK_LBUTTON) || isWin32KeyDown(VK_RBUTTON)
         : false;
+      if (isDraggingActive && hasAsyncKeyState && anyPhysicalButtonDown) {
+        sawPhysicalButtonDownInPress = true;
+      }
 
       let outsideWindow = false;
       let relX = Number.NaN;
@@ -1700,6 +1776,7 @@ function startCaptureWatchdog() {
         isDraggingActive,
         hasAsyncKeyState,
         anyPhysicalButtonDown,
+        sawPhysicalButtonDownInPress,
         watchdogButtonUpTicks,
         lastPetPressAt,
         outsideWindow,
@@ -1712,6 +1789,7 @@ function startCaptureWatchdog() {
 
       watchdogButtonUpTicks = decision.nextButtonUpTicks;
       captureOutsideSince = decision.nextOutsideSince;
+      sawPhysicalButtonDownInPress = Boolean(decision.nextSawPhysicalButtonDownInPress);
 
       if (decision.action === 'force-through') {
         applyIgnoreMouseEvents(true, true, {
@@ -1727,7 +1805,7 @@ function startCaptureWatchdog() {
           x: relX,
           y: relY,
           mainIgnoreMouse: false,
-          physicalButtonsDown: hasAsyncKeyState ? anyPhysicalButtonDown : null,
+          physicalButtonsDown: decision.reportedPhysicalButtonsDown,
           resync: Boolean(decision.resync),
         });
       }
@@ -1750,6 +1828,7 @@ function applyIgnoreMouseEvents(ignore, forward = true, meta = {}) {
     forceNative = false,
     notifyRendererReason = '',
     dragging = false,
+    heartbeat = false,
     forcePollResync = false,
   } = meta;
 
@@ -1757,10 +1836,14 @@ function applyIgnoreMouseEvents(ignore, forward = true, meta = {}) {
   isDraggingActive = nextIgnore ? false : Boolean(dragging);
   if (isDraggingActive) {
     if (!wasDragging) {
+      sawPhysicalButtonDownInPress = false;
+      lastPetPressAt = Date.now();
+    } else if (heartbeat) {
       lastPetPressAt = Date.now();
     }
   } else {
     watchdogButtonUpTicks = 0;
+    sawPhysicalButtonDownInPress = false;
   }
 
   if (nextIgnore) {
@@ -2451,7 +2534,8 @@ function registerIpcHandlers() {
     const ignore = Boolean(payload.ignore);
     const forward = 'forward' in payload ? Boolean(payload.forward) : true;
     const dragging = 'dragging' in payload ? Boolean(payload.dragging) : false;
-    applyIgnoreMouseEvents(ignore, forward, { dragging });
+    const heartbeat = 'heartbeat' in payload ? Boolean(payload.heartbeat) : false;
+    applyIgnoreMouseEvents(ignore, forward, { dragging, heartbeat });
   });
 
   ipcMain.handle(CHANNELS.GET_SKILLS_CONFIG, () => loadSkillsConfigOnce());
@@ -2808,6 +2892,7 @@ module.exports = {
   configureIsolatedUserDataPath,
   bootstrapSingleInstance,
   reconcilePanelOpenState,
+  resolveWatchdogPhysicalButtonsDown,
   evaluateCaptureWatchdogTick,
   runThroughCursorPollTick,
   handlePanelCommandPayload,
