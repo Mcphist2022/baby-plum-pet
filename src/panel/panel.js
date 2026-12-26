@@ -531,12 +531,16 @@
     const codexQualityBtn = document.getElementById('btn-codex-quality');
     const bmCodexQuality = document.getElementById('bm-codex-quality');
     const bmCodexCount = document.getElementById('bm-codex-count');
+    const codexGridWrapEl = document.getElementById('codex-grid-wrap');
     const codexGridCanvas = document.getElementById('codex-grid-canvas');
+    const codexPagerEl = document.getElementById('codex-pager');
     const codexPrevBtn = document.getElementById('btn-codex-prev');
     const bmCodexPrev = document.getElementById('bm-codex-prev');
     const bmCodexPage = document.getElementById('bm-codex-page');
     const codexNextBtn = document.getElementById('btn-codex-next');
     const bmCodexNext = document.getElementById('bm-codex-next');
+    const codexCompatViewEl = document.getElementById('codex-compat-view');
+    const codexCompatRowEl = document.getElementById('codex-compat-row');
     const bmCodexDetailTitle = document.getElementById('bm-codex-detail-title');
     const bmCodexDetailDesc1 = document.getElementById('bm-codex-detail-desc1');
     const bmCodexDetailDesc2 = document.getElementById('bm-codex-detail-desc2');
@@ -551,6 +555,7 @@
       sfxVolume: 3,
       tearsEnabled: true,
       coinDropEnabled: true,
+      disabled_interactive_ids: [],
       economy: {
         coins: 0,
         keys: 0,
@@ -1370,7 +1375,8 @@
     let hadActiveBasementCooldown = false;
     let hoveredEntryRoom = null;
 
-    // 图鉴子页状态（单图集 Canvas 9×5 网格，零 DOM 堆叠）
+    // 图鉴子页状态（单图集 Canvas 9×5 网格 + 兼容栏 5 件核心交互道具正方形开关）
+    const itemCatalogHelper = ns.itemCatalog || null;
     const CODEX_QUALITY_CYCLE = Object.freeze(['all', 0, 1, 2, 3, 4]);
     let codexFilterStatus = 'all';
     let codexQualityIdx = 0;
@@ -1383,7 +1389,27 @@
     let codexSelectedItem = null;
     let codexRequestSeq = 0;
     let codexLastCollectedSig = null;
+    let codexLastDisabledSig = null;
     let codexDetailTexts = { title: '', desc1: '', desc2: '' };
+
+    const codexCatalogById = new Map();
+    if (itemCatalogHelper && typeof itemCatalogHelper.createFallbackCatalog === 'function') {
+      const fbCat = itemCatalogHelper.createFallbackCatalog();
+      if (fbCat && Array.isArray(fbCat.items)) {
+        for (let i = 0; i < fbCat.items.length; i += 1) {
+          const it = fbCat.items[i];
+          if (it && Number.isSafeInteger(it.id)) {
+            codexCatalogById.set(it.id, it);
+          }
+        }
+      }
+    }
+    let codexCompatEntries = [];
+    let codexCompatHoverId = null;
+    let codexCompatSelectedId = null;
+    let codexCompatLayoutSig = '';
+    const codexCompatSlotNodes = new Map();
+    const compatToggleBusyIds = new Set();
 
     const DICE_EFFECT_HINT_FALLBACK = Object.freeze({
       1: '商店免费重随并打折',
@@ -1531,6 +1557,9 @@
       }
       if (res.basement && typeof res.basement === 'object') {
         state.basement = res.basement;
+      }
+      if (Array.isArray(res.disabled_interactive_ids)) {
+        state.disabled_interactive_ids = res.disabled_interactive_ids.slice();
       }
     }
 
@@ -1731,7 +1760,10 @@
         codexPage = 1;
         codexHoverIndex = -1;
         codexSelectedItem = null;
+        codexCompatHoverId = null;
+        codexCompatSelectedId = null;
         codexLastCollectedSig = null;
+        codexLastDisabledSig = null;
         setBasementStage('codex');
       });
     }
@@ -2154,8 +2186,48 @@
       return CODEX_QUALITY_CYCLE[codexQualityIdx] !== undefined ? CODEX_QUALITY_CYCLE[codexQualityIdx] : 'all';
     }
 
+    function getInteractiveTearItemIds() {
+      if (itemCatalogHelper && Array.isArray(itemCatalogHelper.INTERACTIVE_TEAR_ITEM_IDS)) {
+        return itemCatalogHelper.INTERACTIVE_TEAR_ITEM_IDS;
+      }
+      return [3, 221, 104, 418, 330];
+    }
+
+    function getCurrentDisabledInteractiveIds() {
+      return Array.isArray(state.disabled_interactive_ids) ? state.disabled_interactive_ids : [];
+    }
+
+    function computeCompatEntries(b) {
+      const basementData = b || getBasementData();
+      const collectedIds = Array.isArray(basementData && basementData.collected_item_ids)
+        ? basementData.collected_item_ids
+        : [];
+      const disabledIds = getCurrentDisabledInteractiveIds();
+      const ids = getInteractiveTearItemIds();
+      if (basementUi && typeof basementUi.buildCompatCodexEntries === 'function') {
+        return basementUi.buildCompatCodexEntries(ids, codexCatalogById, collectedIds, disabledIds);
+      }
+      const collectedSet = new Set(collectedIds);
+      const disabledSet = new Set(disabledIds);
+      return ids.map((id) => {
+        const collected = collectedSet.has(id);
+        const disabled = disabledSet.has(id);
+        const switchState = !collected ? 'uncollected' : disabled ? 'disabled' : 'enabled';
+        const base = codexCatalogById.get(id) || { id, quality: 2, name_zh: `#${id}`, description_zh: '' };
+        return {
+          id,
+          item: Object.assign({}, base, { id, collected }),
+          collected,
+          enabled: switchState === 'enabled',
+          switchState,
+          interactive: collected,
+        };
+      });
+    }
+
     function renderCodexTopbar() {
       const quality = getCodexCurrentQuality();
+      const isCompat = codexFilterStatus === 'compatible';
       for (const btn of codexStatusBtns) {
         const st = btn.dataset.codexStatus;
         const active = st === codexFilterStatus;
@@ -2164,50 +2236,78 @@
         const c = btn.querySelector('.codex-status-bm');
         const label = c ? c.getAttribute('data-label') || '' : '';
         paintBmText(c, label, {
-          scale: 0.48,
+          scale: 0.46,
           color: active || hovered ? PANEL_INK.accent : PANEL_INK.primary,
           jitter: 'subtle',
           seed: `codex-st:${st}`,
-          padX: 3,
+          padX: 2,
           padY: 1,
         });
       }
 
-      if (codexQualityBtn && bmCodexQuality) {
-        const qActive = quality !== 'all';
-        const qHovered = codexQualityBtn.matches(':hover');
-        const qLabel = qActive ? `Q${quality}` : '全品';
-        codexQualityBtn.classList.toggle('active', qActive);
-        paintBmText(bmCodexQuality, qLabel, {
-          scale: 0.48,
-          color: qActive || qHovered ? PANEL_INK.accent : PANEL_INK.primary,
-          jitter: 'subtle',
-          seed: `codex-q:${qLabel}`,
-          padX: 3,
-          padY: 1,
-        });
+      if (codexQualityBtn) {
+        codexQualityBtn.classList.toggle('hidden', isCompat);
+        if (!isCompat && bmCodexQuality) {
+          const qActive = quality !== 'all';
+          const qHovered = codexQualityBtn.matches(':hover');
+          const qLabel = qActive ? `Q${quality}` : '全品';
+          codexQualityBtn.classList.toggle('active', qActive);
+          paintBmText(bmCodexQuality, qLabel, {
+            scale: 0.46,
+            color: qActive || qHovered ? PANEL_INK.accent : PANEL_INK.primary,
+            jitter: 'subtle',
+            seed: `codex-q:${qLabel}`,
+            padX: 2,
+            padY: 1,
+          });
+        }
       }
 
       if (bmCodexCount) {
-        const total = Number.isFinite(codexStats.total) && codexStats.total > 0 ? codexStats.total : 720;
-        const isFiltered = codexFilterStatus !== 'all' || quality !== 'all';
-        const num = isFiltered ? codexFilteredItems.length : codexStats.collected || 0;
-        const countText = `${num}/${total}`;
+        let countText = '';
+        if (isCompat) {
+          const entries = computeCompatEntries();
+          codexCompatEntries = entries;
+          const collectedCompat = entries.filter((e) => e.collected).length;
+          countText = `${collectedCompat}/${entries.length}`;
+        } else {
+          const total = Number.isFinite(codexStats.total) && codexStats.total > 0 ? codexStats.total : 720;
+          const isFiltered = codexFilterStatus !== 'all' || quality !== 'all';
+          const num = isFiltered ? codexFilteredItems.length : codexStats.collected || 0;
+          countText = `${num}/${total}`;
+        }
         paintBmText(bmCodexCount, countText, {
-          scale: 0.48,
+          scale: 0.46,
           color: PANEL_INK.secondary,
           jitter: 'subtle',
           seed: `codex-cnt:${countText}`,
-          padX: 3,
+          padX: 2,
           padY: 1,
         });
       }
     }
 
     function renderCodexDetail() {
-      const hoveredItem =
-        codexHoverIndex >= 0 && codexHoverIndex < codexPageItems.length ? codexPageItems[codexHoverIndex] : null;
-      const activeItem = codexSelectedItem || hoveredItem;
+      const isCompat = codexFilterStatus === 'compatible';
+      let activeItem = null;
+      let activeCompatEntry = null;
+
+      if (isCompat) {
+        const hoverEntry =
+          codexCompatHoverId !== null
+            ? codexCompatEntries.find((e) => e && e.id === codexCompatHoverId) || null
+            : null;
+        const selectedEntry =
+          codexCompatSelectedId !== null
+            ? codexCompatEntries.find((e) => e && e.id === codexCompatSelectedId) || null
+            : null;
+        activeCompatEntry = hoverEntry || selectedEntry;
+        activeItem = activeCompatEntry ? activeCompatEntry.item : null;
+      } else {
+        const hoveredItem =
+          codexHoverIndex >= 0 && codexHoverIndex < codexPageItems.length ? codexPageItems[codexHoverIndex] : null;
+        activeItem = codexSelectedItem || hoveredItem;
+      }
 
       if (!activeItem) {
         codexDetailTexts = { title: '', desc1: '', desc2: '' };
@@ -2219,7 +2319,9 @@
 
       const quality = Number.isFinite(activeItem.quality) ? activeItem.quality : 0;
       if (activeItem.collected) {
-        const rawTitle = `#${activeItem.id} ${activeItem.name_zh || activeItem.name_en || ''} · Q${quality}`;
+        const statusSuffix =
+          isCompat && activeCompatEntry ? ` · ${activeCompatEntry.enabled ? '已开启' : '已关闭'}` : '';
+        const rawTitle = `#${activeItem.id} ${activeItem.name_zh || activeItem.name_en || ''} · Q${quality}${statusSuffix}`;
         const titleText = truncateBmSingleLine(rawTitle, 266, 0.52);
         const rawDesc = activeItem.description_zh || activeItem.desc_zh || '';
         const descLines = wrapCodexDescLines(rawDesc, 266, 2, 0.46);
@@ -2231,7 +2333,7 @@
           scale: 0.52,
           color: PANEL_INK.primary,
           jitter: 'subtle',
-          seed: `codex-dt:${activeItem.id}:c`,
+          seed: `codex-dt:${activeItem.id}:${isCompat ? (activeCompatEntry && activeCompatEntry.enabled ? 'on' : 'off') : 'c'}`,
           padX: 3,
           padY: 1,
         });
@@ -2275,7 +2377,183 @@
       }
     }
 
+    async function handleToggleCompatItem(itemId) {
+      const entry = codexCompatEntries.find((e) => e && e.id === itemId);
+      if (!entry || !entry.collected) return;
+      if (compatToggleBusyIds.has(itemId)) return;
+
+      codexCompatSelectedId = itemId;
+      const nextEnabled = !entry.enabled;
+
+      if (!bridge || typeof bridge.setInteractiveItemEnabled !== 'function') {
+        const nextSet = new Set(getCurrentDisabledInteractiveIds());
+        if (nextEnabled) {
+          nextSet.delete(itemId);
+        } else {
+          nextSet.add(itemId);
+        }
+        state.disabled_interactive_ids = Array.from(nextSet).sort((a, b) => a - b);
+        playUiSfx('beep');
+        renderCodexCanvasAndPager();
+        return;
+      }
+
+      compatToggleBusyIds.add(itemId);
+      renderCodexCompatView();
+      try {
+        const res = await bridge.setInteractiveItemEnabled(itemId, nextEnabled);
+        if (res && Array.isArray(res.disabled_interactive_ids)) {
+          state.disabled_interactive_ids = res.disabled_interactive_ids.slice();
+        }
+        if (res && res.ok) {
+          playUiSfx('beep');
+        }
+      } catch (_err) {
+        /* 静默降级，不播错误音 */
+      } finally {
+        compatToggleBusyIds.delete(itemId);
+        if (basementStage === 'codex') {
+          renderCodexTopbar();
+          renderCodexCanvasAndPager();
+        }
+      }
+    }
+
+    function ensureCodexCompatNodes(entries) {
+      if (!codexCompatRowEl) return;
+      const sig = entries.map((e) => e.id).join(',');
+      if (sig === codexCompatLayoutSig && codexCompatSlotNodes.size === entries.length) return;
+      codexCompatLayoutSig = sig;
+      codexCompatRowEl.innerHTML = '';
+      codexCompatSlotNodes.clear();
+
+      for (let i = 0; i < entries.length; i += 1) {
+        const itemId = entries[i].id;
+        const slotEl = document.createElement('div');
+        slotEl.className = 'codex-compat-slot';
+        slotEl.setAttribute('role', 'listitem');
+        slotEl.dataset.compatItemId = String(itemId);
+
+        const iconBtn = document.createElement('button');
+        iconBtn.type = 'button';
+        iconBtn.className = 'codex-compat-icon-btn';
+        iconBtn.dataset.compatItemId = String(itemId);
+
+        const iconCanvas = document.createElement('canvas');
+        iconCanvas.className = 'codex-compat-icon';
+        iconCanvas.width = 40;
+        iconCanvas.height = 40;
+        iconBtn.appendChild(iconCanvas);
+
+        const switchBtn = document.createElement('button');
+        switchBtn.type = 'button';
+        switchBtn.className = 'codex-compat-switch';
+        switchBtn.setAttribute('role', 'switch');
+        switchBtn.dataset.compatSwitchId = String(itemId);
+
+        const squareEl = document.createElement('span');
+        squareEl.className = 'codex-compat-square';
+        squareEl.setAttribute('aria-hidden', 'true');
+        switchBtn.appendChild(squareEl);
+
+        const setHover = () => {
+          if (codexCompatHoverId !== itemId) {
+            codexCompatHoverId = itemId;
+            renderCodexCompatView();
+          }
+        };
+        const clearHover = () => {
+          if (codexCompatHoverId === itemId) {
+            codexCompatHoverId = null;
+            if (basementStage === 'codex' && codexFilterStatus === 'compatible') {
+              renderCodexCompatView();
+            }
+          }
+        };
+
+        slotEl.addEventListener('mouseenter', setHover);
+        slotEl.addEventListener('mouseleave', clearHover);
+        iconBtn.addEventListener('focus', setHover);
+        iconBtn.addEventListener('blur', clearHover);
+        switchBtn.addEventListener('focus', setHover);
+        switchBtn.addEventListener('blur', clearHover);
+
+        iconBtn.addEventListener('click', () => {
+          codexCompatSelectedId = itemId;
+          playUiSfx('beep');
+          renderCodexCompatView();
+        });
+
+        switchBtn.addEventListener('click', () => {
+          handleToggleCompatItem(itemId);
+        });
+
+        slotEl.appendChild(iconBtn);
+        slotEl.appendChild(switchBtn);
+        codexCompatRowEl.appendChild(slotEl);
+        codexCompatSlotNodes.set(itemId, { slotEl, iconBtn, iconCanvas, switchBtn, squareEl });
+      }
+    }
+
+    function renderCodexCompatView() {
+      const entries = computeCompatEntries();
+      codexCompatEntries = entries;
+      ensureCodexCompatNodes(entries);
+
+      const images = getBasementImages();
+      for (let i = 0; i < entries.length; i += 1) {
+        const entry = entries[i];
+        const node = codexCompatSlotNodes.get(entry.id);
+        if (!node) continue;
+
+        const isHovered = codexCompatHoverId === entry.id;
+        const isSelected = codexCompatSelectedId === entry.id;
+
+        if (basementUi && typeof basementUi.drawCodexCompatItemIcon === 'function') {
+          basementUi.drawCodexCompatItemIcon(node.iconCanvas, entry.item, {
+            collected: entry.collected,
+            images,
+            hovered: isHovered,
+            selected: isSelected,
+          });
+        }
+
+        const itemName = entry.collected ? entry.item.name_zh || `#${entry.id}` : `#${entry.id} 未收集`;
+        node.iconBtn.setAttribute('aria-label', itemName);
+        node.iconBtn.title = itemName;
+
+        node.switchBtn.classList.toggle('is-enabled', entry.switchState === 'enabled');
+        node.switchBtn.classList.toggle('is-disabled', entry.switchState === 'disabled');
+        node.switchBtn.classList.toggle('is-uncollected', entry.switchState === 'uncollected');
+        node.switchBtn.dataset.switchState = entry.switchState;
+        node.switchBtn.disabled = !entry.collected || compatToggleBusyIds.has(entry.id);
+        node.switchBtn.setAttribute('aria-checked', String(entry.enabled));
+        node.switchBtn.setAttribute('aria-disabled', String(!entry.collected));
+        const switchLabel = entry.collected
+          ? `${itemName} ${entry.enabled ? '已开启' : '已关闭'}`
+          : `${itemName}（不可切换）`;
+        node.switchBtn.setAttribute('aria-label', switchLabel);
+        node.switchBtn.title = entry.collected
+          ? entry.enabled
+            ? `${itemName}：已开启（点击关闭）`
+            : `${itemName}：已关闭（点击开启）`
+          : '未收集';
+      }
+
+      renderCodexDetail();
+    }
+
     function renderCodexCanvasAndPager() {
+      const isCompat = codexFilterStatus === 'compatible';
+      if (codexGridWrapEl) codexGridWrapEl.classList.toggle('hidden', isCompat);
+      if (codexPagerEl) codexPagerEl.classList.toggle('hidden', isCompat);
+      if (codexCompatViewEl) codexCompatViewEl.classList.toggle('hidden', !isCompat);
+
+      if (isCompat) {
+        renderCodexCompatView();
+        return;
+      }
+
       const pageSize = basementUi && basementUi.CODEX_GRID_SPEC ? basementUi.CODEX_GRID_SPEC.pageSize : 45;
       const paged =
         basementUi && typeof basementUi.paginateCodexItems === 'function'
@@ -2341,12 +2619,16 @@
 
     function renderBasementCodex(b) {
       const idsSig = Array.isArray(b && b.collected_item_ids) ? b.collected_item_ids.join(',') : '';
+      const disabledSig = getCurrentDisabledInteractiveIds().join(',');
       if (b && b.collectionStats && typeof b.collectionStats === 'object') {
         codexStats = Object.assign({}, codexStats, b.collectionStats);
       }
       if (idsSig !== codexLastCollectedSig) {
         codexLastCollectedSig = idsSig;
+        codexLastDisabledSig = disabledSig;
         loadCodexData({ resetPage: false, clearSelection: false });
+      } else if (disabledSig !== codexLastDisabledSig) {
+        codexLastDisabledSig = disabledSig;
       }
       renderCodexTopbar();
       renderCodexCanvasAndPager();
@@ -2356,14 +2638,17 @@
       if (options.resetPage) {
         codexPage = 1;
         codexHoverIndex = -1;
+        codexCompatHoverId = null;
       }
       if (options.clearSelection) {
         codexSelectedItem = null;
+        codexCompatSelectedId = null;
       }
       const curBasement = getBasementData();
       codexLastCollectedSig = Array.isArray(curBasement.collected_item_ids)
         ? curBasement.collected_item_ids.join(',')
         : '';
+      codexLastDisabledSig = getCurrentDisabledInteractiveIds().join(',');
       renderCodexTopbar();
 
       if (!bridge || typeof bridge.queryBasementCollection !== 'function') {
@@ -2372,20 +2657,38 @@
       }
 
       const seq = (codexRequestSeq += 1);
-      const quality = getCodexCurrentQuality();
+      const isCompat = codexFilterStatus === 'compatible';
+      const queryStatus = isCompat ? 'all' : codexFilterStatus;
+      const queryQuality = isCompat ? 'all' : getCodexCurrentQuality();
+
+      if (isCompat) {
+        renderCodexCanvasAndPager();
+      }
+
       try {
         const res = await bridge.queryBasementCollection({
-          status: codexFilterStatus,
-          quality,
+          status: queryStatus,
+          quality: queryQuality,
         });
         if (seq !== codexRequestSeq || !res || typeof res !== 'object') return;
-        codexFilteredItems = Array.isArray(res.items) ? res.items : [];
+        const items = Array.isArray(res.items) ? res.items : [];
+        if (queryStatus === 'all' && queryQuality === 'all') {
+          for (let i = 0; i < items.length; i += 1) {
+            const it = items[i];
+            if (it && Number.isSafeInteger(it.id)) {
+              codexCatalogById.set(it.id, it);
+            }
+          }
+        }
+        if (!isCompat) {
+          codexFilteredItems = items;
+          if (codexSelectedItem) {
+            const refreshed = codexFilteredItems.find((it) => it && it.id === codexSelectedItem.id) || null;
+            codexSelectedItem = refreshed;
+          }
+        }
         if (res.stats && typeof res.stats === 'object') {
           codexStats = res.stats;
-        }
-        if (codexSelectedItem) {
-          const refreshed = codexFilteredItems.find((it) => it && it.id === codexSelectedItem.id) || null;
-          codexSelectedItem = refreshed;
         }
         if (basementStage === 'codex') {
           renderCodexTopbar();
@@ -3215,8 +3518,28 @@
         filteredCount: codexFilteredItems.length,
         pageItemCount: codexPageItems.length,
         stats: Object.assign({}, codexStats),
-        selectedItemId: codexSelectedItem ? codexSelectedItem.id : null,
-        selectedCollected: codexSelectedItem ? Boolean(codexSelectedItem.collected) : null,
+        selectedItemId:
+          codexFilterStatus === 'compatible'
+            ? codexCompatSelectedId
+            : codexSelectedItem
+            ? codexSelectedItem.id
+            : null,
+        selectedCollected:
+          codexFilterStatus === 'compatible'
+            ? (() => {
+                const entry = codexCompatEntries.find((e) => e && e.id === codexCompatSelectedId);
+                return entry ? Boolean(entry.collected) : null;
+              })()
+            : codexSelectedItem
+            ? Boolean(codexSelectedItem.collected)
+            : null,
+        disabledInteractiveIds: getCurrentDisabledInteractiveIds().slice(),
+        compatItems: codexCompatEntries.map((e) => ({
+          id: e.id,
+          collected: Boolean(e.collected),
+          enabled: Boolean(e.enabled),
+          switchState: e.switchState,
+        })),
         detailTitle: codexDetailTexts.title,
         detailDesc1: codexDetailTexts.desc1,
         detailDesc2: codexDetailTexts.desc2,

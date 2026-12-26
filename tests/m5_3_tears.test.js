@@ -700,3 +700,185 @@ test('M5.3-9 5 件全开协同 + 满池 180 压测（Slam + Spin + Bounce 数百
     assert.equal(clean.gravity, SKILLS_FILE.bullet_pool.default_gravity_px_s2);
   }
 });
+
+test('M5.3-10 M5.3-B 图鉴「兼容」栏、像素正方形开关三态映射、未收集拦截与零 assets/raw 安全降级', () => {
+  const basementUi = require('../src/panel/basement_ui.js');
+  const panelHtml = fs.readFileSync(path.join(ROOT, 'panel.html'), 'utf8');
+  const panelCss = fs.readFileSync(path.join(ROOT, 'src', 'panel', 'panel.css'), 'utf8');
+  const panelJs = fs.readFileSync(path.join(ROOT, 'src', 'panel', 'panel.js'), 'utf8');
+
+  // 1. panel.html 结构校验：4 项收集态筛选顺序、兼容视图容器、item_catalog.js 引入、零箭头无违禁符号
+  const codexSection = panelHtml.slice(
+    panelHtml.indexOf('id="basement-stage-codex"'),
+    panelHtml.indexOf('id="tab-settings"')
+  );
+  const statusMatches = [...codexSection.matchAll(/data-codex-status="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(statusMatches, ['all', 'collected', 'uncollected', 'compatible']);
+  const statusLabelMatches = [...codexSection.matchAll(/class="bm-canvas codex-status-bm"\s+data-label="([^"]+)"/g)].map(
+    (m) => m[1]
+  );
+  assert.deepEqual(statusLabelMatches, ['全部', '已收', '未收', '兼容']);
+  assert.equal(codexSection.includes('id="codex-compat-view"'), true);
+  assert.equal(codexSection.includes('id="codex-compat-row"'), true);
+  assert.equal(codexSection.includes('id="codex-grid-wrap"'), true);
+  assert.equal(codexSection.includes('id="codex-pager"'), true);
+  assert.equal(codexSection.includes('←'), false);
+  assert.ok(
+    panelHtml.indexOf('src/core/item_catalog.js') > 0 &&
+      panelHtml.indexOf('src/core/item_catalog.js') < panelHtml.indexOf('src/panel/panel.js'),
+    'panel.html must load item_catalog.js before panel.js for unified INTERACTIVE_TEAR_ITEM_IDS'
+  );
+
+  // 2. panel.css 极简纯羊皮纸正方形开关样式校验（实心黑开启 / 透明空心关闭 / 淡化未收，零虚线框零外框）
+  assert.match(panelCss, /\.codex-topbar\s*\{[\s\S]*?flex-wrap:\s*nowrap;/);
+  assert.match(panelCss, /\.codex-compat-square\s*\{[\s\S]*?border:\s*2px\s+solid\s+#2b201c;/);
+  assert.match(panelCss, /\.codex-compat-switch\.is-enabled\s+\.codex-compat-square\s*\{[\s\S]*?background-color:\s*#1e1613;/);
+  assert.match(panelCss, /\.codex-compat-switch\.is-disabled\s+\.codex-compat-square\s*\{[\s\S]*?background-color:\s*transparent;/);
+  assert.match(panelCss, /\.codex-compat-switch\.is-uncollected\s+\.codex-compat-square\s*\{[\s\S]*?opacity:\s*0\.55;/);
+  const compatCssSlice = panelCss.slice(panelCss.indexOf('.codex-compat-view'));
+  assert.equal(compatCssSlice.includes('dashed'), false, 'compat CSS must NOT use dashed borders');
+
+  // 3. panel.js 逻辑契约校验：统一真相源、未收集拦截、IPC 开关调用、底部状态文案与实时同步
+  assert.ok(panelJs.includes('INTERACTIVE_TEAR_ITEM_IDS'));
+  assert.ok(panelJs.includes('setInteractiveItemEnabled'));
+  assert.match(panelJs, /if\s*\(!entry\s*\|\|\s*!entry\.collected\)\s*return;/);
+  assert.ok(panelJs.includes("'已开启'") && panelJs.includes("'已关闭'"));
+  assert.ok(panelJs.includes("codexFilterStatus === 'compatible'"));
+
+  // 4. 正方形开关三态映射纯函数 + 统一真相源顺序 + 扩展兼容性（自动兼容追加新 ID）
+  assert.equal(basementUi.resolveCompatSwitchState(false, false), 'uncollected');
+  assert.equal(basementUi.resolveCompatSwitchState(false, true), 'uncollected');
+  assert.equal(basementUi.resolveCompatSwitchState(true, false), 'enabled');
+  assert.equal(basementUi.resolveCompatSwitchState(true, true), 'disabled');
+
+  const fallbackCatalog = itemCatalogCore.createFallbackCatalog();
+  const entries = basementUi.buildCompatCodexEntries(
+    itemCatalogCore.INTERACTIVE_TEAR_ITEM_IDS,
+    fallbackCatalog.items,
+    [3, 104, 330],
+    [104, 221]
+  );
+  assert.deepEqual(
+    entries.map((e) => e.id),
+    [3, 221, 104, 418, 330]
+  );
+  assert.deepEqual(
+    entries.map((e) => ({ id: e.id, collected: e.collected, enabled: e.enabled, state: e.switchState })),
+    [
+      { id: 3, collected: true, enabled: true, state: 'enabled' },
+      { id: 221, collected: false, enabled: false, state: 'uncollected' },
+      { id: 104, collected: true, enabled: false, state: 'disabled' },
+      { id: 418, collected: false, enabled: false, state: 'uncollected' },
+      { id: 330, collected: true, enabled: true, state: 'enabled' },
+    ]
+  );
+
+  // 追加未来新交互 ID 自动扩展兼容
+  const extended = basementUi.buildCompatCodexEntries(
+    [...itemCatalogCore.INTERACTIVE_TEAR_ITEM_IDS, 118],
+    fallbackCatalog.items,
+    [3, 118],
+    []
+  );
+  assert.equal(extended.length, 6);
+  assert.equal(extended[5].id, 118);
+  assert.equal(extended[5].switchState, 'enabled');
+
+  // 5. 兼容栏单件图标绘制（已收全彩 / 未收 #3b2f2a 50% 剪影）与零 assets/raw 安全降级
+  const fakeAtlas = { complete: true, naturalWidth: 1024, naturalHeight: 736 };
+  const offOps = [];
+  const createMockOffscreen = (w, h) => ({
+    width: w,
+    height: h,
+    complete: true,
+    getContext: () => ({
+      imageSmoothingEnabled: true,
+      globalCompositeOperation: 'source-over',
+      fillStyle: '',
+      clearRect() {},
+      drawImage() {
+        offOps.push({ op: 'drawImage', gco: this.globalCompositeOperation });
+      },
+      fillRect() {
+        offOps.push({ op: 'fillRect', gco: this.globalCompositeOperation, color: this.fillStyle });
+      },
+    }),
+  });
+
+  const makeMockCanvas = () => {
+    const ops = { smoothing: true, drawImage: [], fillRect: 0 };
+    return {
+      width: 40,
+      height: 40,
+      ops,
+      getContext: () => ({
+        imageSmoothingEnabled: true,
+        globalAlpha: 1,
+        fillStyle: '',
+        _stack: [],
+        save() {
+          this._stack.push(this.globalAlpha);
+        },
+        restore() {
+          if (this._stack.length) this.globalAlpha = this._stack.pop();
+        },
+        clearRect() {},
+        fillRect() {
+          ops.smoothing = this.imageSmoothingEnabled;
+          ops.fillRect += 1;
+        },
+        drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh) {
+          ops.smoothing = this.imageSmoothingEnabled;
+          ops.drawImage.push({ img, sx, sy, sw, sh, dx, dy, dw, dh, alpha: this.globalAlpha });
+        },
+      }),
+    };
+  };
+
+  const cCollected = makeMockCanvas();
+  const rCollected = basementUi.drawCodexCompatItemIcon(cCollected, entries[0].item, {
+    collected: true,
+    images: { itemsAtlas: fakeAtlas },
+    createOffscreenCanvas: createMockOffscreen,
+  });
+  assert.equal(rCollected.usedAtlas, true);
+  assert.equal(rCollected.usedSilhouette, false);
+  assert.equal(cCollected.ops.smoothing, false);
+  assert.equal(cCollected.ops.drawImage.length, 1);
+  assert.equal(cCollected.ops.drawImage[0].sx, 64);
+  assert.equal(cCollected.ops.drawImage[0].dw, 40);
+
+  const cUncollected = makeMockCanvas();
+  const rUncollected = basementUi.drawCodexCompatItemIcon(cUncollected, entries[1].item, {
+    collected: false,
+    images: { itemsAtlas: fakeAtlas },
+    createOffscreenCanvas: createMockOffscreen,
+  });
+  assert.equal(rUncollected.usedAtlas, true);
+  assert.equal(rUncollected.usedSilhouette, true);
+  assert.equal(cUncollected.ops.smoothing, false);
+  assert.equal(cUncollected.ops.drawImage[0].alpha, 0.5);
+  assert.equal(offOps.some((o) => o.op === 'fillRect' && o.gco === 'source-in' && o.color === '#3b2f2a'), true);
+
+  // 零 assets/raw 安全降级：无 atlas 时已收与未收均走纯像素兜底，零 drawImage、零异常
+  const brokenImages = { itemsAtlas: { complete: false, naturalWidth: 0, naturalHeight: 0 } };
+  const cFbCollected = makeMockCanvas();
+  const rFbCollected = basementUi.drawCodexCompatItemIcon(cFbCollected, entries[0].item, {
+    collected: true,
+    images: brokenImages,
+  });
+  assert.equal(rFbCollected.usedAtlas, false);
+  assert.equal(cFbCollected.ops.drawImage.length, 0);
+  assert.equal(cFbCollected.ops.smoothing, false);
+  assert.ok(cFbCollected.ops.fillRect >= 4);
+
+  const cFbUncollected = makeMockCanvas();
+  const rFbUncollected = basementUi.drawCodexCompatItemIcon(cFbUncollected, entries[1].item, {
+    collected: false,
+    images: brokenImages,
+  });
+  assert.equal(rFbUncollected.usedAtlas, false);
+  assert.equal(cFbUncollected.ops.drawImage.length, 0);
+  assert.equal(cFbUncollected.ops.smoothing, false);
+  assert.ok(cFbUncollected.ops.fillRect >= 6);
+});

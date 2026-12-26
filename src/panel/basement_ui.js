@@ -1158,6 +1158,174 @@
     return { rendered, usedAtlas, usedSilhouette };
   }
 
+  const CODEX_COMPAT_SPEC = Object.freeze({
+    iconSize: 40,
+    switchSize: 14,
+    borderColor: '#2b201c',
+    fillColor: '#1e1613',
+  });
+
+  /**
+   * M5.3-B 兼容栏正方形开关三态映射纯函数：
+   *   - 未收集：'uncollected'（置灰禁用，不可开启）
+   *   - 已收集且禁用：'disabled'（空心深墨方框）
+   *   - 已收集且启用：'enabled'（实心涂黑像素方块）
+   */
+  function resolveCompatSwitchState(collected, disabled) {
+    if (!collected) return 'uncollected';
+    return disabled ? 'disabled' : 'enabled';
+  }
+
+  /**
+   * M5.3-B 依据统一真相源 INTERACTIVE_TEAR_ITEM_IDS 构建兼容栏条目列表（后续追加新 ID 自动扩展）。
+   */
+  function buildCompatCodexEntries(interactiveIds, itemSource, collectedIds, disabledIds) {
+    const idList = Array.isArray(interactiveIds) ? interactiveIds : [];
+    const collectedSet = new Set(
+      Array.isArray(collectedIds) ? collectedIds.map((v) => Number(v)).filter((n) => Number.isSafeInteger(n) && n > 0) : []
+    );
+    const disabledSet = new Set(
+      Array.isArray(disabledIds) ? disabledIds.map((v) => Number(v)).filter((n) => Number.isSafeInteger(n) && n > 0) : []
+    );
+
+    const lookup = new Map();
+    if (itemSource instanceof Map) {
+      for (const [k, v] of itemSource.entries()) {
+        if (v && Number.isSafeInteger(Number(k))) lookup.set(Number(k), v);
+      }
+    } else if (Array.isArray(itemSource)) {
+      for (let i = 0; i < itemSource.length; i += 1) {
+        const it = itemSource[i];
+        if (it && Number.isSafeInteger(Number(it.id))) lookup.set(Number(it.id), it);
+      }
+    } else if (itemSource && typeof itemSource === 'object') {
+      for (const [k, v] of Object.entries(itemSource)) {
+        if (v && Number.isSafeInteger(Number(k))) lookup.set(Number(k), v);
+      }
+    }
+
+    const entries = [];
+    const seen = new Set();
+    for (let i = 0; i < idList.length; i += 1) {
+      const id = Number(idList[i]);
+      if (!Number.isSafeInteger(id) || id <= 0 || seen.has(id)) continue;
+      seen.add(id);
+
+      const rawItem = lookup.get(id) || null;
+      const collected = collectedSet.has(id);
+      const disabled = disabledSet.has(id);
+      const switchState = resolveCompatSwitchState(collected, disabled);
+      const enabled = switchState === 'enabled';
+
+      const item = rawItem
+        ? Object.assign({}, rawItem, { id, collected })
+        : {
+            id,
+            quality: 2,
+            name_zh: `#${id}`,
+            name_en: `Item #${id}`,
+            description_zh: '',
+            atlas_x: NaN,
+            atlas_y: NaN,
+            width: 32,
+            height: 32,
+            collected,
+          };
+
+      entries.push({
+        id,
+        item,
+        collected,
+        enabled,
+        switchState,
+        interactive: collected,
+      });
+    }
+    return entries;
+  }
+
+  /**
+   * M5.3-B 兼容栏单件道具像素图标绘制（40×40，全量 imageSmoothingEnabled = false）：
+   *   - 已收集：items_atlas.png 按 (atlas_x, atlas_y, 32, 32) 全彩绘制；
+   *   - 未收集：沿用图鉴同款离屏 #3b2f2a 50% 透明深墨剪影；
+   *   - 零 assets/raw/ 时安全降级为清晰像素圆角块/深墨轮廓，零异常零 console.error。
+   */
+  function drawCodexCompatItemIcon(canvasEl, item, options = {}) {
+    if (!canvasEl) return { usedAtlas: false, usedSilhouette: false };
+    const ctx = canvasEl.getContext('2d');
+    if (!ctx) return { usedAtlas: false, usedSilhouette: false };
+
+    const w = canvasEl.width;
+    const h = canvasEl.height;
+    ctx.clearRect(0, 0, w, h);
+    ctx.imageSmoothingEnabled = false;
+
+    const collected =
+      options.collected !== undefined ? Boolean(options.collected) : Boolean(item && item.collected);
+    const images = options.images || {};
+    const atlasImg = images && images.itemsAtlas;
+    const hasAtlas = isImageReady(atlasImg);
+    const hasCoords = Boolean(item && Number.isFinite(item.atlas_x) && Number.isFinite(item.atlas_y));
+    const side = Math.min(w, h);
+    const dx = Math.floor((w - side) / 2);
+    const dy = Math.floor((h - side) / 2);
+
+    let usedAtlas = false;
+    let usedSilhouette = false;
+
+    if (hasAtlas && hasCoords) {
+      const sw = Number.isFinite(item.width) && item.width > 0 ? item.width : 32;
+      const sh = Number.isFinite(item.height) && item.height > 0 ? item.height : 32;
+      if (collected) {
+        if (safeDrawImage(ctx, atlasImg, item.atlas_x, item.atlas_y, sw, sh, dx, dy, side, side)) {
+          usedAtlas = true;
+        } else {
+          drawCodexFallbackTile(ctx, dx, dy, side, Object.assign({}, item, { collected: true }));
+        }
+      } else {
+        const silhouetteAtlas = getOrBuildSilhouetteAtlas(
+          atlasImg,
+          CODEX_GRID_SPEC.silhouetteColor,
+          options.createOffscreenCanvas
+        );
+        if (silhouetteAtlas) {
+          ctx.save();
+          ctx.imageSmoothingEnabled = false;
+          ctx.globalAlpha = CODEX_GRID_SPEC.silhouetteAlpha;
+          const ok = safeDrawImage(ctx, silhouetteAtlas, item.atlas_x, item.atlas_y, sw, sh, dx, dy, side, side);
+          ctx.restore();
+          if (ok) {
+            usedAtlas = true;
+            usedSilhouette = true;
+          } else {
+            drawCodexFallbackTile(ctx, dx, dy, side, Object.assign({}, item, { collected: false }));
+          }
+        } else {
+          ctx.save();
+          ctx.imageSmoothingEnabled = false;
+          ctx.globalAlpha = 0.28;
+          const ok = safeDrawImage(ctx, atlasImg, item.atlas_x, item.atlas_y, sw, sh, dx, dy, side, side);
+          ctx.restore();
+          if (ok) {
+            usedAtlas = true;
+          } else {
+            drawCodexFallbackTile(ctx, dx, dy, side, Object.assign({}, item, { collected: false }));
+          }
+        }
+      }
+    } else {
+      drawCodexFallbackTile(ctx, dx, dy, side, Object.assign({}, item || {}, { collected }));
+    }
+
+    if (options.selected) {
+      drawCodexCornerHighlight(ctx, dx, dy, side, true);
+    } else if (options.hovered) {
+      drawCodexCornerHighlight(ctx, dx, dy, side, false);
+    }
+
+    return { usedAtlas, usedSilhouette };
+  }
+
   return {
     QUALITY_COLORS,
     DOOR_SPECS,
@@ -1167,6 +1335,7 @@
     ALTAR_CROP,
     DEFAULT_MYSTERY_GIFT_SPEC,
     CODEX_GRID_SPEC,
+    CODEX_COMPAT_SPEC,
     DICE_FACE_EFFECT_HINTS,
     DICE_FLOOR_LAYOUT,
     isImageReady,
@@ -1184,5 +1353,8 @@
     paginateCodexItems,
     getCodexCellIndexFromPoint,
     drawCodexGridPage,
+    resolveCompatSwitchState,
+    buildCompatCodexEntries,
+    drawCodexCompatItemIcon,
   };
 });

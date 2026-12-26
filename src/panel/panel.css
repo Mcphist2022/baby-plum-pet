@@ -1387,16 +1387,18 @@ html.no-paper-sprites .stage-sheet {
   height: 22px;
   flex-shrink: 0;
   display: flex;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
   gap: 2px;
   overflow: hidden;
+  white-space: nowrap;
 }
 
 .codex-back-btn {
   border: none;
   background: transparent;
-  padding: 0 2px 0 0;
+  padding: 0 1px 0 0;
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
@@ -1415,9 +1417,10 @@ html.no-paper-sprites .stage-sheet {
 
 .codex-filters {
   display: inline-flex;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 2px;
   min-width: 0;
   flex-shrink: 0;
 }
@@ -1427,6 +1430,7 @@ html.no-paper-sprites .stage-sheet {
   border: none;
   background: transparent;
   padding: 0 1px 3px 1px;
+  flex-shrink: 0;
   display: inline-flex;
   flex-direction: column;
   align-items: center;
@@ -1535,4 +1539,115 @@ html.no-paper-sprites .stage-sheet {
 .codex-detail-line {
   max-width: 100%;
   flex-shrink: 0;
+}
+
+/* M5.3-B 图鉴「兼容」栏：居中纯羊皮纸排布 + 像素正方形黑框开关（零外框、零分割线、零滚动条） */
+.codex-compat-view {
+  height: 171px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.codex-compat-row {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-evenly;
+  gap: 8px 4px;
+  padding: 0 2px;
+}
+
+.codex-compat-slot {
+  width: 46px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.codex-compat-icon-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  width: 40px;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  outline: none;
+  transition: transform 70ms ease;
+}
+
+.codex-compat-icon-btn:hover,
+.codex-compat-icon-btn:focus-visible {
+  transform: translateY(-1px) scale(1.04);
+}
+
+.codex-compat-icon-btn:active {
+  transform: scale(0.96);
+}
+
+.codex-compat-icon {
+  width: 40px;
+  height: 40px;
+  display: block;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+.codex-compat-switch {
+  border: none;
+  background: transparent;
+  padding: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  outline: none;
+  transition: transform 70ms ease;
+}
+
+.codex-compat-switch:hover:not(:disabled),
+.codex-compat-switch:focus-visible:not(:disabled) {
+  transform: scale(1.1);
+}
+
+.codex-compat-switch:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.codex-compat-switch:disabled {
+  cursor: not-allowed;
+}
+
+.codex-compat-square {
+  width: 14px;
+  height: 14px;
+  display: block;
+  border: 2px solid #2b201c;
+  border-radius: 0;
+  background-color: transparent;
+}
+
+.codex-compat-switch.is-enabled .codex-compat-square {
+  background-color: #1e1613;
+  border-color: #2b201c;
+}
+
+.codex-compat-switch.is-disabled .codex-compat-square {
+  background-color: transparent;
+  border-color: #2b201c;
+}
+
+.codex-compat-switch.is-uncollected .codex-compat-square {
+  background-color: transparent;
+  border-color: rgba(43, 32, 28, 0.34);
+  opacity: 0.55;
 }

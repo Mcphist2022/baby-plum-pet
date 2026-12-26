@@ -481,6 +481,10 @@
                         <canvas class="bm-canvas codex-status-bm" data-label="未收" aria-hidden="true"></canvas>
                         <span class="codex-dot" aria-hidden="true"></span>
                       </button>
+                      <button class="codex-filter-btn" data-codex-status="compatible" type="button" aria-label="兼容">
+                        <canvas class="bm-canvas codex-status-bm" data-label="兼容" aria-hidden="true"></canvas>
+                        <span class="codex-dot" aria-hidden="true"></span>
+                      </button>
                       <button id="btn-codex-quality" class="codex-filter-btn codex-quality-btn" type="button" aria-label="品质筛选">
                         <canvas id="bm-codex-quality" class="bm-canvas" aria-hidden="true"></canvas>
                         <span class="codex-dot" aria-hidden="true"></span>
@@ -488,10 +492,10 @@
                     </div>
                     <canvas id="bm-codex-count" class="bm-canvas codex-count-bm" aria-label="图鉴计数"></canvas>
                   </div>
-                  <div class="codex-canvas-wrap">
+                  <div id="codex-grid-wrap" class="codex-canvas-wrap">
                     <canvas id="codex-grid-canvas" width="288" height="160" aria-label="道具图鉴网格"></canvas>
                   </div>
-                  <div class="codex-pager" aria-label="图鉴翻页">
+                  <div id="codex-pager" class="codex-pager" aria-label="图鉴翻页">
                     <button id="btn-codex-prev" class="codex-pager-btn" type="button" aria-label="上一页">
                       <canvas id="bm-codex-prev" class="bm-canvas" aria-hidden="true"></canvas>
                     </button>
@@ -499,6 +503,9 @@
                     <button id="btn-codex-next" class="codex-pager-btn" type="button" aria-label="下一页">
                       <canvas id="bm-codex-next" class="bm-canvas" aria-hidden="true"></canvas>
                     </button>
+                  </div>
+                  <div id="codex-compat-view" class="codex-compat-view hidden" aria-label="兼容道具开关">
+                    <div id="codex-compat-row" class="codex-compat-row" role="list"></div>
                   </div>
                   <div class="codex-detail" role="status" aria-live="polite">
                     <canvas id="bm-codex-detail-title" class="bm-canvas codex-detail-line"></canvas>
@@ -600,6 +607,7 @@
     <script src="./src/core/isaac_bmfont.js"></script>
     <script src="./src/core/audio.js"></script>
     <script src="./src/core/economy.js"></script>
+    <script src="./src/core/item_catalog.js"></script>
     <script src="./src/pet/sprite_loader.js"></script>
     <script src="./src/features/pomodoro.js"></script>
     <script src="./src/panel/basement_ui.js"></script>
