@@ -14,6 +14,7 @@ const {
   DSH_PUSH_PATH,
   DSH_MAX_BODY_BYTES,
   DSH_LOOPBACK_ORIGIN_RE,
+  DSH_APP_ORIGIN,
   isAllowedLoopbackOrigin,
   validateAndSanitizeDshPushPayload,
   createDshLoopbackServer,
@@ -658,5 +659,446 @@ test('DSH-Bridge-4 install_to_dsh.ps1 干跑(-WhatIf)、幂等挂载、自动备
     assert.equal(fs.readFileSync(cordisYmlPath, 'utf8'), initialCordisYml);
   } finally {
     fs.rmSync(tmpProfile, { recursive: true, force: true });
+  }
+});
+
+test('DSH-Bridge-6 dsh-app://app Origin 白名单、PNA 预检、真实回环落盘与 getActiveAgents 端到端验证', async () => {
+  assert.equal(DSH_APP_ORIGIN, 'dsh-app://app');
+  assert.equal(isAllowedLoopbackOrigin('dsh-app://app'), true);
+  assert.equal(isAllowedLoopbackOrigin('dsh-app://app/'), false);
+  assert.equal(isAllowedLoopbackOrigin('dsh-app://app:17821'), false);
+  assert.equal(isAllowedLoopbackOrigin('dsh-app://other'), false);
+  assert.equal(isAllowedLoopbackOrigin('dsh-app://app.evil.example'), false);
+  assert.equal(isAllowedLoopbackOrigin('DSH-APP://app'), false);
+  assert.equal(isAllowedLoopbackOrigin('*'), false);
+  assert.equal(isAllowedLoopbackOrigin('null'), false);
+  assert.equal(isAllowedLoopbackOrigin(null), false);
+  assert.equal(isAllowedLoopbackOrigin('https://evil.example'), false);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'baby-plum-dsh-app-origin-'));
+  const cachePath = path.join(tmpDir, 'dsh_quota_cache.json');
+  const fixedNow = 1790010000000;
+  const svc = new AgentQuotaService({
+    homedir: tmpDir,
+    dshCachePath: cachePath,
+    now: () => fixedNow,
+    isPidAlive: () => false,
+    listProcessNames: async () => ({ names: new Set(), pidsByName: new Map() }),
+  });
+
+  const server = createDshLoopbackServer({ quotaService: svc });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+
+  const sendReq = (method, reqPath, headers = {}, body = null) =>
+    new Promise((resolve, reject) => {
+      const bodyBuf = body === null ? null : Buffer.from(String(body), 'utf8');
+      const finalHeaders = Object.assign({}, headers);
+      if (bodyBuf !== null) {
+        finalHeaders['Content-Length'] = bodyBuf.length;
+      }
+      const req = http.request(
+        { hostname: '127.0.0.1', port, path: reqPath, method, headers: finalHeaders },
+        (res) => {
+          const chunks = [];
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () =>
+            resolve({
+              statusCode: res.statusCode,
+              headers: res.headers,
+              body: Buffer.concat(chunks).toString('utf8'),
+            })
+          );
+        }
+      );
+      req.on('error', reject);
+      if (bodyBuf !== null) req.write(bodyBuf);
+      req.end();
+    });
+
+  try {
+    // 1. Origin: dsh-app://app + PNA 请求头 -> OPTIONS 返回 204 与完整 CORS + PNA 响应头
+    const optPna = await sendReq('OPTIONS', DSH_PUSH_PATH, {
+      Origin: 'dsh-app://app',
+      'Access-Control-Request-Method': 'POST',
+      'Access-Control-Request-Headers': 'Content-Type',
+      'Access-Control-Request-Private-Network': 'true',
+    });
+    assert.equal(optPna.statusCode, 204);
+    assert.equal(optPna.headers['access-control-allow-origin'], 'dsh-app://app');
+    assert.equal(optPna.headers['access-control-allow-methods'], 'POST, OPTIONS');
+    assert.equal(optPna.headers['access-control-allow-headers'], 'Content-Type');
+    assert.equal(optPna.headers.vary, 'Origin');
+    assert.equal(optPna.headers['access-control-allow-private-network'], 'true');
+
+    // 2. 不携带 PNA 请求头时不额外下发 Access-Control-Allow-Private-Network
+    const optNoPna = await sendReq('OPTIONS', DSH_PUSH_PATH, {
+      Origin: 'dsh-app://app',
+      'Access-Control-Request-Method': 'POST',
+      'Access-Control-Request-Headers': 'Content-Type',
+    });
+    assert.equal(optNoPna.statusCode, 204);
+    assert.equal(optNoPna.headers['access-control-allow-origin'], 'dsh-app://app');
+    assert.equal(optNoPna.headers.vary, 'Origin');
+    assert.equal(optNoPna.headers['access-control-allow-private-network'], undefined);
+
+    // 3. POST /api/v1/quota/deepseek-harness (Origin: dsh-app://app) -> 200、原子落盘且 getActiveAgents 读出余额
+    const pushPayload = JSON.stringify({
+      schema: 1,
+      ts: fixedNow,
+      status: 'ready',
+      wallets: [{ currency: 'CNY', balance: '42.80' }],
+      bonusWallets: [{ currency: 'CNY', balance: '1.50' }],
+    });
+    const postOk = await sendReq(
+      'POST',
+      DSH_PUSH_PATH,
+      {
+        Origin: 'dsh-app://app',
+        'Content-Type': 'application/json',
+      },
+      pushPayload
+    );
+    assert.equal(postOk.statusCode, 200);
+    assert.equal(postOk.headers['access-control-allow-origin'], 'dsh-app://app');
+    assert.equal(postOk.headers.vary, 'Origin');
+    assert.equal(fs.existsSync(cachePath), true);
+
+    const saved = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+    assert.deepEqual(saved.wallets, [{ currency: 'CNY', balance: '42.80' }]);
+    assert.deepEqual(saved.bonusWallets, [{ currency: 'CNY', balance: '1.50' }]);
+
+    const snap = await svc.getActiveAgents({ force: true });
+    assert.deepEqual(
+      snap.agents.map((a) => a.id),
+      ['deepseek']
+    );
+    assert.deepEqual(snap.agents[0].lines, [
+      { label: '当前余额', pct: null, valueText: 'CNY 42.80 (+1.50)', resetText: '' },
+    ]);
+
+    // 4. 严格拦截非白名单 Origin（https://evil.example、null、伪造 dsh-app 子路径）均返回 403 且绝不回传 ACAO / PNA
+    for (const badOrigin of ['https://evil.example', 'null', 'dsh-app://other']) {
+      const optBad = await sendReq('OPTIONS', DSH_PUSH_PATH, {
+        Origin: badOrigin,
+        'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers': 'Content-Type',
+        'Access-Control-Request-Private-Network': 'true',
+      });
+      assert.equal(optBad.statusCode, 403, `OPTIONS must reject ${badOrigin}`);
+      assert.equal(optBad.headers['access-control-allow-origin'], undefined);
+      assert.equal(optBad.headers['access-control-allow-private-network'], undefined);
+
+      const postBad = await sendReq(
+        'POST',
+        DSH_PUSH_PATH,
+        {
+          Origin: badOrigin,
+          'Content-Type': 'application/json',
+        },
+        JSON.stringify({
+          schema: 1,
+          ts: fixedNow + 1000,
+          status: 'ready',
+          wallets: [{ currency: 'CNY', balance: '9999.99' }],
+        })
+      );
+      assert.equal(postBad.statusCode, 403, `POST must reject ${badOrigin}`);
+      assert.equal(postBad.headers['access-control-allow-origin'], undefined);
+    }
+
+    // 确认缓存未被非法 Origin 污染
+    const savedAfterBad = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+    assert.equal(savedAfterBad.wallets[0].balance, '42.80');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('DSH-Bridge-7 真实 DSH getBalance 返回层级端到端链路 + 科学计数法/简写小数/纯赠金/非法值边界全覆盖', async () => {
+  const fixedNow = 1790020000000;
+  const { plugin } = loadBridgeClientInSandbox();
+
+  // 1. 真实 DSH 结构：{ status: 'ready', value: Wallet[], bonusWallets: Wallet[] }
+  const realDshValue = {
+    status: 'ready',
+    value: [{ currency: 'CNY', balance: '17.55', walletId: 'secret-w1' }],
+    bonusWallets: [{ currency: 'CNY', balance: '0E-16', campaignId: 'secret-c1' }],
+    uid: 'secret-uid',
+  };
+  const realPayload = plugin.buildSanitizedPushPayload(realDshValue, fixedNow);
+  assert.deepEqual(JSON.parse(JSON.stringify(realPayload)), {
+    schema: 1,
+    ts: fixedNow,
+    status: 'ready',
+    wallets: [{ currency: 'CNY', balance: '17.55' }],
+    bonusWallets: [{ currency: 'CNY', balance: '0.00' }],
+  });
+
+  // 2. 边界用例：科学计数法（0E-16 / 1.25e+2 / 1e+3）、简写小数（.5）、非法负值/NaN/Infinity/十六进制/空白/非法字符安全丢弃
+  const edgePayload = plugin.buildSanitizedPushPayload(
+    {
+      status: 'ready',
+      value: [
+        { currency: 'CNY', balance: '0E-16' },
+        { currency: 'USD', balance: '1.25e+2' },
+        { currency: 'EUR', balance: '.5' },
+        { currency: 'JPY', balance: '1e+3' },
+        { currency: 'CNY', balance: '-0.01' },
+        { currency: 'CNY', balance: -5 },
+        { currency: 'CNY', balance: 'NaN' },
+        { currency: 'CNY', balance: Number.NaN },
+        { currency: 'CNY', balance: 'Infinity' },
+        { currency: 'CNY', balance: Number.POSITIVE_INFINITY },
+        { currency: 'CNY', balance: '0x10' },
+        { currency: 'CNY', balance: '   ' },
+        { currency: 'CNY', balance: '12abc' },
+      ],
+      bonusWallets: [
+        { currency: 'CNY', balance: '.5' },
+        { currency: 'CNY', balance: '-1e-3' },
+      ],
+    },
+    fixedNow
+  );
+  assert.deepEqual(JSON.parse(JSON.stringify(edgePayload)), {
+    schema: 1,
+    ts: fixedNow,
+    status: 'ready',
+    wallets: [
+      { currency: 'CNY', balance: '0.00' },
+      { currency: 'USD', balance: '125.00' },
+      { currency: 'EUR', balance: '0.50' },
+      { currency: 'JPY', balance: '1000.00' },
+    ],
+    bonusWallets: [{ currency: 'CNY', balance: '0.50' }],
+  });
+
+  // 3. 纯赠金场景（value: [] + 正额 bonusWallets）不再被误拦截
+  const bonusOnlyPayload = plugin.buildSanitizedPushPayload(
+    {
+      status: 'ready',
+      value: [],
+      bonusWallets: [{ currency: 'CNY', balance: '8.5' }],
+    },
+    fixedNow
+  );
+  assert.deepEqual(JSON.parse(JSON.stringify(bonusOnlyPayload)), {
+    schema: 1,
+    ts: fixedNow,
+    status: 'ready',
+    wallets: [],
+    bonusWallets: [{ currency: 'CNY', balance: '8.50' }],
+  });
+
+  // 4. 向下兼容 normal_wallets / bonus_wallets 与嵌套 value.wallets
+  const snakeCompat = plugin.buildSanitizedPushPayload(
+    {
+      status: 'ready',
+      normal_wallets: [{ currency: 'CNY', balance: '3.2' }],
+      bonus_wallets: [{ currency: 'CNY', balance: '.5' }],
+    },
+    fixedNow
+  );
+  assert.deepEqual(JSON.parse(JSON.stringify(snakeCompat)), {
+    schema: 1,
+    ts: fixedNow,
+    status: 'ready',
+    wallets: [{ currency: 'CNY', balance: '3.20' }],
+    bonusWallets: [{ currency: 'CNY', balance: '0.50' }],
+  });
+
+  // 全部非法或双空返回 null
+  assert.equal(
+    plugin.buildSanitizedPushPayload(
+      {
+        status: 'ready',
+        value: [{ currency: 'CNY', balance: '-1' }, { currency: 'CNY', balance: 'NaN' }],
+        bonusWallets: [{ currency: 'CNY', balance: '0x10' }],
+      },
+      fixedNow
+    ),
+    null
+  );
+
+  // 5. 服务端直接校验科学计数法与简写小数（纵深兜底）
+  const serverDirectSci = validateAndSanitizeDshPushPayload(
+    {
+      schema: 1,
+      ts: fixedNow,
+      status: 'ready',
+      wallets: [
+        { currency: 'CNY', balance: '1.25e+2' },
+        { currency: 'USD', balance: '.5' },
+      ],
+      bonusWallets: [{ currency: 'CNY', balance: '0E-16' }],
+    },
+    fixedNow
+  );
+  assert.ok(serverDirectSci);
+  assert.deepEqual(serverDirectSci.wallets, [
+    { currency: 'CNY', balance: '125.00' },
+    { currency: 'USD', balance: '0.50' },
+  ]);
+  assert.deepEqual(serverDirectSci.bonusWallets, [{ currency: 'CNY', balance: '0.00' }]);
+  assert.equal(
+    validateAndSanitizeDshPushPayload(
+      {
+        schema: 1,
+        ts: fixedNow,
+        status: 'ready',
+        wallets: [{ currency: 'CNY', balance: '0x10' }],
+      },
+      fixedNow
+    ),
+    null
+  );
+
+  // 6. 真实 client.js -> Origin: dsh-app://app -> 真实 HTTP 回环服务端到端链路
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'baby-plum-dsh-real-e2e-'));
+  const cachePath = path.join(tmpDir, 'dsh_quota_cache.json');
+  const svc = new AgentQuotaService({
+    homedir: tmpDir,
+    dshCachePath: cachePath,
+    now: () => fixedNow,
+    isPidAlive: () => false,
+    listProcessNames: async () => ({ names: new Set(), pidsByName: new Map() }),
+  });
+
+  const server = createDshLoopbackServer({ quotaService: svc });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+
+  const sendReq = (method, reqPath, headers = {}, body = null) =>
+    new Promise((resolve, reject) => {
+      const bodyBuf = body === null ? null : Buffer.from(String(body), 'utf8');
+      const finalHeaders = Object.assign({}, headers);
+      if (bodyBuf !== null) {
+        finalHeaders['Content-Length'] = bodyBuf.length;
+      }
+      const req = http.request(
+        { hostname: '127.0.0.1', port, path: reqPath, method, headers: finalHeaders },
+        (res) => {
+          const chunks = [];
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () =>
+            resolve({
+              statusCode: res.statusCode,
+              headers: res.headers,
+              body: Buffer.concat(chunks).toString('utf8'),
+            })
+          );
+        }
+      );
+      req.on('error', reject);
+      if (bodyBuf !== null) req.write(bodyBuf);
+      req.end();
+    });
+
+  let cleanupFn = null;
+  try {
+    // 6a. OPTIONS 预检（Origin: dsh-app://app + PNA）-> 204
+    const optRes = await sendReq('OPTIONS', DSH_PUSH_PATH, {
+      Origin: 'dsh-app://app',
+      'Access-Control-Request-Method': 'POST',
+      'Access-Control-Request-Headers': 'Content-Type',
+      'Access-Control-Request-Private-Network': 'true',
+    });
+    assert.equal(optRes.statusCode, 204);
+    assert.equal(optRes.headers['access-control-allow-origin'], 'dsh-app://app');
+    assert.equal(optRes.headers['access-control-allow-private-network'], 'true');
+
+    // 6b. 驱动真实 client.js apply(ctx) 读取真实 DSH getBalance 结构并经真实 HTTP POST 发往回环服务
+    const httpResponses = [];
+    const env = loadBridgeClientInSandbox({
+      fetch: async (url, init) => {
+        const u = new URL(url);
+        const res = await sendReq(
+          init.method,
+          u.pathname,
+          Object.assign({ Origin: 'dsh-app://app' }, init.headers),
+          init.body
+        );
+        httpResponses.push(res);
+        return { ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode };
+      },
+    });
+
+    env.plugin.apply({
+      remote: {
+        account: {
+          getState: async () => ({ ok: true, value: { status: 'credential-stored' } }),
+          getBalance: async () => ({ ok: true, value: realDshValue }),
+        },
+      },
+      locale: { getSnapshot: () => ({ active: 'zh-CN' }) },
+      effect(fn) {
+        cleanupFn = fn();
+      },
+    });
+
+    assert.equal(env.timers.timeouts.length, 1);
+    env.timers.timeouts[0].fn();
+    await new Promise((r) => setTimeout(r, 80));
+
+    assert.equal(httpResponses.length, 1);
+    assert.equal(httpResponses[0].statusCode, 200);
+    assert.equal(httpResponses[0].headers['access-control-allow-origin'], 'dsh-app://app');
+    assert.equal(httpResponses[0].headers.vary, 'Origin');
+    assert.equal(env.errorLogs.length, 0);
+    assert.equal(env.warnLogs.length, 0);
+
+    // 验证隔离目录 dsh_quota_cache.json 落盘且 getActiveAgents 正确输出余额
+    assert.equal(fs.existsSync(cachePath), true);
+    const saved = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+    assert.deepEqual(saved.wallets, [{ currency: 'CNY', balance: '17.55' }]);
+    assert.deepEqual(saved.bonusWallets, [{ currency: 'CNY', balance: '0.00' }]);
+
+    const snap = await svc.getActiveAgents({ force: true });
+    assert.deepEqual(
+      snap.agents.map((a) => a.id),
+      ['deepseek']
+    );
+    assert.deepEqual(snap.agents[0].lines, [
+      { label: '当前余额', pct: null, valueText: 'CNY 17.55', resetText: '' },
+    ]);
+
+    // 6c. 纯赠金连续推送（首次 + 更新）均返回 200 且 getActiveAgents 正确输出赠金余额
+    const bonusPost1 = await sendReq(
+      'POST',
+      DSH_PUSH_PATH,
+      { Origin: 'dsh-app://app', 'Content-Type': 'application/json' },
+      JSON.stringify(bonusOnlyPayload)
+    );
+    assert.equal(bonusPost1.statusCode, 200);
+    const snapBonus1 = await svc.getActiveAgents({ force: true });
+    assert.deepEqual(snapBonus1.agents[0].lines, [
+      { label: '赠金余额', pct: null, valueText: 'CNY 8.50', resetText: '' },
+    ]);
+
+    const bonusUpdatedPayload = plugin.buildSanitizedPushPayload(
+      {
+        status: 'ready',
+        value: [],
+        bonusWallets: [{ currency: 'CNY', balance: '6.25' }],
+      },
+      fixedNow + 1000
+    );
+    const bonusPost2 = await sendReq(
+      'POST',
+      DSH_PUSH_PATH,
+      { Origin: 'dsh-app://app', 'Content-Type': 'application/json' },
+      JSON.stringify(bonusUpdatedPayload)
+    );
+    assert.equal(bonusPost2.statusCode, 200);
+    const snapBonus2 = await svc.getActiveAgents({ force: true });
+    assert.deepEqual(snapBonus2.agents[0].lines, [
+      { label: '赠金余额', pct: null, valueText: 'CNY 6.25', resetText: '' },
+    ]);
+  } finally {
+    if (cleanupFn) cleanupFn();
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

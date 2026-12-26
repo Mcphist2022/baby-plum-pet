@@ -14,7 +14,26 @@ window.__ModuleLoader__.load({
     const CLIENT_VERSION = '0.2.1-rc.3';
     const MAX_WALLETS = 16;
     const CURRENCY_RE = /^[A-Za-z]{2,8}$/;
-    const BALANCE_STR_RE = /^\d+(?:\.\d{1,6})?$/;
+    const BALANCE_STR_RE = /^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+    const MAX_BALANCE_VALUE = 1e15;
+
+    function normalizeBalanceValue(rawBalance) {
+      let num = Number.NaN;
+      if (typeof rawBalance === 'string') {
+        const trimmed = rawBalance.trim();
+        if (!BALANCE_STR_RE.test(trimmed)) return null;
+        num = Number(trimmed);
+      } else if (typeof rawBalance === 'number') {
+        num = rawBalance;
+      } else {
+        return null;
+      }
+
+      if (!Number.isFinite(num) || num < 0 || num >= MAX_BALANCE_VALUE) {
+        return null;
+      }
+      return num < 1e-9 ? '0.00' : num.toFixed(2);
+    }
 
     function sanitizeWallets(rawList) {
       if (!Array.isArray(rawList)) return [];
@@ -27,19 +46,7 @@ window.__ModuleLoader__.load({
         const currency = item.currency.trim().toUpperCase();
         if (!CURRENCY_RE.test(currency)) continue;
 
-        let balance = null;
-        if (typeof item.balance === 'string') {
-          const trimmed = item.balance.trim();
-          if (BALANCE_STR_RE.test(trimmed)) {
-            const num = Number(trimmed);
-            if (Number.isFinite(num) && num >= 0) {
-              balance = trimmed;
-            }
-          }
-        } else if (typeof item.balance === 'number' && Number.isFinite(item.balance) && item.balance >= 0) {
-          balance = item.balance.toFixed(2);
-        }
-
+        const balance = normalizeBalanceValue(item.balance);
         if (balance === null) continue;
         result.push({ currency, balance });
       }
@@ -56,15 +63,31 @@ window.__ModuleLoader__.load({
         return null;
       }
 
-      const detail =
+      let rawWallets = null;
+      let rawBonusWallets = null;
+
+      if (Array.isArray(balanceValue.value)) {
+        rawWallets = balanceValue.value;
+        rawBonusWallets = balanceValue.bonusWallets || balanceValue.bonus_wallets;
+      } else if (
         balanceValue.value &&
         typeof balanceValue.value === 'object' &&
-        (Array.isArray(balanceValue.value.wallets) || Array.isArray(balanceValue.value.bonusWallets))
-          ? balanceValue.value
-          : balanceValue;
+        (Array.isArray(balanceValue.value.wallets) ||
+          Array.isArray(balanceValue.value.bonusWallets) ||
+          Array.isArray(balanceValue.value.normal_wallets) ||
+          Array.isArray(balanceValue.value.bonus_wallets))
+      ) {
+        const detail = balanceValue.value;
+        rawWallets = detail.wallets || detail.normal_wallets;
+        rawBonusWallets = detail.bonusWallets || detail.bonus_wallets;
+      } else {
+        rawWallets = balanceValue.wallets || balanceValue.normal_wallets;
+        rawBonusWallets = balanceValue.bonusWallets || balanceValue.bonus_wallets;
+      }
 
-      const wallets = sanitizeWallets(detail.wallets);
-      if (wallets.length === 0) {
+      const wallets = sanitizeWallets(rawWallets);
+      const bonusWallets = sanitizeWallets(rawBonusWallets);
+      if (wallets.length === 0 && bonusWallets.length === 0) {
         return null;
       }
 
@@ -78,7 +101,7 @@ window.__ModuleLoader__.load({
         ts,
         status: 'ready',
         wallets,
-        bonusWallets: sanitizeWallets(detail.bonusWallets),
+        bonusWallets,
       };
     }
 

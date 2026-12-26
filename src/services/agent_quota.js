@@ -34,12 +34,16 @@ const DSH_RECENT_WINDOW_MS = 5 * 60 * 1000;
 const DSH_MAX_CACHE_TTL_MS = 10 * 60 * 1000;
 const DSH_MAX_WALLETS = 16;
 const DSH_CURRENCY_RE = /^[A-Za-z]{2,8}$/;
-const DSH_BALANCE_STR_RE = /^\d+(?:\.\d{1,6})?$/;
+const DSH_BALANCE_STR_RE = /^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+const DSH_MAX_BALANCE_VALUE = 1e15;
 const DSH_STATUS_RE = /^[a-z0-9_-]{1,32}$/i;
 const DSH_LOOPBACK_ORIGIN_RE = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/;
+const DSH_APP_ORIGIN = 'dsh-app://app';
 
 function isAllowedLoopbackOrigin(origin) {
-  return typeof origin === 'string' && DSH_LOOPBACK_ORIGIN_RE.test(origin);
+  if (typeof origin !== 'string') return false;
+  if (origin === DSH_APP_ORIGIN) return true;
+  return DSH_LOOPBACK_ORIGIN_RE.test(origin);
 }
 
 function clampPercent(val) {
@@ -488,11 +492,11 @@ function sanitizeDshWalletList(rawList) {
     const balanceStr = item.balance.trim();
     if (!DSH_BALANCE_STR_RE.test(balanceStr)) return null;
     const numVal = Number(balanceStr);
-    if (!Number.isFinite(numVal) || numVal < 0) return null;
+    if (!Number.isFinite(numVal) || numVal < 0 || numVal >= DSH_MAX_BALANCE_VALUE) return null;
 
     clean.push({
       currency,
-      balance: numVal.toFixed(2),
+      balance: numVal < 1e-9 ? '0.00' : numVal.toFixed(2),
     });
   }
   return clean;
@@ -984,12 +988,17 @@ class AgentQuotaService {
     if (!sanitized) {
       return { ok: false, statusCode: 400 };
     }
-    // 拒绝 status==='ready' 时的空 wallets: [] 覆盖已存在的有效余额
+    // 拒绝 status==='ready' 时的空钱包包（主/赠金均为空，或无有效可展示余额时覆盖已有有效余额）
     if (sanitized.status === 'ready' && sanitized.wallets.length === 0) {
-      const existing = this._dshState || readDshSnapshotSafe(this._fs, this._dshCachePath);
-      const hasExistingValidBalance = Boolean(existing && formatDshQuotaEntry(existing));
-      if (hasExistingValidBalance || sanitized.bonusWallets.length === 0) {
+      if (sanitized.bonusWallets.length === 0) {
         return { ok: false, statusCode: 400, reason: 'empty_wallets_rejected' };
+      }
+      const hasIncomingValidBalance = Boolean(formatDshQuotaEntry(sanitized));
+      if (!hasIncomingValidBalance) {
+        const existing = this._dshState || readDshSnapshotSafe(this._fs, this._dshCachePath);
+        if (existing && formatDshQuotaEntry(existing)) {
+          return { ok: false, statusCode: 400, reason: 'empty_wallets_rejected' };
+        }
       }
     }
     this._dshState = sanitized;
@@ -1130,6 +1139,10 @@ function createDshLoopbackServer(options = {}) {
       if (originAllowed) {
         preflightHeaders['Access-Control-Allow-Origin'] = rawOrigin;
         preflightHeaders.Vary = 'Origin';
+        const pnaReq = req.headers && req.headers['access-control-request-private-network'];
+        if (typeof pnaReq === 'string' && pnaReq.trim().toLowerCase() === 'true') {
+          preflightHeaders['Access-Control-Allow-Private-Network'] = 'true';
+        }
       }
       res.writeHead(204, preflightHeaders);
       res.end();
@@ -1218,6 +1231,7 @@ module.exports = {
   DSH_RECENT_WINDOW_MS,
   DSH_MAX_CACHE_TTL_MS,
   DSH_LOOPBACK_ORIGIN_RE,
+  DSH_APP_ORIGIN,
   isAllowedLoopbackOrigin,
   formatResetCountdown,
   parseAntigravityQuotaResponse,
