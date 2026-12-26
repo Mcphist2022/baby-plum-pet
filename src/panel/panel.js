@@ -95,7 +95,60 @@
     return { valid: true, minutes: num, error: '' };
   }
 
-  function sliceToDataUrl(img, sx, sy, sw, sh) {
+  function trimTransparentCanvas(srcCanvas, alphaThreshold = 8) {
+    if (!srcCanvas || typeof document === 'undefined') return srcCanvas;
+    const w = srcCanvas.width;
+    const h = srcCanvas.height;
+    const ctx = srcCanvas.getContext('2d');
+    if (!ctx || w <= 0 || h <= 0) return srcCanvas;
+    try {
+      const data = ctx.getImageData(0, 0, w, h).data;
+      let minX = w;
+      let minY = h;
+      let maxX = -1;
+      let maxY = -1;
+      for (let y = 0; y < h; y += 1) {
+        const rowOff = y * w * 4;
+        for (let x = 0; x < w; x += 1) {
+          if (data[rowOff + x * 4 + 3] > alphaThreshold) {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+          }
+        }
+      }
+      if (maxX < minX || maxY < minY) return srcCanvas;
+      const cw = maxX - minX + 1;
+      const ch = maxY - minY + 1;
+      if (minX === 0 && minY === 0 && cw === w && ch === h) return srcCanvas;
+      const trimmed = document.createElement('canvas');
+      trimmed.width = cw;
+      trimmed.height = ch;
+      const tctx = trimmed.getContext('2d');
+      if (!tctx) return srcCanvas;
+      tctx.imageSmoothingEnabled = false;
+      tctx.drawImage(srcCanvas, minX, minY, cw, ch, 0, 0, cw, ch);
+      return trimmed;
+    } catch (_err) {
+      return srcCanvas;
+    }
+  }
+
+  function findRowOpaqueSpan(imgData, width, rowY, alphaThreshold = 8) {
+    const rowOff = rowY * width * 4;
+    let left = -1;
+    let right = -1;
+    for (let x = 0; x < width; x += 1) {
+      if (imgData[rowOff + x * 4 + 3] > alphaThreshold) {
+        if (left < 0) left = x;
+        right = x;
+      }
+    }
+    return { left, right };
+  }
+
+  function sliceToDataUrl(img, sx, sy, sw, sh, options = {}) {
     if (!img || typeof document === 'undefined') return null;
     try {
       const canvas = document.createElement('canvas');
@@ -105,7 +158,79 @@
       if (!ctx) return null;
       ctx.imageSmoothingEnabled = false;
       ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
-      return canvas.toDataURL('image/png');
+      const out = options.trimTransparent ? trimTransparentCanvas(canvas) : canvas;
+      return out.toDataURL('image/png');
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  /**
+   * 精确拼接 challengemenucustom.png 便签纸面：
+   *   - 去掉底部 6 行全透明空白（208..249 共 42 行）；
+   *   - 自动匹配上下段左右描边衔接行并紧裁四周透明留白，杜绝接缝错位与外圈白边。
+   */
+  function buildChallengeCardDataUrl(img) {
+    if (!img || typeof document === 'undefined') return null;
+    try {
+      const topH = 112;
+      const bottomH = 42; // 原 48 行末尾含 6 行全透明空白
+      const topCanvas = document.createElement('canvas');
+      topCanvas.width = 256;
+      topCanvas.height = topH;
+      const topCtx = topCanvas.getContext('2d');
+      const botCanvas = document.createElement('canvas');
+      botCanvas.width = 256;
+      botCanvas.height = bottomH;
+      const botCtx = botCanvas.getContext('2d');
+      if (!topCtx || !botCtx) return null;
+
+      topCtx.imageSmoothingEnabled = false;
+      botCtx.imageSmoothingEnabled = false;
+      topCtx.drawImage(img, 0, 48, 256, topH, 0, 0, 256, topH);
+      botCtx.drawImage(img, 0, 208, 256, bottomH, 0, 0, 256, bottomH);
+
+      // 寻找 topCanvas 末尾区（76..111）与 botCanvas 首行左右边线最贴合的接合行，消除接缝错位
+      let joinTopH = topH;
+      let botShiftX = 0;
+      try {
+        const topData = topCtx.getImageData(0, 0, 256, topH).data;
+        const botData = botCtx.getImageData(0, 0, 256, bottomH).data;
+        const botSpan = findRowOpaqueSpan(botData, 256, 0);
+        if (botSpan.left >= 0 && botSpan.right >= botSpan.left) {
+          let bestScore = Infinity;
+          for (let y = 76; y < topH; y += 1) {
+            const topSpan = findRowOpaqueSpan(topData, 256, y);
+            if (topSpan.left < 0) continue;
+            const leftDiff = Math.abs(topSpan.left - botSpan.left);
+            const rightDiff = Math.abs(topSpan.right - botSpan.right);
+            const score = leftDiff + rightDiff;
+            if (score < bestScore) {
+              bestScore = score;
+              joinTopH = y + 1;
+              botShiftX = Math.round(((topSpan.left - botSpan.left) + (topSpan.right - botSpan.right)) / 2);
+            }
+          }
+          if (Math.abs(botShiftX) > 4) {
+            botShiftX = 0;
+          }
+        }
+      } catch (_err) {
+        joinTopH = topH;
+        botShiftX = 0;
+      }
+
+      const merged = document.createElement('canvas');
+      merged.width = 256;
+      merged.height = joinTopH + bottomH;
+      const mctx = merged.getContext('2d');
+      if (!mctx) return null;
+      mctx.imageSmoothingEnabled = false;
+      mctx.drawImage(topCanvas, 0, 0, 256, joinTopH, 0, 0, 256, joinTopH);
+      mctx.drawImage(botCanvas, 0, 0, 256, bottomH, botShiftX, joinTopH, 256, bottomH);
+
+      const trimmed = trimTransparentCanvas(merged);
+      return trimmed.toDataURL('image/png');
     } catch (_err) {
       return null;
     }
@@ -114,35 +239,22 @@
   function injectIsaacUiSprites(images) {
     const rootStyle = document.documentElement.style;
 
-    // 1. 空白撕边纸 9-slice（prompt_rebirthdata.png (0,208,400,192)）
-    const blankPaperUrl = sliceToDataUrl(images.uiPromptRebirth, 0, 208, 400, 192);
+    // 1. 空白撕边纸 9-slice（prompt_rebirthdata.png (0,208,400,192)，紧裁外圈全透明边）
+    const blankPaperUrl = sliceToDataUrl(images.uiPromptRebirth, 0, 208, 400, 192, { trimTransparent: true });
     if (blankPaperUrl) {
       rootStyle.setProperty('--ui-paper-blank-url', `url("${blankPaperUrl}")`);
     }
 
-    // 2. 便签撕边纸（challengemenucustom.png 拼接或回退 blankPaperUrl）
-    let cardPaperUrl = null;
-    if (images.uiChallengeCustom) {
-      try {
-        const c = document.createElement('canvas');
-        c.width = 256;
-        c.height = 160;
-        const cctx = c.getContext('2d');
-        if (cctx) {
-          cctx.imageSmoothingEnabled = false;
-          cctx.drawImage(images.uiChallengeCustom, 0, 48, 256, 32, 0, 0, 256, 32);
-          cctx.drawImage(images.uiChallengeCustom, 0, 80, 256, 32, 0, 32, 256, 32);
-          cctx.drawImage(images.uiChallengeCustom, 0, 112, 256, 32, 0, 64, 256, 32);
-          cctx.drawImage(images.uiChallengeCustom, 0, 144, 256, 16, 0, 96, 256, 16);
-          cctx.drawImage(images.uiChallengeCustom, 0, 208, 256, 48, 0, 112, 256, 48);
-          cardPaperUrl = c.toDataURL('image/png');
-        }
-      } catch (_err) {
-        cardPaperUrl = null;
-      }
+    // 2. 便签/导航撕边纸（challengemenucustom.png 去底 6 行空白 + 齐缝拼接，缺图回退 blankPaperUrl）
+    const cardPaperUrl = buildChallengeCardDataUrl(images.uiChallengeCustom) || blankPaperUrl;
+    if (cardPaperUrl) {
+      rootStyle.setProperty('--ui-paper-card-url', `url("${cardPaperUrl}")`);
     }
-    if (cardPaperUrl || blankPaperUrl) {
-      rootStyle.setProperty('--ui-paper-card-url', `url("${cardPaperUrl || blankPaperUrl}")`);
+
+    if (!blankPaperUrl && !cardPaperUrl) {
+      document.documentElement.classList.add('no-paper-sprites');
+    } else {
+      document.documentElement.classList.remove('no-paper-sprites');
     }
 
     // 3. 独立图钉（charactermenubg.png (480,0,32,32)）
@@ -182,17 +294,19 @@
     const style = HEART_CROPS[styleKey] || HEART_CROPS.red;
     const safeVal = Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0));
     const halfUnits = Math.round(safeVal / 10);
+    const heartSize = Math.min(14, canvasEl.height);
+    const stride = Math.max(14, Math.floor((canvasEl.width - heartSize) / 4));
 
     for (let i = 0; i < 5; i += 1) {
       const heartFill = Math.max(0, Math.min(2, halfUnits - i * 2));
-      const dx = i * 17;
+      const dx = i * stride;
       const dy = 0;
       if (uiHeartsImg) {
         const crop = heartFill >= 2 ? style.full : heartFill === 1 ? style.half : style.empty;
-        ctx.drawImage(uiHeartsImg, crop.x, crop.y, 16, 16, dx, dy, 16, 16);
+        ctx.drawImage(uiHeartsImg, crop.x, crop.y, 16, 16, dx, dy, heartSize, heartSize);
       } else {
         ctx.fillStyle = heartFill > 0 ? style.fallbackFull : style.fallbackEmpty;
-        ctx.fillRect(dx + 2, dy + 3, heartFill === 1 ? 6 : 12, 10);
+        ctx.fillRect(dx + 2, dy + 2, heartFill === 1 ? 5 : 10, 9);
       }
     }
   }
@@ -207,16 +321,16 @@
     ctx.imageSmoothingEnabled = false;
 
     const clamped = Math.min(1, Math.max(0, Number.isFinite(ratio) ? ratio : 0));
-    const totalTicks = 26;
+    const totalTicks = 24;
     const filled = Math.round(clamped * totalTicks);
     const step = w / totalTicks;
 
     for (let i = 0; i < totalTicks; i += 1) {
       const x = Math.round(i * step + 1);
-      const barH = i % 3 === 0 ? h - 1 : h - 3;
+      const barH = i % 3 === 0 ? h - 1 : h - 2;
       const y = Math.round((h - barH) / 2);
       ctx.fillStyle = i < filled ? PANEL_INK.xpFill : PANEL_INK.xpEmpty;
-      ctx.fillRect(x, y, Math.max(4, Math.floor(step * 0.54)), barH);
+      ctx.fillRect(x, y, Math.max(4, Math.floor(step * 0.56)), barH);
     }
   }
 
@@ -421,9 +535,9 @@
     }
 
     function paintStaticBmLabels() {
-      paintBmText(closeXCanvas, '×', { scale: 1.25, color: PANEL_INK.primary, jitter: 'handwritten', seed: 'close-x' });
+      paintBmText(closeXCanvas, '×', { scale: 0.92, color: PANEL_INK.primary, jitter: 'handwritten', seed: 'close-x', padX: 3, padY: 1 });
       paintBmText(bmSidebarHint, '双击看板 · 右键面板', {
-        scale: 0.6,
+        scale: 0.48,
         color: PANEL_INK.secondary,
         jitter: 'subtle',
         seed: 'sidebar-hint',
@@ -447,7 +561,7 @@
         const label = canvas ? canvas.getAttribute('data-tab-label') || '' : '';
         const active = btn.dataset.tab === activeTabId;
         paintBmText(canvas, label, {
-          scale: 1.32,
+          scale: 0.98,
           color: active ? PANEL_INK.accent : PANEL_INK.primary,
           jitter: 'handwritten',
           seed: `tab:${btn.dataset.tab}`,
@@ -507,8 +621,8 @@
 
         const previewCanvas = document.createElement('canvas');
         previewCanvas.className = 'skin-preview-canvas';
-        previewCanvas.width = 42;
-        previewCanvas.height = 42;
+        previewCanvas.width = 32;
+        previewCanvas.height = 32;
         drawSkinPreview(previewCanvas, skinDef);
 
         const info = document.createElement('div');
@@ -521,16 +635,18 @@
         tearCanvas.className = 'bm-canvas';
 
         paintBmText(subCanvas, skinDef.subtitle || '', {
-          scale: 0.56,
+          scale: 0.44,
           color: PANEL_INK.secondary,
           jitter: 'subtle',
           seed: `skin-sub:${skinDef.id}`,
+          padY: 1,
         });
         paintBmText(tearCanvas, TEAR_THEME_LABELS[skinDef.tear_theme] || TEAR_THEME_LABELS.red, {
-          scale: 0.58,
+          scale: 0.46,
           color: PANEL_INK.secondary,
           jitter: 'subtle',
           seed: `skin-tear:${skinDef.id}`,
+          padY: 1,
         });
 
         info.appendChild(nameCanvas);
@@ -593,7 +709,7 @@
         const titleCanvas = document.createElement('canvas');
         titleCanvas.className = 'bm-canvas';
         paintBmText(titleCanvas, `${item.name} ${item.cost}¢`, {
-          scale: 0.66,
+          scale: 0.54,
           color: PANEL_INK.primary,
           jitter: 'handwritten',
           seed: `supply:${item.id}`,
@@ -605,7 +721,7 @@
         const descCanvas = document.createElement('canvas');
         descCanvas.className = 'bm-canvas action-sub-canvas';
         paintBmText(descCanvas, item.desc || '', {
-          scale: 0.52,
+          scale: 0.43,
           color: PANEL_INK.secondary,
           jitter: 'subtle',
           seed: `supply-desc:${item.id}`,
@@ -648,7 +764,7 @@
         }
       }
       paintBmText(bmSfxVolume, `${normalizedVol}/10`, {
-        scale: 0.68,
+        scale: 0.6,
         color: PANEL_INK.secondary,
         jitter: 'subtle',
         seed: 'sfx-vol',
@@ -670,7 +786,7 @@
       const check = validateMinutes(customMinutesInput.value);
       if (!check.valid) {
         paintBmText(bmCustomReward, '1~180 整数', {
-          scale: 0.64,
+          scale: 0.56,
           color: PANEL_INK.secondary,
           jitter: 'subtle',
           seed: 'custom-rew',
@@ -682,7 +798,7 @@
           ? economyHelper.computeTimerRewardCoins('custom', check.minutes)
           : Math.max(1, Math.ceil(check.minutes * 0.6));
       paintBmText(bmCustomReward, `完成奖 +${coins}¢`, {
-        scale: 0.64,
+        scale: 0.56,
         color: PANEL_INK.reward,
         jitter: 'subtle',
         seed: 'custom-rew',
@@ -696,7 +812,7 @@
       const text = running ? formatCountdown(remMs) : '00:00';
 
       paintBmText(bmTimerCountdown, text, {
-        scale: 1.9,
+        scale: 1.48,
         color: PANEL_INK.primary,
         jitter: 'subtle',
         seed: 'timer-clock',
@@ -713,7 +829,7 @@
         }
       }
       paintBmText(bmTimerStatus, modeText, {
-        scale: 0.76,
+        scale: 0.62,
         color: running ? PANEL_INK.primary : PANEL_INK.secondary,
         jitter: 'subtle',
         seed: 'timer-status',
@@ -722,7 +838,7 @@
       if (badgeTimerEl) {
         if (running) {
           paintBmText(bmBadgeTimer, `定时 ${text}`, {
-            scale: 0.66,
+            scale: 0.54,
             color: PANEL_INK.primary,
             jitter: 'subtle',
             seed: 'badge-timer',
@@ -739,7 +855,7 @@
         const c = btn.querySelector('.preset-bm');
         const label = c ? c.getAttribute('data-preset-label') || '' : '';
         paintBmText(c, label, {
-          scale: 0.86,
+          scale: 0.68,
           color: PANEL_INK.primary,
           jitter: 'handwritten',
           seed: `preset:${btn.dataset.mode}`,
@@ -750,7 +866,7 @@
         cancelTimerBtn.disabled = !running;
       }
       paintBmText(bmCancelTimer, '取消定时', {
-        scale: 0.88,
+        scale: 0.7,
         color: running ? PANEL_INK.primary : PANEL_INK.secondary,
         jitter: 'handwritten',
         seed: 'cancel-timer',
@@ -763,7 +879,7 @@
       btn.classList.toggle('on', on);
       btn.setAttribute('aria-checked', String(on));
       paintBmText(canvasEl, on ? '开' : '关', {
-        scale: 1.12,
+        scale: 0.9,
         color: on ? PANEL_INK.primary : PANEL_INK.mutedOff,
         jitter: 'handwritten',
         seed: `${seedKey}:${on ? 'on' : 'off'}`,
@@ -803,40 +919,45 @@
       const checkedInToday = Boolean(eco.checkedInToday);
 
       paintBmText(bmFormName, skinDef ? skinDef.name : '糖梅宝宝', {
-        scale: 0.8,
+        scale: 0.68,
         color: PANEL_INK.primary,
         jitter: 'handwritten',
         seed: 'form-name',
+        padY: 1,
       });
       paintBmText(bmLevelTag, `Lv.${level} ${title}`, {
-        scale: 0.62,
+        scale: 0.52,
         color: PANEL_INK.primary,
         jitter: 'subtle',
         seed: 'level-tag',
+        padY: 1,
       });
       const stateText = STATE_BADGE_MAP[state.stateLabel] || state.stateLabel || '待机中';
       paintBmText(bmStateLuck, `${stateText} · LUCK+${effLuck}`, {
-        scale: 0.56,
+        scale: 0.47,
         color: PANEL_INK.secondary,
         jitter: 'subtle',
         seed: 'state-luck',
+        padY: 1,
       });
       paintBmText(bmCoinValue, `${coins}¢`, {
-        scale: 0.82,
+        scale: 0.68,
         color: PANEL_INK.primary,
         jitter: 'subtle',
         seed: 'coin-val',
+        padY: 1,
       });
       paintBmText(bmTotalEarned, `累计 ${totalEarned}¢`, {
-        scale: 0.56,
+        scale: 0.47,
         color: PANEL_INK.secondary,
         jitter: 'subtle',
         seed: 'coin-total',
+        padY: 1,
       });
 
       // 养成页
       paintBmText(bmXpText, `Lv.${level} · ${curXp}/${nextXp} XP`, {
-        scale: 0.64,
+        scale: 0.52,
         color: PANEL_INK.secondary,
         jitter: 'subtle',
         seed: 'xp-text',
@@ -847,26 +968,26 @@
       drawHeartMeter(heartsFullnessCanvas, fullness, 'coin', uiHeartsImg);
       drawHeartMeter(heartsMoodCanvas, mood, 'blue', uiHeartsImg);
       paintBmText(bmValVitality, String(Math.round(vitality)), {
-        scale: 0.7,
+        scale: 0.58,
         color: PANEL_INK.primary,
         jitter: 'subtle',
         seed: 'val-vit',
       });
       paintBmText(bmValFullness, String(Math.round(fullness)), {
-        scale: 0.7,
+        scale: 0.58,
         color: PANEL_INK.primary,
         jitter: 'subtle',
         seed: 'val-ful',
       });
       paintBmText(bmValMood, String(Math.round(mood)), {
-        scale: 0.7,
+        scale: 0.58,
         color: PANEL_INK.primary,
         jitter: 'subtle',
         seed: 'val-mood',
       });
 
       paintBmText(bmCheckinStreak, `连签 ${streak} 天`, {
-        scale: 0.64,
+        scale: 0.52,
         color: PANEL_INK.secondary,
         jitter: 'subtle',
         seed: 'checkin-streak',
@@ -874,17 +995,19 @@
       if (dailyCheckinBtn) dailyCheckinBtn.disabled = checkedInToday;
       if (checkinMarkEl) checkinMarkEl.classList.toggle('hidden', !checkedInToday);
       paintBmText(bmCheckinTitle, checkedInToday ? '今日已签' : '每日签到', {
-        scale: 0.82,
+        scale: 0.66,
         color: checkedInToday ? PANEL_INK.mutedOff : PANEL_INK.primary,
         jitter: 'handwritten',
         seed: 'checkin-title',
+        padY: 1,
       });
       const nextReward = Number.isFinite(eco.nextCheckinReward) ? eco.nextCheckinReward : 10;
       paintBmText(bmCheckinSub, checkedInToday ? '明日再来' : `可领 +${nextReward}¢`, {
-        scale: 0.58,
+        scale: 0.48,
         color: PANEL_INK.reward,
         jitter: 'subtle',
         seed: 'checkin-sub',
+        padY: 1,
       });
 
       const supplies =
@@ -904,7 +1027,7 @@
         const notice = state.careNotice;
         if (notice && typeof notice.text === 'string' && notice.text.length > 0 && Date.now() - notice.timestamp < 15000) {
           paintBmText(bmCareNotice, notice.text, {
-            scale: 0.64,
+            scale: 0.56,
             color: notice.ok === false ? PANEL_INK.accent : PANEL_INK.primary,
             jitter: 'subtle',
             seed: 'care-notice',
@@ -919,7 +1042,7 @@
         const notice = state.careNotice;
         if (notice && notice.reason === 'timer' && Date.now() - notice.timestamp < 30000) {
           paintBmText(bmTimerReward, notice.text, {
-            scale: 0.68,
+            scale: 0.58,
             color: PANEL_INK.primary,
             jitter: 'subtle',
             seed: 'timer-reward',
@@ -940,13 +1063,13 @@
         ? '招式演出中...'
         : '待机立即可放';
       paintBmText(bmInteractHint, interactText, {
-        scale: 0.64,
+        scale: 0.52,
         color: PANEL_INK.secondary,
         jitter: 'subtle',
         seed: 'interact-hint',
       });
       paintBmText(bmFluteToggle, state.isSpared ? '吹响溜溜笛（召回）' : '放过它（和平收起）', {
-        scale: 0.78,
+        scale: 0.62,
         color: PANEL_INK.accent,
         jitter: 'handwritten',
         seed: 'flute-toggle',
@@ -957,10 +1080,11 @@
         const active = id === skinId;
         entry.card.classList.toggle('selected', active);
         paintBmText(entry.nameCanvas, entry.def.name, {
-          scale: 0.78,
+          scale: 0.62,
           color: PANEL_INK.primary,
           jitter: 'handwritten',
           seed: `skin-name:${id}`,
+          padY: 1,
         });
       }
 
@@ -972,7 +1096,7 @@
         const c = btn.querySelector('.scale-bm');
         const label = c ? c.getAttribute('data-scale-label') || '' : '';
         paintBmText(c, label, {
-          scale: 0.72,
+          scale: 0.58,
           color: PANEL_INK.primary,
           jitter: 'handwritten',
           seed: `scale:${btn.dataset.scale}`,
@@ -987,10 +1111,11 @@
       applyBareToggleUi(hudSwitchBtn, bmToggleHud, Boolean(state.hudVisible), 'hud');
 
       paintBmText(bmAppVersion, `版本 v${state.version || '0.1.0'}`, {
-        scale: 0.66,
+        scale: 0.58,
         color: PANEL_INK.secondary,
         jitter: 'subtle',
         seed: 'app-ver',
+        padY: 1,
       });
 
       renderTimerDisplay();
@@ -1023,11 +1148,11 @@
 
         if (frame && img) {
           const isFamiliar = frame.width <= 32;
-          const baseScale = isFamiliar ? 1.25 : 0.7;
-          const bobY = Number.isFinite(frame.centerRelY) ? (frame.centerRelY - -28) * 0.56 : 0;
+          const baseScale = isFamiliar ? 1.04 : 0.58;
+          const bobY = Number.isFinite(frame.centerRelY) ? (frame.centerRelY - -28) * 0.45 : 0;
           avatarCtx.save();
           avatarCtx.imageSmoothingEnabled = false;
-          avatarCtx.translate(w / 2, h / 2 + bobY + (isFamiliar ? 0 : 2));
+          avatarCtx.translate(w / 2, h / 2 + bobY + (isFamiliar ? 0 : 1));
           avatarCtx.scale((frame.xScale / 100) * baseScale, (frame.yScale / 100) * baseScale);
           avatarCtx.drawImage(
             img,
@@ -1043,7 +1168,7 @@
           avatarCtx.restore();
         } else {
           avatarCtx.fillStyle = '#941f24';
-          avatarCtx.fillRect(10, 10, 24, 24);
+          avatarCtx.fillRect(8, 8, 20, 20);
         }
       }
 

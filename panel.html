@@ -34,7 +34,7 @@
             <span class="paper-pin pin-profile" aria-hidden="true"></span>
             <div class="profile-top">
               <div class="avatar-spot">
-                <canvas id="avatar-canvas" width="44" height="44" aria-label="当前皮肤动态头像"></canvas>
+                <canvas id="avatar-canvas" width="36" height="36" aria-label="当前皮肤动态头像"></canvas>
               </div>
               <div class="profile-meta">
                 <canvas id="bm-form-name" class="bm-canvas" aria-label="当前形态"></canvas>
@@ -43,13 +43,13 @@
               </div>
             </div>
             <div class="coin-line" title="当前金币余额">
-              <canvas id="header-coin-canvas" width="16" height="16" aria-hidden="true"></canvas>
+              <canvas id="header-coin-canvas" width="14" height="14" aria-hidden="true"></canvas>
               <canvas id="bm-coin-value" class="bm-canvas" aria-label="当前金币"></canvas>
               <canvas id="bm-total-earned" class="bm-canvas coin-total-canvas" aria-label="累计金币"></canvas>
             </div>
           </div>
 
-          <!-- 裸纸大字手写导航（仅保留 4 个实装 Tab，配原版 ► 指针，无现代边框） -->
+          <!-- 撕边纸底托 4-Tab 手写导航（与左上角便签、右侧主纸面形成三纸面统一层级） -->
           <nav class="tab-nav" role="tablist" aria-label="功能分区">
             <button
               class="tab-item active"
@@ -95,6 +95,7 @@
               <span class="cursor-icon" aria-hidden="true"></span>
               <canvas class="bm-canvas tab-bm" data-tab-label="设置" aria-hidden="true"></canvas>
             </button>
+            <span class="paper-pin pin-nav" aria-hidden="true"></span>
           </nav>
 
           <div class="sidebar-doodle-hint">
@@ -121,33 +122,33 @@
               <section id="tab-nurture" class="tab-pane active" role="tabpanel" aria-label="养成与互动">
                 <div class="paper-section">
                   <div class="section-head">
-                    <canvas class="bm-canvas" data-bm-static="糖梅养成状态" data-bm-scale="0.92" data-bm-jitter="handwritten"></canvas>
+                    <canvas class="bm-canvas" data-bm-static="糖梅养成状态" data-bm-scale="0.74" data-bm-jitter="handwritten"></canvas>
                     <canvas id="bm-xp-text" class="bm-canvas"></canvas>
                   </div>
                   <div class="xp-sketch-row">
-                    <canvas id="xp-sketch-canvas" width="334" height="10" aria-label="经验刻度"></canvas>
+                    <canvas id="xp-sketch-canvas" width="260" height="7" aria-label="经验刻度"></canvas>
                   </div>
                   <div class="heart-stats">
                     <div class="heart-col">
                       <div class="heart-head">
-                        <canvas class="bm-canvas" data-bm-static="活力" data-bm-scale="0.7" data-bm-jitter="handwritten" data-bm-color="secondary"></canvas>
+                        <canvas class="bm-canvas" data-bm-static="活力" data-bm-scale="0.56" data-bm-jitter="handwritten" data-bm-color="secondary"></canvas>
                         <canvas id="bm-val-vitality" class="bm-canvas"></canvas>
                       </div>
-                      <canvas id="hearts-vitality" class="heart-canvas" width="88" height="16" aria-label="活力心形槽"></canvas>
+                      <canvas id="hearts-vitality" class="heart-canvas" width="70" height="13" aria-label="活力心形槽"></canvas>
                     </div>
                     <div class="heart-col">
                       <div class="heart-head">
-                        <canvas class="bm-canvas" data-bm-static="饱腹" data-bm-scale="0.7" data-bm-jitter="handwritten" data-bm-color="secondary"></canvas>
+                        <canvas class="bm-canvas" data-bm-static="饱腹" data-bm-scale="0.56" data-bm-jitter="handwritten" data-bm-color="secondary"></canvas>
                         <canvas id="bm-val-fullness" class="bm-canvas"></canvas>
                       </div>
-                      <canvas id="hearts-fullness" class="heart-canvas" width="88" height="16" aria-label="饱腹心形槽"></canvas>
+                      <canvas id="hearts-fullness" class="heart-canvas" width="70" height="13" aria-label="饱腹心形槽"></canvas>
                     </div>
                     <div class="heart-col">
                       <div class="heart-head">
-                        <canvas class="bm-canvas" data-bm-static="心情" data-bm-scale="0.7" data-bm-jitter="handwritten" data-bm-color="secondary"></canvas>
+                        <canvas class="bm-canvas" data-bm-static="心情" data-bm-scale="0.56" data-bm-jitter="handwritten" data-bm-color="secondary"></canvas>
                         <canvas id="bm-val-mood" class="bm-canvas"></canvas>
                       </div>
-                      <canvas id="hearts-mood" class="heart-canvas" width="88" height="16" aria-label="心情心形槽"></canvas>
+                      <canvas id="hearts-mood" class="heart-canvas" width="70" height="13" aria-label="心情心形槽"></canvas>
                     </div>
                   </div>
                 </div>
@@ -156,7 +157,7 @@
 
                 <div class="paper-section">
                   <div class="section-head">
-                    <canvas class="bm-canvas" data-bm-static="签到与补给" data-bm-scale="0.88" data-bm-jitter="handwritten"></canvas>
+                    <canvas class="bm-canvas" data-bm-static="签到与补给" data-bm-scale="0.72" data-bm-jitter="handwritten"></canvas>
                     <canvas id="bm-checkin-streak" class="bm-canvas"></canvas>
                   </div>
                   <div class="care-layout">
@@ -179,30 +180,30 @@
 
                 <div class="paper-section">
                   <div class="section-head">
-                    <canvas class="bm-canvas" data-bm-static="互动招式" data-bm-scale="0.88" data-bm-jitter="handwritten"></canvas>
+                    <canvas class="bm-canvas" data-bm-static="互动招式" data-bm-scale="0.72" data-bm-jitter="handwritten"></canvas>
                     <canvas id="bm-interact-hint" class="bm-canvas"></canvas>
                   </div>
                   <div class="skill-row">
                     <button class="paper-action skill-btn" data-skill="slam" type="button">
                       <span class="action-line">
                         <span class="mini-cursor" aria-hidden="true"></span>
-                        <canvas class="bm-canvas" data-bm-static="大坐" data-bm-scale="0.84" data-bm-jitter="handwritten"></canvas>
+                        <canvas class="bm-canvas" data-bm-static="大坐" data-bm-scale="0.68" data-bm-jitter="handwritten"></canvas>
                       </span>
-                      <canvas class="bm-canvas action-sub-canvas" data-bm-static="双环泪弹+铜币" data-bm-scale="0.58" data-bm-jitter="subtle" data-bm-color="secondary"></canvas>
+                      <canvas class="bm-canvas action-sub-canvas" data-bm-static="双环泪弹+铜币" data-bm-scale="0.46" data-bm-jitter="subtle" data-bm-color="secondary"></canvas>
                     </button>
                     <button class="paper-action skill-btn" data-skill="spin" type="button">
                       <span class="action-line">
                         <span class="mini-cursor" aria-hidden="true"></span>
-                        <canvas class="bm-canvas" data-bm-static="螺旋旋转" data-bm-scale="0.84" data-bm-jitter="handwritten"></canvas>
+                        <canvas class="bm-canvas" data-bm-static="螺旋旋转" data-bm-scale="0.68" data-bm-jitter="handwritten"></canvas>
                       </span>
-                      <canvas class="bm-canvas action-sub-canvas" data-bm-static="定向滑移+铜币" data-bm-scale="0.58" data-bm-jitter="subtle" data-bm-color="secondary"></canvas>
+                      <canvas class="bm-canvas action-sub-canvas" data-bm-static="定向滑移+铜币" data-bm-scale="0.46" data-bm-jitter="subtle" data-bm-color="secondary"></canvas>
                     </button>
                     <button class="paper-action skill-btn" data-skill="bounce" type="button">
                       <span class="action-line">
                         <span class="mini-cursor" aria-hidden="true"></span>
-                        <canvas class="bm-canvas" data-bm-static="台球反弹" data-bm-scale="0.84" data-bm-jitter="handwritten"></canvas>
+                        <canvas class="bm-canvas" data-bm-static="台球反弹" data-bm-scale="0.68" data-bm-jitter="handwritten"></canvas>
                       </span>
-                      <canvas class="bm-canvas action-sub-canvas" data-bm-static="弹射+镍银币" data-bm-scale="0.58" data-bm-jitter="subtle" data-bm-color="secondary"></canvas>
+                      <canvas class="bm-canvas action-sub-canvas" data-bm-static="弹射+镍银币" data-bm-scale="0.46" data-bm-jitter="subtle" data-bm-color="secondary"></canvas>
                     </button>
                   </div>
                   <div class="utility-row">
@@ -212,7 +213,7 @@
                     </button>
                     <button id="btn-reset-pos" class="paper-action inline-action" type="button">
                       <span class="mini-cursor" aria-hidden="true"></span>
-                      <canvas class="bm-canvas" data-bm-static="重置到屏幕中央" data-bm-scale="0.78" data-bm-jitter="handwritten" data-bm-color="secondary"></canvas>
+                      <canvas class="bm-canvas" data-bm-static="重置到屏幕中央" data-bm-scale="0.62" data-bm-jitter="handwritten" data-bm-color="secondary"></canvas>
                     </button>
                   </div>
                 </div>
@@ -222,8 +223,8 @@
               <section id="tab-skins" class="tab-pane" role="tabpanel" aria-label="换肤与体型">
                 <div class="paper-section">
                   <div class="section-head">
-                    <canvas class="bm-canvas" data-bm-static="形态外观" data-bm-scale="0.96" data-bm-jitter="handwritten"></canvas>
-                    <canvas class="bm-canvas" data-bm-static="热切换不中断招式" data-bm-scale="0.64" data-bm-jitter="subtle" data-bm-color="secondary"></canvas>
+                    <canvas class="bm-canvas" data-bm-static="形态外观" data-bm-scale="0.78" data-bm-jitter="handwritten"></canvas>
+                    <canvas class="bm-canvas" data-bm-static="热切换不中断招式" data-bm-scale="0.52" data-bm-jitter="subtle" data-bm-color="secondary"></canvas>
                   </div>
                   <div id="skin-grid" class="skin-grid"></div>
                 </div>
@@ -232,8 +233,8 @@
 
                 <div class="paper-section">
                   <div class="section-head">
-                    <canvas class="bm-canvas" data-bm-static="体型倍率" data-bm-scale="0.92" data-bm-jitter="handwritten"></canvas>
-                    <canvas class="bm-canvas" data-bm-static="四套皮肤独立解耦" data-bm-scale="0.64" data-bm-jitter="subtle" data-bm-color="secondary"></canvas>
+                    <canvas class="bm-canvas" data-bm-static="体型倍率" data-bm-scale="0.76" data-bm-jitter="handwritten"></canvas>
+                    <canvas class="bm-canvas" data-bm-static="四套皮肤独立解耦" data-bm-scale="0.52" data-bm-jitter="subtle" data-bm-color="secondary"></canvas>
                   </div>
                   <div id="scale-segment" class="scale-row" role="radiogroup" aria-label="体型倍率">
                     <button class="paper-action scale-btn" data-scale="1" type="button">
@@ -272,21 +273,21 @@
                         <span class="mini-cursor" aria-hidden="true"></span>
                         <canvas class="bm-canvas preset-bm" data-preset-label="10秒测试" aria-hidden="true"></canvas>
                       </span>
-                      <canvas class="bm-canvas action-sub-canvas" data-bm-static="完成 +1¢" data-bm-scale="0.62" data-bm-jitter="subtle" data-bm-color="reward"></canvas>
+                      <canvas class="bm-canvas action-sub-canvas" data-bm-static="完成 +1¢" data-bm-scale="0.5" data-bm-jitter="subtle" data-bm-color="reward"></canvas>
                     </button>
                     <button class="paper-action timer-preset-btn" data-mode="25m" type="button">
                       <span class="action-line">
                         <span class="mini-cursor" aria-hidden="true"></span>
                         <canvas class="bm-canvas preset-bm" data-preset-label="25分钟" aria-hidden="true"></canvas>
                       </span>
-                      <canvas class="bm-canvas action-sub-canvas" data-bm-static="完成 +15¢" data-bm-scale="0.62" data-bm-jitter="subtle" data-bm-color="reward"></canvas>
+                      <canvas class="bm-canvas action-sub-canvas" data-bm-static="完成 +15¢" data-bm-scale="0.5" data-bm-jitter="subtle" data-bm-color="reward"></canvas>
                     </button>
                     <button class="paper-action timer-preset-btn" data-mode="45m" type="button">
                       <span class="action-line">
                         <span class="mini-cursor" aria-hidden="true"></span>
                         <canvas class="bm-canvas preset-bm" data-preset-label="45分钟" aria-hidden="true"></canvas>
                       </span>
-                      <canvas class="bm-canvas action-sub-canvas" data-bm-static="完成 +30¢" data-bm-scale="0.62" data-bm-jitter="subtle" data-bm-color="reward"></canvas>
+                      <canvas class="bm-canvas action-sub-canvas" data-bm-static="完成 +30¢" data-bm-scale="0.5" data-bm-jitter="subtle" data-bm-color="reward"></canvas>
                     </button>
                   </div>
                 </div>
@@ -295,7 +296,7 @@
 
                 <div class="paper-section">
                   <div class="section-head">
-                    <canvas class="bm-canvas" data-bm-static="自定义时长（1~180分）" data-bm-scale="0.84" data-bm-jitter="handwritten"></canvas>
+                    <canvas class="bm-canvas" data-bm-static="自定义时长（1~180分）" data-bm-scale="0.68" data-bm-jitter="handwritten"></canvas>
                     <canvas id="bm-custom-reward" class="bm-canvas"></canvas>
                   </div>
                   <div class="custom-timer-row">
@@ -310,10 +311,10 @@
                       placeholder="1~180"
                       aria-label="自定义分钟数"
                     />
-                    <canvas class="bm-canvas" data-bm-static="分钟" data-bm-scale="0.78" data-bm-jitter="handwritten" data-bm-color="secondary"></canvas>
+                    <canvas class="bm-canvas" data-bm-static="分钟" data-bm-scale="0.64" data-bm-jitter="handwritten" data-bm-color="secondary"></canvas>
                     <button id="btn-start-custom-timer" class="paper-action inline-action accent-action" type="button">
                       <span class="mini-cursor" aria-hidden="true"></span>
-                      <canvas class="bm-canvas" data-bm-static="启动自定义" data-bm-scale="0.88" data-bm-jitter="handwritten" data-bm-color="accent"></canvas>
+                      <canvas class="bm-canvas" data-bm-static="启动自定义" data-bm-scale="0.7" data-bm-jitter="handwritten" data-bm-color="accent"></canvas>
                     </button>
                   </div>
                   <div id="custom-timer-error" class="form-error hidden" role="alert">
@@ -335,7 +336,7 @@
                   <div class="setting-row">
                     <span class="setting-label">
                       <span class="row-cursor" aria-hidden="true"></span>
-                      <canvas class="bm-canvas" data-bm-static="静音模式" data-bm-scale="0.98" data-bm-jitter="handwritten"></canvas>
+                      <canvas class="bm-canvas" data-bm-static="静音模式" data-bm-scale="0.78" data-bm-jitter="handwritten"></canvas>
                     </span>
                     <button id="toggle-mute" class="bare-toggle" type="button" role="switch" aria-checked="false" aria-label="静音模式">
                       <span class="toggle-cursor" aria-hidden="true"></span>
@@ -346,14 +347,14 @@
                   <div class="setting-row">
                     <span class="setting-label">
                       <span class="row-cursor" aria-hidden="true"></span>
-                      <canvas class="bm-canvas" data-bm-static="音效音量" data-bm-scale="0.98" data-bm-jitter="handwritten"></canvas>
+                      <canvas class="bm-canvas" data-bm-static="音效音量" data-bm-scale="0.78" data-bm-jitter="handwritten"></canvas>
                     </span>
                     <div class="adjustor-wrap">
                       <canvas
                         id="sfx-volume-adjustor"
                         class="adjustor-canvas"
-                        width="128"
-                        height="32"
+                        width="96"
+                        height="24"
                         tabindex="0"
                         role="slider"
                         aria-label="音效音量"
@@ -368,7 +369,7 @@
                   <div class="setting-row">
                     <span class="setting-label">
                       <span class="row-cursor" aria-hidden="true"></span>
-                      <canvas class="bm-canvas" data-bm-static="泪弹特效" data-bm-scale="0.98" data-bm-jitter="handwritten"></canvas>
+                      <canvas class="bm-canvas" data-bm-static="泪弹特效" data-bm-scale="0.78" data-bm-jitter="handwritten"></canvas>
                     </span>
                     <button id="toggle-tears" class="bare-toggle on" type="button" role="switch" aria-checked="true" aria-label="泪弹特效">
                       <span class="toggle-cursor" aria-hidden="true"></span>
@@ -379,7 +380,7 @@
                   <div class="setting-row">
                     <span class="setting-label">
                       <span class="row-cursor" aria-hidden="true"></span>
-                      <canvas class="bm-canvas" data-bm-static="桌面掉币" data-bm-scale="0.98" data-bm-jitter="handwritten"></canvas>
+                      <canvas class="bm-canvas" data-bm-static="桌面掉币" data-bm-scale="0.78" data-bm-jitter="handwritten"></canvas>
                     </span>
                     <button id="toggle-coin-drop" class="bare-toggle on" type="button" role="switch" aria-checked="true" aria-label="桌面掉币">
                       <span class="toggle-cursor" aria-hidden="true"></span>
@@ -390,7 +391,7 @@
                   <div class="setting-row">
                     <span class="setting-label">
                       <span class="row-cursor" aria-hidden="true"></span>
-                      <canvas class="bm-canvas" data-bm-static="调试 HUD" data-bm-scale="0.98" data-bm-jitter="handwritten"></canvas>
+                      <canvas class="bm-canvas" data-bm-static="调试 HUD" data-bm-scale="0.78" data-bm-jitter="handwritten"></canvas>
                     </span>
                     <button id="toggle-hud" class="bare-toggle" type="button" role="switch" aria-checked="false" aria-label="F9 调试 HUD">
                       <span class="toggle-cursor" aria-hidden="true"></span>
@@ -404,11 +405,11 @@
                 <div class="settings-footer">
                   <div class="about-meta">
                     <canvas id="bm-app-version" class="bm-canvas"></canvas>
-                    <canvas class="bm-canvas" data-bm-static="F9 调试 · Esc 关闭" data-bm-scale="0.64" data-bm-jitter="subtle" data-bm-color="secondary"></canvas>
+                    <canvas class="bm-canvas" data-bm-static="F9 调试 · Esc 关闭" data-bm-scale="0.52" data-bm-jitter="subtle" data-bm-color="secondary"></canvas>
                   </div>
                   <button id="btn-safe-quit" class="paper-action inline-action quit-action" type="button">
                     <span class="mini-cursor" aria-hidden="true"></span>
-                    <canvas class="bm-canvas" data-bm-static="安全退出（挥手）" data-bm-scale="0.9" data-bm-jitter="handwritten" data-bm-color="accent"></canvas>
+                    <canvas class="bm-canvas" data-bm-static="安全退出（挥手）" data-bm-scale="0.72" data-bm-jitter="handwritten" data-bm-color="accent"></canvas>
                   </button>
                 </div>
               </section>

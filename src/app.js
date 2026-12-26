@@ -41,6 +41,7 @@
   const ORBIT_RESUME_DURATION_SEC = 0.18;
   const MAX_FRAME_DT_MS = 50;
   const RENDERER_WATCHDOG_MS = 200;
+  const STALE_LOCK_GRACE_MS = 220;
   const FPS_SAMPLE_WINDOW_MS = 500;
   const CONFIG_SAVE_DEBOUNCE_MS = 250;
 
@@ -137,6 +138,126 @@
         }
         return false;
       }
+    };
+  }
+
+  /**
+   * pointerdown 异常锁态 / 残留 _pressing 守卫：
+   * 非拖拽场景下收到新的左键按下时，若仍残留 _pressing 或异常按下锁（如划过管理员窗口导致 pointerup 丢失），
+   * 立即清理陈旧状态，确保首击正常出招绝不被永久吞掉。
+   */
+  function guardStalePressBeforePointerDown({
+    event,
+    inputRouter = null,
+    passThrough = null,
+    clearAllPointerPresses = null,
+  }) {
+    if (!event || event.button !== 0) return false;
+    const isDragging = Boolean(inputRouter && typeof inputRouter.isDragging === 'function' && inputRouter.isDragging());
+    const isPressing = Boolean(inputRouter && typeof inputRouter.isPressing === 'function' && inputRouter.isPressing());
+    const isMousePointer = !event.pointerType || event.pointerType === 'mouse';
+    const rightButtonDown = typeof event.buttons === 'number' && (event.buttons & 2) !== 0;
+
+    let cleaned = false;
+    if (isPressing && !isDragging) {
+      if (typeof inputRouter.cancel === 'function') {
+        inputRouter.cancel();
+      }
+      cleaned = true;
+    } else if (isDragging && isMousePointer && !rightButtonDown) {
+      if (typeof inputRouter.cancel === 'function') {
+        inputRouter.cancel();
+      }
+      cleaned = true;
+    }
+
+    if (
+      !rightButtonDown &&
+      (cleaned || (passThrough && typeof passThrough.isLocked === 'function' && passThrough.isLocked()))
+    ) {
+      if (typeof clearAllPointerPresses === 'function') {
+        clearAllPointerPresses();
+      } else if (passThrough && typeof passThrough.setPressLock === 'function') {
+        passThrough.setPressLock(false);
+        if (typeof passThrough.setDragLock === 'function') {
+          passThrough.setDragLock(false);
+        }
+      }
+      cleaned = true;
+    }
+
+    return cleaned;
+  }
+
+  /**
+   * 统一处理主进程 WATCHDOG_CURSOR 坐标推送与 UIPI / 管理员窗口划过锁态自愈：
+   *   - 当物理按键明确未按下（physicalButtonsDown === false）且非宽限期内合法按压时，
+   *     清理残留锁态与 _pressing，防止首击或命中评估被永久阻塞；
+   *   - 当主进程处于 THROUGH 而渲染层滞留在 CAPTURE（状态漂移）时，静默对齐至 THROUGH（notifyMain: false）
+   *     再送入 handlePointerCoordinates，避免漏发 CAPTURE 且零 setIgnoreMouseEvents 抖动。
+   */
+  function createWatchdogCursorHandler({
+    passThrough,
+    handlePointerCoordinates,
+    inputRouter = null,
+    onStaleLockCleanup = null,
+    onInvalid = null,
+    getLastPointerActivityAt = null,
+    now = () => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now()),
+    staleGraceMs = STALE_LOCK_GRACE_MS,
+  }) {
+    return function onWatchdogCursorPayload(payload) {
+      if (!passThrough) return;
+
+      const physicalButtonsDown =
+        payload && typeof payload.physicalButtonsDown === 'boolean' ? payload.physicalButtonsDown : null;
+      const mainIgnoreMouse =
+        payload && typeof payload.mainIgnoreMouse === 'boolean' ? payload.mainIgnoreMouse : null;
+      const resync = Boolean(payload && payload.resync);
+
+      const lastActivity = typeof getLastPointerActivityAt === 'function' ? getLastPointerActivityAt() : 0;
+      const elapsedSinceActivity = Number.isFinite(lastActivity) ? now() - lastActivity : Infinity;
+      const pastGrace = !Number.isFinite(lastActivity) || lastActivity <= 0 || elapsedSinceActivity >= staleGraceMs;
+
+      const routerPressing = Boolean(
+        inputRouter && typeof inputRouter.isPressing === 'function' && inputRouter.isPressing()
+      );
+      const routerDragging = Boolean(
+        inputRouter && typeof inputRouter.isDragging === 'function' && inputRouter.isDragging()
+      );
+      const hasAnyLock = passThrough.isLocked() || routerPressing || routerDragging;
+
+      if (physicalButtonsDown === false && hasAnyLock && (pastGrace || (resync && !routerDragging))) {
+        if (typeof onStaleLockCleanup === 'function') {
+          onStaleLockCleanup(resync ? 'watchdog-resync-unlock' : 'watchdog-physical-up', { mainIgnoreMouse });
+        } else {
+          if (inputRouter && typeof inputRouter.cancel === 'function') {
+            inputRouter.cancel();
+          }
+          if (mainIgnoreMouse === true) {
+            passThrough.forceThrough({ reason: 'watchdog-stale-lock', notifyMain: false });
+          } else {
+            passThrough.setPressLock(false);
+            passThrough.setDragLock(false);
+          }
+        }
+      } else if (
+        mainIgnoreMouse === true &&
+        !passThrough.isIgnoring() &&
+        !passThrough.isLocked() &&
+        (pastGrace || resync)
+      ) {
+        passThrough.forceThrough({ reason: 'watchdog-main-desync', notifyMain: false });
+      }
+
+      if (passThrough.isLocked()) return;
+      if (!payload || !Number.isFinite(payload.x) || !Number.isFinite(payload.y)) {
+        if (typeof onInvalid === 'function') {
+          onInvalid();
+        }
+        return;
+      }
+      handlePointerCoordinates(payload.x, payload.y);
     };
   }
 
@@ -563,6 +684,7 @@
     let orbitAngle = 0;
     let orbitBlend = 1;
     let capturedPointerId = null;
+    let lastPointerActivityAt = 0;
     const activePressedPointers = new Set();
 
     const mouse = {
@@ -825,6 +947,7 @@
      */
     function beginPointerPress(event) {
       if (!event || (event.button !== 0 && event.button !== 2)) return;
+      lastPointerActivityAt = performance.now();
       const pid = Number.isFinite(event.pointerId) ? event.pointerId : 0;
       activePressedPointers.add(pid);
       passThrough.setPressLock(true, mouse, getActiveHitTargets());
@@ -930,7 +1053,14 @@
     }
 
     function onPointerDown(event) {
+      lastPointerActivityAt = performance.now();
       audioManager.unlock();
+      guardStalePressBeforePointerDown({
+        event,
+        inputRouter,
+        passThrough,
+        clearAllPointerPresses,
+      });
       handlePointerCoordinates(event.clientX, event.clientY);
 
       // 溜溜笛收起态：左键点击右下角笛子吹响召回，右键准备打开控制面板；均受全局按下态保护至 pointerup
@@ -1007,6 +1137,9 @@
     }
 
     function onPointerMove(event) {
+      if (typeof event.buttons === 'number' && (event.buttons & 3) !== 0) {
+        lastPointerActivityAt = performance.now();
+      }
       handlePointerCoordinates(event.clientX, event.clientY);
       inputRouter.handlePointerMove({
         x: event.clientX,
@@ -1425,22 +1558,42 @@
       }
 
       if (typeof bridge.onWatchdogCursor === 'function') {
-        unsubscribers.push(
-          bridge.onWatchdogCursor((payload) => {
-            if (passThrough.isLocked()) return;
-            if (!payload || !Number.isFinite(payload.x) || !Number.isFinite(payload.y)) {
-              mouse.inside = false;
-              passThrough.forceThrough({ reason: 'watchdog-invalid-cursor', notifyMain: true });
-              return;
+        const handleWatchdogCursor = createWatchdogCursorHandler({
+          passThrough,
+          handlePointerCoordinates,
+          inputRouter,
+          getLastPointerActivityAt: () => lastPointerActivityAt,
+          onStaleLockCleanup: (reason, meta = {}) => {
+            inputRouter.cancel();
+            clearAllPointerPresses();
+            if (meta.mainIgnoreMouse === true) {
+              passThrough.forceThrough({ reason, notifyMain: false });
+            } else {
+              passThrough.setDragLock(false);
             }
-            handlePointerCoordinates(payload.x, payload.y);
-          })
-        );
+          },
+          onInvalid: () => {
+            mouse.inside = false;
+            passThrough.forceThrough({ reason: 'watchdog-invalid-cursor', notifyMain: true });
+          },
+        });
+        unsubscribers.push(bridge.onWatchdogCursor(handleWatchdogCursor));
       }
     }
 
     const watchdogInterval = window.setInterval(() => {
-      if (passThrough.isIgnoring()) return;
+      if (passThrough.isIgnoring()) {
+        if (
+          !passThrough.isLocked() &&
+          inputRouter.isPressing() &&
+          !inputRouter.isDragging() &&
+          performance.now() - lastPointerActivityAt >= STALE_LOCK_GRACE_MS
+        ) {
+          inputRouter.cancel();
+          clearAllPointerPresses();
+        }
+        return;
+      }
       if (document.hidden) {
         inputRouter.cancel();
         clearAllPointerPresses();
@@ -1694,12 +1847,15 @@
     VALID_SKINS,
     HIT_BUFFER_PX,
     IDLE_ORBIT_RADIUS_PX,
+    STALE_LOCK_GRACE_MS,
     computeScaleMetrics,
     isPointInCircle,
     computeOrbitPosition,
     clampAnchor,
     PassThroughController,
     createSafeFrameRunner,
+    guardStalePressBeforePointerDown,
+    createWatchdogCursorHandler,
     startM1App: startApp,
     startApp,
   };

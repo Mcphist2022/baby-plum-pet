@@ -30,6 +30,7 @@ const {
   globalShortcut,
   ipcMain,
   nativeImage,
+  powerMonitor,
   screen,
 } = require('electron');
 
@@ -37,6 +38,26 @@ const {
 // Chrome/Edge 硬件解码视频争抢 DirectComposition 平面导致的 B 站视频黑屏。
 if (app && typeof app.disableHardwareAcceleration === 'function') {
   app.disableHardwareAcceleration();
+}
+
+/**
+ * 隔离测试目录支持：必须在 app.requestSingleInstanceLock() 之前调用，
+ * 确保自动化 Dry-Run 使用独立 BABY_PLUM_DATA_DIR 时不误撞用户正在运行的桌宠，
+ * 且同一 BABY_PLUM_DATA_DIR 共享同一把单实例锁以支持双开拦截验证。
+ */
+function configureIsolatedUserDataPath(appApi = app, env = process.env) {
+  if (!appApi || typeof appApi.setPath !== 'function') return null;
+  const rawDir = env && typeof env.BABY_PLUM_DATA_DIR === 'string' ? env.BABY_PLUM_DATA_DIR.trim() : '';
+  if (!rawDir) return null;
+  const targetUserData = path.resolve(rawDir, 'electron_user_data');
+  try {
+    fs.mkdirSync(targetUserData, { recursive: true });
+    appApi.setPath('userData', targetUserData);
+    return targetUserData;
+  } catch (error) {
+    console.warn('[main] 设置隔离 userData 路径失败，将回退默认路径:', error);
+    return null;
+  }
 }
 
 const { Storage, DEFAULT_CONFIG, createFileAdapter } = require('./src/core/storage.js');
@@ -82,14 +103,18 @@ const CHANNELS = Object.freeze({
   PARCHMENT_CLOSE: 'baby-plum:parchment-close',
 });
 
-const PANEL_WIDTH = 668;
-const PANEL_HEIGHT = 444;
+const PANEL_WIDTH = 524;
+const PANEL_HEIGHT = 352;
 const PANEL_MARGIN_PX = 8;
 const PANEL_ANCHOR_GAP_PX = 56;
 const PANEL_BLUR_GUARD_MS = 220;
 
 const WATCHDOG_INTERVAL_MS = 100;
+const THROUGH_POLL_INTERVAL_MS = 90;
 const WATCHDOG_BUTTON_UP_TICKS = 2;
+const CAPTURE_STALE_OUTSIDE_MS = 500;
+const CAPTURE_IDLE_RESYNC_MS = 1200;
+const DRAG_FALLBACK_TIMEOUT_MS = 8000;
 const PARCHMENT_POLL_INTERVAL_MS = 50;
 const VK_LBUTTON = 0x01;
 const VK_RBUTTON = 0x02;
@@ -138,12 +163,22 @@ let mainWindow = null;
 let panelWindow = null;
 let tray = null;
 let watchdogTimer = null;
+let throughPollTimer = null;
 let parchmentPollTimer = null;
 let quitFallbackTimer = null;
 let currentIgnoreMouse = true;
 let currentIgnoreForward = true;
 let isDraggingActive = false;
 let lastPetPressAt = 0;
+let lastCaptureRendererIpcAt = 0;
+let captureEntryRelPos = null;
+let captureOutsideSince = 0;
+const throughPollState = {
+  lastX: Number.NaN,
+  lastY: Number.NaN,
+  wasOutsideWindow: false,
+  lastButtonsDown: false,
+};
 let watchdogButtonUpTicks = 0;
 let isParchmentVisible = false;
 let parchmentPetTarget = null;
@@ -161,6 +196,7 @@ let isTrayMuted = false;
 let currentTraySkin = 'classic';
 let isQuitting = false;
 let displayListenerAttached = false;
+let powerListenersAttached = false;
 let dshLoopbackServer = null;
 let cachedSkillsConfig = null;
 let cachedSkinsConfig = null;
@@ -1304,7 +1340,307 @@ function startParchmentOutsideClickMonitor() {
   }, PARCHMENT_POLL_INTERVAL_MS);
 }
 
-// ======================== 穿透状态与防锁死看门狗 ========================
+// ======================== 穿透状态与防锁死看门狗（P0-P3 横向根治） ========================
+
+/**
+ * 面板可见性对账：若 isPanelOpen 为 true 但面板窗口已不存在/已销毁/实际不可见，立即自动复位防永锁。
+ */
+function reconcilePanelOpenState(stateOverride = null) {
+  if (stateOverride && typeof stateOverride === 'object') {
+    if (!stateOverride.isPanelOpen) return false;
+    const win = stateOverride.panelWindow;
+    const aliveAndVisible = Boolean(
+      win &&
+        (typeof win.isDestroyed !== 'function' || !win.isDestroyed()) &&
+        (typeof win.isVisible !== 'function' || win.isVisible())
+    );
+    if (!aliveAndVisible) {
+      stateOverride.isPanelOpen = false;
+      return true;
+    }
+    return false;
+  }
+
+  if (!isPanelOpen) return false;
+  const aliveAndVisible = Boolean(
+    panelWindow &&
+      !panelWindow.isDestroyed() &&
+      panelWindow.isVisible()
+  );
+  if (!aliveAndVisible) {
+    isPanelOpen = false;
+    return true;
+  }
+  return false;
+}
+
+function estimateCaptureHotZones() {
+  const zones = [];
+  const scale =
+    latestPanelState && Number.isFinite(latestPanelState.scale)
+      ? latestPanelState.scale
+      : latestConfigCache && Number.isFinite(latestConfigCache.scale)
+      ? latestConfigCache.scale
+      : 2;
+  const petRadius = 18 * scale + 36;
+
+  if (
+    latestPanelState &&
+    latestPanelState.anchor &&
+    Number.isFinite(latestPanelState.anchor.x) &&
+    Number.isFinite(latestPanelState.anchor.y)
+  ) {
+    zones.push({
+      x: latestPanelState.anchor.x,
+      y: latestPanelState.anchor.y,
+      radius: petRadius,
+    });
+  }
+  if (
+    parchmentPetTarget &&
+    Number.isFinite(parchmentPetTarget.x) &&
+    Number.isFinite(parchmentPetTarget.y)
+  ) {
+    zones.push({
+      x: parchmentPetTarget.x,
+      y: parchmentPetTarget.y,
+      radius: Math.max(petRadius, (parchmentPetTarget.hitRadius || 44) + 28),
+    });
+  }
+  if (latestPanelState && latestPanelState.fluteVisible) {
+    const work = getRelativeWorkArea();
+    zones.push({
+      x: work.x + work.width - 48,
+      y: work.y + work.height - 48,
+      radius: 72,
+    });
+  }
+  if (captureEntryRelPos && Number.isFinite(captureEntryRelPos.x) && Number.isFinite(captureEntryRelPos.y)) {
+    zones.push({
+      x: captureEntryRelPos.x,
+      y: captureEntryRelPos.y,
+      radius: 52,
+    });
+  }
+  return zones;
+}
+
+function isPointInsideAnyHotZone(relX, relY, zones) {
+  if (!Array.isArray(zones) || zones.length === 0) return false;
+  for (let i = 0; i < zones.length; i += 1) {
+    const z = zones[i];
+    if (z && Number.isFinite(z.x) && Number.isFinite(z.y) && Number.isFinite(z.radius)) {
+      if (Math.hypot(relX - z.x, relY - z.y) <= z.radius) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * 纯决策辅助函数（便于单元测试覆盖 koffi 缺失脱困与非拖拽 CAPTURE 500ms 失联脱困）。
+ */
+function evaluateCaptureWatchdogTick(ctx) {
+  const nowMs = Number.isFinite(ctx.nowMs) ? ctx.nowMs : Date.now();
+
+  if (ctx.isDraggingActive) {
+    if (ctx.hasAsyncKeyState) {
+      if (ctx.anyPhysicalButtonDown) {
+        return { action: 'keep-drag', nextButtonUpTicks: 0, nextOutsideSince: 0 };
+      }
+      const nextTicks = (ctx.watchdogButtonUpTicks || 0) + 1;
+      if (nextTicks >= WATCHDOG_BUTTON_UP_TICKS) {
+        return {
+          action: 'force-through',
+          reason: 'watchdog-button-released',
+          nextButtonUpTicks: 0,
+          nextOutsideSince: 0,
+        };
+      }
+      return { action: 'keep-drag', nextButtonUpTicks: nextTicks, nextOutsideSince: 0 };
+    }
+
+    // koffi / GetAsyncKeyState 不可用时启用安全超时兜底，防止 isDraggingActive 永锁
+    const dragElapsed = nowMs - (Number.isFinite(ctx.lastPetPressAt) ? ctx.lastPetPressAt : nowMs);
+    if (dragElapsed >= DRAG_FALLBACK_TIMEOUT_MS) {
+      return {
+        action: 'force-through',
+        reason: 'watchdog-drag-timeout',
+        nextButtonUpTicks: 0,
+        nextOutsideSince: 0,
+      };
+    }
+    return { action: 'keep-drag', nextButtonUpTicks: 0, nextOutsideSince: 0 };
+  }
+
+  if (ctx.outsideWindow) {
+    return {
+      action: 'force-through',
+      reason: 'cursor-outside',
+      nextButtonUpTicks: 0,
+      nextOutsideSince: 0,
+    };
+  }
+
+  const insideKnownHotZone = isPointInsideAnyHotZone(ctx.relX, ctx.relY, ctx.hotZones);
+  const rendererSilence = nowMs - (Number.isFinite(ctx.lastCaptureRendererIpcAt) ? ctx.lastCaptureRendererIpcAt : 0);
+  if (insideKnownHotZone) {
+    const shouldResync = Boolean(
+      ctx.hasAsyncKeyState &&
+        !ctx.anyPhysicalButtonDown &&
+        rendererSilence >= CAPTURE_IDLE_RESYNC_MS
+    );
+    return {
+      action: 'forward-cursor',
+      resync: shouldResync,
+      nextButtonUpTicks: 0,
+      nextOutsideSince: 0,
+    };
+  }
+
+  const outsideSince = ctx.captureOutsideSince > 0 ? ctx.captureOutsideSince : nowMs;
+  const outsideElapsed = nowMs - outsideSince;
+  if (outsideElapsed >= CAPTURE_STALE_OUTSIDE_MS && rendererSilence >= CAPTURE_STALE_OUTSIDE_MS) {
+    return {
+      action: 'force-through',
+      reason: 'watchdog-capture-stale',
+      nextButtonUpTicks: 0,
+      nextOutsideSince: 0,
+    };
+  }
+
+  return { action: 'forward-cursor', resync: false, nextButtonUpTicks: 0, nextOutsideSince: outsideSince };
+}
+
+function resetThroughPollState() {
+  throughPollState.lastX = Number.NaN;
+  throughPollState.lastY = Number.NaN;
+  throughPollState.wasOutsideWindow = false;
+  throughPollState.lastButtonsDown = false;
+}
+
+function stopThroughCursorPoll() {
+  if (throughPollTimer !== null) {
+    clearInterval(throughPollTimer);
+    throughPollTimer = null;
+  }
+  resetThroughPollState();
+}
+
+/**
+ * THROUGH 态单次光标轮询步骤（纯依赖注入，便于单元测试）：
+ *   - 严格在 sendCursor(...) 成功之后才更新 lastX/lastY，防止单次异常导致同坐标永久静音；
+ *   - 检测光标从主窗外回到主窗内或物理按键释放边沿（划过管理员窗口 / UIPI 断流自愈），
+ *     附带 mainIgnoreMouse / physicalButtonsDown / resync 信号通知渲染层安全对账，
+ *     不抢焦、不触发 setIgnoreMouseEvents 抖动、不破坏 WS_EX_TOOLWINDOW。
+ */
+function runThroughCursorPollTick(state, deps) {
+  if (!state || !deps) return { sent: false, reason: 'invalid-args' };
+  const cursor = typeof deps.getCursorScreenPoint === 'function' ? deps.getCursorScreenPoint() : null;
+  if (!cursor || !Number.isFinite(cursor.x) || !Number.isFinite(cursor.y)) {
+    return { sent: false, reason: 'invalid-cursor' };
+  }
+
+  const bounds = typeof deps.getBounds === 'function' ? deps.getBounds() : null;
+  if (!bounds || !Number.isFinite(bounds.x) || !Number.isFinite(bounds.y)) {
+    return { sent: false, reason: 'invalid-bounds' };
+  }
+
+  const width = Number.isFinite(bounds.width) ? bounds.width : 0;
+  const height = Number.isFinite(bounds.height) ? bounds.height : 0;
+  const inBounds =
+    width > 0 &&
+    height > 0 &&
+    cursor.x >= bounds.x &&
+    cursor.x < bounds.x + width &&
+    cursor.y >= bounds.y &&
+    cursor.y < bounds.y + height;
+
+  const rawButtons = typeof deps.readPhysicalButtonsDown === 'function' ? deps.readPhysicalButtonsDown() : null;
+  const physicalButtonsDown = typeof rawButtons === 'boolean' ? rawButtons : null;
+  const buttonReleasedEdge = Boolean(state.lastButtonsDown && physicalButtonsDown === false);
+  const reenteredWindow = Boolean(state.wasOutsideWindow && inBounds);
+  const cursorMoved = cursor.x !== state.lastX || cursor.y !== state.lastY;
+
+  if (!inBounds) {
+    state.wasOutsideWindow = true;
+    if (physicalButtonsDown !== null) {
+      state.lastButtonsDown = physicalButtonsDown;
+    }
+    return { sent: false, reason: 'outside-window' };
+  }
+
+  const shouldResync = reenteredWindow || buttonReleasedEdge;
+  if (!cursorMoved && !shouldResync) {
+    if (physicalButtonsDown !== null) {
+      state.lastButtonsDown = physicalButtonsDown;
+    }
+    return { sent: false, reason: 'deduped' };
+  }
+
+  if (reenteredWindow && typeof deps.ensureToolWindow === 'function') {
+    deps.ensureToolWindow();
+  }
+
+  deps.sendCursor({
+    x: cursor.x - bounds.x,
+    y: cursor.y - bounds.y,
+    mainIgnoreMouse: true,
+    physicalButtonsDown,
+    resync: shouldResync,
+  });
+
+  // 严格在 webContents.send 成功后再写入去重坐标，避免单次异常导致同坐标永久静音
+  state.lastX = cursor.x;
+  state.lastY = cursor.y;
+  state.wasOutsideWindow = false;
+  if (physicalButtonsDown !== null) {
+    state.lastButtonsDown = physicalButtonsDown;
+  }
+
+  return {
+    sent: true,
+    resync: shouldResync,
+    reenteredWindow,
+    buttonReleasedEdge,
+  };
+}
+
+/**
+ * 根治 P0：THROUGH 态轻量级光标轮询（90ms）。
+ * 光标未移动且无状态重同步需求时零 IPC 开销直接返回；仅坐标变化或 UIPI 恢复边沿推送相对逻辑坐标，
+ * 即使 Windows { forward: true } 在 Win+D/锁屏/划过管理员窗口后断流也能 <=100ms 可靠唤醒 CAPTURE。
+ */
+function startThroughCursorPoll() {
+  if (throughPollTimer !== null) return;
+  if (isQuitting || !mainWindow || mainWindow.isDestroyed()) return;
+
+  throughPollTimer = setInterval(() => {
+    if (isQuitting || !mainWindow || mainWindow.isDestroyed()) {
+      stopThroughCursorPoll();
+      return;
+    }
+    reconcilePanelOpenState();
+    if (!currentIgnoreMouse || isContextMenuOpen || isPanelOpen) return;
+
+    try {
+      const hasAsyncKeyState = Boolean(getWin32AsyncKeyState());
+      runThroughCursorPollTick(throughPollState, {
+        getCursorScreenPoint: () => screen.getCursorScreenPoint(),
+        getBounds: () => mainWindow.getBounds(),
+        readPhysicalButtonsDown: () =>
+          hasAsyncKeyState ? isWin32KeyDown(VK_LBUTTON) || isWin32KeyDown(VK_RBUTTON) : null,
+        ensureToolWindow: () => ensureMainWindowToolWindowStyle(mainWindow),
+        sendCursor: (payload) => {
+          mainWindow.webContents.send(CHANNELS.WATCHDOG_CURSOR, payload);
+        },
+      });
+    } catch (_error) {
+      /* 单次采样或发送失败静默跳过，下轮按未落盘坐标自动重试 */
+    }
+  }, THROUGH_POLL_INTERVAL_MS);
+}
 
 function stopCaptureWatchdog() {
   if (watchdogTimer !== null) {
@@ -1312,6 +1648,7 @@ function stopCaptureWatchdog() {
     watchdogTimer = null;
   }
   watchdogButtonUpTicks = 0;
+  captureOutsideSince = 0;
 }
 
 function startCaptureWatchdog() {
@@ -1322,6 +1659,7 @@ function startCaptureWatchdog() {
       stopCaptureWatchdog();
       return;
     }
+    reconcilePanelOpenState();
     if (currentIgnoreMouse) {
       stopCaptureWatchdog();
       return;
@@ -1329,49 +1667,65 @@ function startCaptureWatchdog() {
     if (isContextMenuOpen || isPanelOpen) return;
 
     try {
-      // 全局按下态保护：仅当 Win32 物理左右键连续 2 轮均为抬起态时，才判定 pointerup 遗漏并强制解穿透，
-      // 严禁在正常长按/拖拽手指尚未松开期间提前恢复 THROUGH。
-      if (isDraggingActive) {
-        if (getWin32AsyncKeyState()) {
-          const anyPhysicalButtonDown = isWin32KeyDown(VK_LBUTTON) || isWin32KeyDown(VK_RBUTTON);
-          if (anyPhysicalButtonDown) {
-            watchdogButtonUpTicks = 0;
-          } else {
-            watchdogButtonUpTicks += 1;
-            if (watchdogButtonUpTicks >= WATCHDOG_BUTTON_UP_TICKS) {
-              watchdogButtonUpTicks = 0;
-              applyIgnoreMouseEvents(true, true, {
-                dragging: false,
-                notifyRendererReason: 'watchdog-button-released',
-              });
-            }
-          }
-        }
-        return;
+      const hasAsyncKeyState = Boolean(getWin32AsyncKeyState());
+      const anyPhysicalButtonDown = hasAsyncKeyState
+        ? isWin32KeyDown(VK_LBUTTON) || isWin32KeyDown(VK_RBUTTON)
+        : false;
+
+      let outsideWindow = false;
+      let relX = Number.NaN;
+      let relY = Number.NaN;
+      if (!isDraggingActive) {
+        const cursor = screen.getCursorScreenPoint();
+        const bounds = mainWindow.getBounds();
+        outsideWindow =
+          cursor.x < bounds.x ||
+          cursor.x >= bounds.x + bounds.width ||
+          cursor.y < bounds.y ||
+          cursor.y >= bounds.y + bounds.height;
+        relX = cursor.x - bounds.x;
+        relY = cursor.y - bounds.y;
       }
 
-      const cursor = screen.getCursorScreenPoint();
-      const bounds = mainWindow.getBounds();
-      const outsideWindow =
-        cursor.x < bounds.x ||
-        cursor.x >= bounds.x + bounds.width ||
-        cursor.y < bounds.y ||
-        cursor.y >= bounds.y + bounds.height;
+      const decision = evaluateCaptureWatchdogTick({
+        nowMs: Date.now(),
+        isDraggingActive,
+        hasAsyncKeyState,
+        anyPhysicalButtonDown,
+        watchdogButtonUpTicks,
+        lastPetPressAt,
+        outsideWindow,
+        relX,
+        relY,
+        hotZones: isDraggingActive ? [] : estimateCaptureHotZones(),
+        captureOutsideSince,
+        lastCaptureRendererIpcAt,
+      });
 
-      if (outsideWindow) {
+      watchdogButtonUpTicks = decision.nextButtonUpTicks;
+      captureOutsideSince = decision.nextOutsideSince;
+
+      if (decision.action === 'force-through') {
         applyIgnoreMouseEvents(true, true, {
+          forceNative: true,
           dragging: false,
-          notifyRendererReason: 'cursor-outside',
+          notifyRendererReason: decision.reason,
         });
         return;
       }
 
-      mainWindow.webContents.send(CHANNELS.WATCHDOG_CURSOR, {
-        x: cursor.x - bounds.x,
-        y: cursor.y - bounds.y,
-      });
+      if (decision.action === 'forward-cursor') {
+        mainWindow.webContents.send(CHANNELS.WATCHDOG_CURSOR, {
+          x: relX,
+          y: relY,
+          mainIgnoreMouse: false,
+          physicalButtonsDown: hasAsyncKeyState ? anyPhysicalButtonDown : null,
+          resync: Boolean(decision.resync),
+        });
+      }
     } catch (_error) {
       applyIgnoreMouseEvents(true, true, {
+        forceNative: true,
         dragging: false,
         notifyRendererReason: 'watchdog-error',
       });
@@ -1386,11 +1740,32 @@ function applyIgnoreMouseEvents(ignore, forward = true, meta = {}) {
   const nextForward = Boolean(forward);
   const { forceNative = false, notifyRendererReason = '', dragging = false } = meta;
 
+  const wasDragging = isDraggingActive;
   isDraggingActive = nextIgnore ? false : Boolean(dragging);
   if (isDraggingActive) {
-    lastPetPressAt = Date.now();
+    if (!wasDragging) {
+      lastPetPressAt = Date.now();
+    }
   } else {
     watchdogButtonUpTicks = 0;
+  }
+
+  if (nextIgnore) {
+    captureEntryRelPos = null;
+    captureOutsideSince = 0;
+    resetThroughPollState();
+  } else {
+    lastCaptureRendererIpcAt = Date.now();
+    captureOutsideSince = 0;
+    if (currentIgnoreMouse || !captureEntryRelPos) {
+      try {
+        const cursor = screen.getCursorScreenPoint();
+        const bounds = mainWindow.getBounds();
+        captureEntryRelPos = { x: cursor.x - bounds.x, y: cursor.y - bounds.y };
+      } catch (_error) {
+        captureEntryRelPos = null;
+      }
+    }
   }
 
   // 严格按实际原生状态变化去重，避免高频或冗余 setIgnoreMouseEvents 调用引发 Win32/DWM 抖动
@@ -1406,6 +1781,7 @@ function applyIgnoreMouseEvents(ignore, forward = true, meta = {}) {
       mainWindow.setIgnoreMouseEvents(true, { forward: nextForward });
       ensureMainWindowToolWindowStyle(mainWindow);
       stopCaptureWatchdog();
+      startThroughCursorPoll();
     } else {
       mainWindow.setIgnoreMouseEvents(false);
       ensureMainWindowToolWindowStyle(mainWindow);
@@ -1413,6 +1789,7 @@ function applyIgnoreMouseEvents(ignore, forward = true, meta = {}) {
     }
   } else if (nextIgnore) {
     stopCaptureWatchdog();
+    startThroughCursorPoll();
   } else {
     startCaptureWatchdog();
   }
@@ -1420,6 +1797,27 @@ function applyIgnoreMouseEvents(ignore, forward = true, meta = {}) {
   if (notifyRendererReason && nextIgnore && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send(CHANNELS.FORCE_THROUGH, { reason: notifyRendererReason });
   }
+}
+
+function handleSystemResumeOrRecover(reason = 'system-resume') {
+  if (isQuitting || !mainWindow || mainWindow.isDestroyed()) return;
+  isContextMenuOpen = false;
+  reconcilePanelOpenState();
+  resetThroughPollState();
+  ensureMainWindowToolWindowStyle(mainWindow);
+  applyIgnoreMouseEvents(true, true, {
+    forceNative: true,
+    dragging: false,
+    notifyRendererReason: reason,
+  });
+}
+
+function handleUnlockScreen() {
+  handleSystemResumeOrRecover('system-resume');
+}
+
+function handlePowerResume() {
+  handleSystemResumeOrRecover('system-resume');
 }
 
 // ======================== 独立多标签暗色控制面板（方案 A） ========================
@@ -1580,6 +1978,10 @@ function createPanelWindow() {
     }
   });
 
+  win.on('hide', () => {
+    isPanelOpen = false;
+  });
+
   win.on('closed', () => {
     isPanelOpen = false;
     panelWindow = null;
@@ -1590,10 +1992,10 @@ function createPanelWindow() {
   return win;
 }
 
-function openPanelWindow(anchorInDisplay = null) {
-  if (isQuitting) return;
+function showPanelWindow(anchorInDisplay = null) {
+  if (isQuitting) return false;
   const win = createPanelWindow();
-  if (!win || win.isDestroyed()) return;
+  if (!win || win.isDestroyed()) return false;
 
   const wasAlreadyOpen = isPanelOpen && win.isVisible();
   const effectiveAnchor =
@@ -1604,29 +2006,46 @@ function openPanelWindow(anchorInDisplay = null) {
       : null;
 
   const pos = computePanelWindowPosition(effectiveAnchor);
-  win.setPosition(pos.x, pos.y, false);
 
   isPanelOpen = true;
   panelShownAt = Date.now();
 
   // 面板打开期间强制主画布保持 THROUGH，严防抢焦点或锁死穿透，且绝不中断自主招式
   applyIgnoreMouseEvents(true, true, {
-    force: true,
+    forceNative: true,
     dragging: false,
     notifyRendererReason: 'panel-open',
   });
 
   pushPanelStateToWindow();
-  win.setAlwaysOnTop(true, 'screen-saver');
-  win.show();
-  win.focus();
-  if (typeof win.moveTop === 'function') {
-    win.moveTop();
+
+  try {
+    win.setPosition(pos.x, pos.y, false);
+    win.setAlwaysOnTop(true, 'screen-saver');
+    win.show();
+    win.focus();
+    if (typeof win.moveTop === 'function') {
+      win.moveTop();
+    }
+  } catch (error) {
+    isPanelOpen = false;
+    console.warn('[main] 展示控制面板异常，已自动回滚状态:', error);
+    applyIgnoreMouseEvents(true, true, {
+      forceNative: true,
+      dragging: false,
+      notifyRendererReason: 'panel-show-error',
+    });
+    return false;
   }
 
   if (!wasAlreadyOpen && mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send(CHANNELS.PLAY_UI_SFX, { name: 'paper_in', timestamp: Date.now() });
   }
+  return true;
+}
+
+function openPanelWindow(anchorInDisplay = null) {
+  return showPanelWindow(anchorInDisplay);
 }
 
 function hidePanelWindow(reason = 'panel-hide') {
@@ -1639,7 +2058,7 @@ function hidePanelWindow(reason = 'panel-hide') {
 
   if (wasOpen && !isQuitting) {
     applyIgnoreMouseEvents(true, true, {
-      force: true,
+      forceNative: true,
       dragging: false,
       notifyRendererReason: reason,
     });
@@ -1661,8 +2080,16 @@ function sendContextAction(action, value) {
   }
 }
 
-function popupNativeContextMenu(descriptor) {
-  if (isQuitting || !mainWindow || mainWindow.isDestroyed()) return;
+function popupNativeContextMenu(descriptor, deps = null) {
+  const menuApi = deps && deps.Menu ? deps.Menu : Menu;
+  const targetWin = deps && 'window' in deps ? deps.window : mainWindow;
+  const stateBag = deps && deps.state ? deps.state : null;
+  const onRecover = deps && typeof deps.onRecover === 'function' ? deps.onRecover : null;
+
+  const currentlyOpen = stateBag ? Boolean(stateBag.isContextMenuOpen) : isContextMenuOpen;
+  if (isQuitting || currentlyOpen || !targetWin || (typeof targetWin.isDestroyed === 'function' && targetWin.isDestroyed())) {
+    return false;
+  }
 
   const scale = descriptor && VALID_SCALES.includes(descriptor.scale) ? descriptor.scale : 2;
   const muted = descriptor && typeof descriptor.muted === 'boolean' ? descriptor.muted : false;
@@ -1678,7 +2105,7 @@ function popupNativeContextMenu(descriptor) {
   const template = [
     {
       label: '打开控制面板',
-      click: () => openPanelWindow(null),
+      click: () => showPanelWindow(null),
     },
     { type: 'separator' },
     {
@@ -1746,21 +2173,51 @@ function popupNativeContextMenu(descriptor) {
     },
   ];
 
-  const menu = Menu.buildFromTemplate(template);
-  isContextMenuOpen = true;
-  isDraggingActive = false;
+  const setOpen = (val) => {
+    if (stateBag) {
+      stateBag.isContextMenuOpen = Boolean(val);
+    } else {
+      isContextMenuOpen = Boolean(val);
+    }
+  };
 
-  menu.popup({
-    window: mainWindow,
-    callback: () => {
-      isContextMenuOpen = false;
+  setOpen(true);
+  if (!stateBag) {
+    isDraggingActive = false;
+  }
+
+  try {
+    const menu = menuApi.buildFromTemplate(template);
+    menu.popup({
+      window: targetWin,
+      callback: () => {
+        setOpen(false);
+        if (onRecover) {
+          onRecover('context-menu-close');
+        } else {
+          applyIgnoreMouseEvents(true, true, {
+            forceNative: true,
+            dragging: false,
+            notifyRendererReason: 'context-menu-close',
+          });
+        }
+      },
+    });
+    return true;
+  } catch (error) {
+    setOpen(false);
+    console.warn('[main] 原生右键菜单弹出异常，已自动复位穿透态:', error);
+    if (onRecover) {
+      onRecover('context-menu-error');
+    } else {
       applyIgnoreMouseEvents(true, true, {
-        force: true,
+        forceNative: true,
         dragging: false,
-        notifyRendererReason: 'context-menu-close',
+        notifyRendererReason: 'context-menu-error',
       });
-    },
-  });
+    }
+    return false;
+  }
 }
 
 function rebuildTrayMenu(spared = isTraySpared, muted = isTrayMuted) {
@@ -1905,17 +2362,34 @@ function createMainWindow() {
     ensureMainWindowToolWindowStyle(win);
     win.showInactive();
     ensureMainWindowToolWindowStyle(win);
+    startThroughCursorPoll();
+  });
+
+  win.on('show', () => {
+    handleSystemResumeOrRecover('system-resume');
+  });
+
+  win.on('restore', () => {
+    handleSystemResumeOrRecover('system-resume');
   });
 
   win.on('blur', () => {
+    isContextMenuOpen = false;
     applyIgnoreMouseEvents(true, true, {
+      forceNative: true,
       dragging: false,
       notifyRendererReason: 'window-blur',
     });
   });
 
+  win.on('close', () => {
+    isContextMenuOpen = false;
+  });
+
   win.on('closed', () => {
+    isContextMenuOpen = false;
     stopCaptureWatchdog();
+    stopThroughCursorPoll();
     stopParchmentOutsideClickMonitor();
     isParchmentVisible = false;
     mainWindow = null;
@@ -1950,6 +2424,7 @@ function registerGlobalHotkeys() {
 function registerIpcHandlers() {
   ipcMain.on(CHANNELS.SET_IGNORE_MOUSE, (_event, payload) => {
     if (!payload || typeof payload !== 'object') return;
+    reconcilePanelOpenState();
     if (isContextMenuOpen || isPanelOpen) {
       if (payload.ignore === false && mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send(CHANNELS.FORCE_THROUGH, {
@@ -2099,9 +2574,11 @@ function handleDisplayMetricsChanged() {
 
 function cleanupResources() {
   stopCaptureWatchdog();
+  stopThroughCursorPoll();
   stopParchmentOutsideClickMonitor();
   stopDshLoopbackServer();
   isParchmentVisible = false;
+  isContextMenuOpen = false;
   if (quitFallbackTimer !== null) {
     clearTimeout(quitFallbackTimer);
     quitFallbackTimer = null;
@@ -2122,6 +2599,16 @@ function cleanupResources() {
       /* 忽略 */
     }
     displayListenerAttached = false;
+  }
+
+  if (powerListenersAttached && powerMonitor) {
+    try {
+      powerMonitor.removeListener('unlock-screen', handleUnlockScreen);
+      powerMonitor.removeListener('resume', handlePowerResume);
+    } catch (_error) {
+      /* 忽略 */
+    }
+    powerListenersAttached = false;
   }
 
   if (tray) {
@@ -2166,21 +2653,62 @@ function quitCleanly() {
   app.quit();
 }
 
-// ======================== 应用生命周期 ========================
+// ======================== 应用生命周期（严格单实例锁） ========================
 
-if (app && typeof app.requestSingleInstanceLock === 'function') {
-  const gotSingleInstanceLock = app.requestSingleInstanceLock();
+function handleSecondInstance() {
+  if (isQuitting) return;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (!mainWindow.isVisible()) {
+      ensureMainWindowToolWindowStyle(mainWindow);
+      mainWindow.showInactive();
+    }
+    ensureMainWindowToolWindowStyle(mainWindow);
+    applyIgnoreMouseEvents(true, true, {
+      forceNative: true,
+      dragging: false,
+      notifyRendererReason: 'second-instance',
+    });
+  }
+  showPanelWindow(null);
+}
+
+function bootstrapSingleInstance(deps = null) {
+  const appRef = deps && 'app' in deps ? deps.app : app;
+  const env = deps && deps.env ? deps.env : process.env;
+  const onPrimary = deps && typeof deps.onPrimary === 'function' ? deps.onPrimary : null;
+  const onSecond = deps && typeof deps.onSecondInstance === 'function' ? deps.onSecondInstance : handleSecondInstance;
+
+  return runSingleInstanceBootstrap(appRef, env, onPrimary, onSecond);
+}
+
+function runSingleInstanceBootstrap(app, env, onPrimary, onSecond) {
+  if (!app || typeof app.requestSingleInstanceLock !== 'function') {
+    return { skipped: true, acquired: false };
+  }
+
+  // 严格在 requestSingleInstanceLock 之前应用隔离 userData 路径
+  const isolatedUserDataPath = configureIsolatedUserDataPath(app, env);
+  const gotSingleInstanceLock = Boolean(app.requestSingleInstanceLock());
   if (!gotSingleInstanceLock) {
     app.quit();
-  } else {
-    app.on('second-instance', () => {
-      if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
-        ensureMainWindowToolWindowStyle(mainWindow);
-        mainWindow.showInactive();
-        ensureMainWindowToolWindowStyle(mainWindow);
-      }
-    });
+    return { skipped: false, acquired: false, isolatedUserDataPath };
+  }
 
+  app.on('second-instance', () => {
+    onSecond();
+  });
+
+  if (onPrimary) {
+    onPrimary();
+  }
+  return { skipped: false, acquired: true, isolatedUserDataPath };
+}
+
+bootstrapSingleInstance({
+  app,
+  env: process.env,
+  onSecondInstance: handleSecondInstance,
+  onPrimary: () => {
     app.whenReady().then(() => {
       loadUserConfig();
       loadSkillsConfigOnce();
@@ -2196,6 +2724,12 @@ if (app && typeof app.requestSingleInstanceLock === 'function') {
 
       screen.on('display-metrics-changed', handleDisplayMetricsChanged);
       displayListenerAttached = true;
+
+      if (powerMonitor && typeof powerMonitor.on === 'function') {
+        powerMonitor.on('unlock-screen', handleUnlockScreen);
+        powerMonitor.on('resume', handlePowerResume);
+        powerListenersAttached = true;
+      }
     });
 
     app.on('before-quit', () => {
@@ -2219,10 +2753,22 @@ if (app && typeof app.requestSingleInstanceLock === 'function') {
     process.on('SIGTERM', () => {
       quitCleanly();
     });
-  }
-}
+  },
+});
 
 module.exports = {
+  PANEL_WIDTH,
+  PANEL_HEIGHT,
+  CAPTURE_STALE_OUTSIDE_MS,
+  CAPTURE_IDLE_RESYNC_MS,
+  DRAG_FALLBACK_TIMEOUT_MS,
+  THROUGH_POLL_INTERVAL_MS,
+  configureIsolatedUserDataPath,
+  bootstrapSingleInstance,
+  reconcilePanelOpenState,
+  evaluateCaptureWatchdogTick,
+  runThroughCursorPollTick,
+  popupNativeContextMenu,
   ensureMainWindowToolWindowStyle,
   WIN32_GWL_EXSTYLE,
   WIN32_WS_EX_TOOLWINDOW,

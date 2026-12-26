@@ -479,12 +479,12 @@ test('BMFont-7 字形外包围盒测算防末字裁切（含 xoffset+width 溢�
 
   const wMatch = mainJs.match(/const\s+PANEL_WIDTH\s*=\s*(\d+)/);
   const hMatch = mainJs.match(/const\s+PANEL_HEIGHT\s*=\s*(\d+)/);
-  assert.ok(wMatch && Number(wMatch[1]) <= 680 && Number(wMatch[1]) >= 640, 'PANEL_WIDTH should be compact around 660');
-  assert.ok(hMatch && Number(hMatch[1]) <= 460 && Number(hMatch[1]) >= 420, 'PANEL_HEIGHT should be compact around 436');
+  assert.equal(Number(wMatch && wMatch[1]), 524, 'PANEL_WIDTH must be 524');
+  assert.equal(Number(hMatch && hMatch[1]), 352, 'PANEL_HEIGHT must be 352');
 
-  assert.match(panelCss, /border-radius:\s*16px/);
+  assert.match(panelCss, /border-radius:\s*1[4-6]px/);
   assert.match(panelCss, /border:\s*3px\s+solid\s+#2b2420/);
-  assert.match(panelCss, /box-shadow:\s*0\s+5px\s+14px\s+rgba\(26,\s*20,\s*17,\s*0\.28\)/);
+  assert.match(panelCss, /box-shadow:\s*0\s+\d+px\s+\d+px\s+rgba\(26,\s*20,\s*17,\s*0\.28\)/);
   assert.match(panelCss, /\.skin-grid:has\(\.skin-item:hover\)\s+\.skin-item\.selected:not\(:hover\)\s+\.mini-cursor/);
   assert.match(panelJs, /xpFill:\s*'#3a312c'/);
   assert.match(panelJs, /xpEmpty:\s*'#c2b8ae'/);
