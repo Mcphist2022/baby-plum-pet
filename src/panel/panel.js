@@ -559,7 +559,7 @@
         keyCap: 99,
         xp: 0,
         level: 1,
-        title: '地下室小梅宝',
+        title: '小小以撒',
         currentLevelXp: 0,
         nextLevelXp: 50,
         xpProgressRatio: 0,
@@ -578,6 +578,7 @@
         today: '',
         collected_item_ids: [],
         collectionStats: { total: 720, collected: 0, uncollected: 720, ratio: 0 },
+        quickRefresh: { cooldownMs: 600000, cooldownRemainingMs: 0, lastRefreshTs: 0 },
         shop: {
           unlockedToday: false,
           openKeyCost: 1,
@@ -1090,7 +1091,7 @@
           : 99;
       const keyCap = Number.isFinite(eco.keyCap) && eco.keyCap >= 1 ? eco.keyCap : 99;
       const level = Number.isFinite(eco.level) ? eco.level : 1;
-      const title = typeof eco.title === 'string' && eco.title.length > 0 ? eco.title : '地下室小梅宝';
+      const title = typeof eco.title === 'string' && eco.title.length > 0 ? eco.title : '小小以撒';
       const curXp = Number.isFinite(eco.currentLevelXp) ? eco.currentLevelXp : 0;
       const nextXp = Number.isFinite(eco.nextLevelXp) && eco.nextLevelXp > 0 ? eco.nextLevelXp : 50;
       const xpRatio = Number.isFinite(eco.xpProgressRatio) ? eco.xpProgressRatio : Math.min(1, curXp / nextXp);
@@ -1450,13 +1451,28 @@
       });
     }
 
-    function paintQuickRefreshLabel() {
+    function paintQuickRefreshLabel(b) {
       if (!bmQuickRefresh) return;
-      paintBmText(bmQuickRefresh, '一键刷新', {
+      const basementData = b || getBasementData();
+      const cdMs = getLiveQuickRefreshCooldownMs(basementData);
+      const inCooldown = cdMs > 0;
+      const cdText = inCooldown ? formatCountdown(cdMs) : '';
+      const labelText = inCooldown ? `一键刷新 ${cdText}` : '一键刷新';
+      if (quickRefreshBtn) {
+        quickRefreshBtn.disabled = quickRefreshBusy || inCooldown;
+        quickRefreshBtn.title = inCooldown
+          ? `一键刷新冷却中（剩余 ${cdText}，每 10 分钟可用 1 次）`
+          : '一键刷新补货机与宝箱房（每 10 分钟可用 1 次）';
+      }
+      paintBmText(bmQuickRefresh, labelText, {
         scale: 0.56,
-        color: quickRefreshHovered ? PANEL_INK.accent : PANEL_INK.secondary,
+        color: inCooldown
+          ? PANEL_INK.mutedOff
+          : quickRefreshHovered
+          ? PANEL_INK.accent
+          : PANEL_INK.secondary,
         jitter: 'subtle',
-        seed: 'basement-quick-refresh',
+        seed: inCooldown ? `basement-quick-refresh-cd:${cdText}` : 'basement-quick-refresh',
         padY: 1,
       });
     }
@@ -1481,6 +1497,7 @@
         ? state.basement
         : {
             collectionStats: { total: 720, collected: 0, uncollected: 720 },
+            quickRefresh: { cooldownMs: 600000, cooldownRemainingMs: 0, lastRefreshTs: 0 },
             shop: {
               unlockedToday: false,
               openKeyCost: 1,
@@ -1636,6 +1653,7 @@
     function renderBasementEntryCountdowns(b) {
       const restockMs = getLiveRestockCooldownMs(b);
       const treasureMs = getLiveTreasureCooldownMs(b);
+      const quickRefreshMs = getLiveQuickRefreshCooldownMs(b);
 
       if (bmEntryShopCd) {
         if (restockMs > 0) {
@@ -1667,7 +1685,9 @@
         }
       }
 
-      const activeNow = restockMs > 0 || treasureMs > 0;
+      paintQuickRefreshLabel(b);
+
+      const activeNow = restockMs > 0 || treasureMs > 0 || quickRefreshMs > 0;
       if (hadActiveBasementCooldown && !activeNow && bridge && typeof bridge.getBasementState === 'function') {
         hadActiveBasementCooldown = false;
         bridge
@@ -1723,7 +1743,7 @@
         basementUi.drawRoomEntryIcon(entryIconCanvases.dice, 'dice', images);
       }
       paintEntryRowLabels();
-      paintQuickRefreshLabel();
+      paintQuickRefreshLabel(b);
       renderBasementEntryCountdowns(b);
       paintCodexEntryLabel(b);
     }
@@ -1739,6 +1759,20 @@
       }
       return Number.isFinite(shop.restockRefreshRemainingMs) && shop.restockRefreshRemainingMs > 0
         ? shop.restockRefreshRemainingMs
+        : 0;
+    }
+
+    function getLiveQuickRefreshCooldownMs(b) {
+      const qr = b && b.quickRefresh ? b.quickRefresh : null;
+      if (!qr) return 0;
+      const cdMs = Number.isFinite(qr.cooldownMs) && qr.cooldownMs > 0 ? qr.cooldownMs : 600000;
+      if (Number.isFinite(qr.lastRefreshTs) && qr.lastRefreshTs > 0) {
+        const elapsed = Date.now() - qr.lastRefreshTs;
+        if (elapsed >= 0 && elapsed < cdMs) return cdMs - elapsed;
+        if (elapsed >= cdMs) return 0;
+      }
+      return Number.isFinite(qr.cooldownRemainingMs) && qr.cooldownRemainingMs > 0
+        ? qr.cooldownRemainingMs
         : 0;
     }
 
@@ -2612,6 +2646,10 @@
 
     async function handleQuickRefreshBasement() {
       if (quickRefreshBusy || !bridge || typeof bridge.refreshBasementCooldowns !== 'function') return;
+      if (getLiveQuickRefreshCooldownMs(getBasementData()) > 0) {
+        playUiSfx('beep');
+        return;
+      }
       quickRefreshBusy = true;
       if (quickRefreshBtn) quickRefreshBtn.disabled = true;
       try {
@@ -2624,12 +2662,13 @@
           lastShopDropsSig = '';
           restockExplosionStartMs = 0;
           if (restockBtn) restockBtn.classList.remove('exploding');
+        } else if (res && res.reason === 'cooldown') {
+          playUiSfx('beep');
         }
       } catch (_err) {
         /* 静默降级 */
       } finally {
         quickRefreshBusy = false;
-        if (quickRefreshBtn) quickRefreshBtn.disabled = false;
         renderState();
       }
     }

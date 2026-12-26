@@ -47,6 +47,7 @@
   const SHOPKEEPER_VARIANT_COUNT = 12;
   const TREASURE_COOLDOWN_MS = 3 * 60 * 1000;
   const SHOP_RESTOCK_REFRESH_MS = 3 * 60 * 1000;
+  const QUICK_REFRESH_COOLDOWN_MS = 10 * 60 * 1000;
 
   const SHOP_RESTOCK_BREAK_RATES = Object.freeze([0, 0, 0.15, 0.3, 0.5]);
   const SHOP_RESTOCK_DROP_TIERS = Object.freeze({
@@ -130,6 +131,7 @@
     shopkeeper_variant: 0,
     free_treasure_open: false,
     treasure_last_open_ts: 0,
+    quick_refresh_last_ts: 0,
     treasure_room: null,
     dice_room: null,
     last_dice_result: null,
@@ -418,6 +420,12 @@
       typeof src.treasure_last_open_ts === 'number' && Number.isFinite(src.treasure_last_open_ts) && src.treasure_last_open_ts >= 0
         ? Math.floor(src.treasure_last_open_ts)
         : 0;
+    const quickRefreshLastTs =
+      typeof src.quick_refresh_last_ts === 'number' &&
+      Number.isFinite(src.quick_refresh_last_ts) &&
+      src.quick_refresh_last_ts >= 0
+        ? Math.floor(src.quick_refresh_last_ts)
+        : 0;
     return {
       collected_item_ids: sanitizeCollectedIds(src.collected_item_ids),
       shop_unlocked_date: sanitizeDateString(src.shop_unlocked_date),
@@ -431,6 +439,7 @@
       shopkeeper_variant: sanitizeShopkeeperVariant(src.shopkeeper_variant),
       free_treasure_open: Boolean(src.free_treasure_open),
       treasure_last_open_ts: treasureLastOpenTs,
+      quick_refresh_last_ts: quickRefreshLastTs,
       treasure_room: sanitizeTreasureRoom(src.treasure_room),
       dice_room: sanitizeDiceRoom(src.dice_room),
       last_dice_result: sanitizeLastDiceResult(src.last_dice_result),
@@ -519,24 +528,56 @@
     return SHOP_RESTOCK_REFRESH_MS - elapsed;
   }
 
+  function getQuickRefreshCooldownRemainingMs(basement, nowMs) {
+    const cur = sanitizeBasementState(basement);
+    if (!cur.quick_refresh_last_ts || cur.quick_refresh_last_ts <= 0) {
+      return 0;
+    }
+    const safeNow = typeof nowMs === 'number' && Number.isFinite(nowMs) ? Math.floor(nowMs) : Date.now();
+    if (safeNow < cur.quick_refresh_last_ts) {
+      return 0;
+    }
+    const elapsed = safeNow - cur.quick_refresh_last_ts;
+    if (elapsed >= QUICK_REFRESH_COOLDOWN_MS) {
+      return 0;
+    }
+    return QUICK_REFRESH_COOLDOWN_MS - elapsed;
+  }
+
   /**
    * 一键立即刷新补货机（清除炸毁残骸、补货计数、冷却时间戳与残留掉落物）与宝箱房冷却。
+   * 带 10 分钟（600000ms）持久化冷却（quick_refresh_last_ts），重开桌宠不重置剩余冷却。
    */
   function forceRefreshCooldowns(basementInput, options = {}) {
     const nowMs = resolveNowMs(options);
     const { basement: cur } = refreshBasementForDate(basementInput, { nowMs });
+    const remainingMs = getQuickRefreshCooldownRemainingMs(cur, nowMs);
+    if (remainingMs > 0) {
+      const remainMin = Math.max(1, Math.ceil(remainingMs / 60000));
+      return {
+        ok: false,
+        reason: 'cooldown',
+        remainingMs,
+        cooldownMs: QUICK_REFRESH_COOLDOWN_MS,
+        basement: cur,
+        message: `一键刷新冷却中（剩余 ${remainMin} 分钟，每 10 分钟可用 1 次）`,
+      };
+    }
     const next = Object.assign({}, cur, {
       shop_restock_broken: false,
       shop_restock_count: 0,
       shop_restock_last_ts: 0,
       shop_restock_drops: [],
       treasure_last_open_ts: 0,
+      quick_refresh_last_ts: nowMs,
     });
     return {
       ok: true,
       reason: 'cooldowns_refreshed',
+      cooldownMs: QUICK_REFRESH_COOLDOWN_MS,
+      remainingMs: QUICK_REFRESH_COOLDOWN_MS,
       basement: next,
-      message: '已刷新补货机与宝箱房',
+      message: '已刷新补货机与宝箱房（冷却 10 分钟）',
     };
   }
 
@@ -1784,11 +1825,17 @@
     const collection = queryCollection(catalog, basement, { status: 'all' });
     const treasureCooldownRemainingMs = getTreasureCooldownRemainingMs(basement, nowMs);
     const restockRefreshRemainingMs = getShopRestockCooldownRemainingMs(basement, nowMs);
+    const quickRefreshCooldownRemainingMs = getQuickRefreshCooldownRemainingMs(basement, nowMs);
 
     return {
       today,
       collected_item_ids: basement.collected_item_ids.slice(),
       collectionStats: collection.stats,
+      quickRefresh: {
+        cooldownMs: QUICK_REFRESH_COOLDOWN_MS,
+        cooldownRemainingMs: quickRefreshCooldownRemainingMs,
+        lastRefreshTs: basement.quick_refresh_last_ts,
+      },
       shop: {
         unlockedToday: shopUnlockedToday,
         openKeyCost: SHOP_OPEN_KEY_COST,
@@ -1863,6 +1910,7 @@
     SHOPKEEPER_VARIANT_COUNT,
     TREASURE_COOLDOWN_MS,
     SHOP_RESTOCK_REFRESH_MS,
+    QUICK_REFRESH_COOLDOWN_MS,
     SHOP_RESTOCK_BREAK_RATES,
     SHOP_RESTOCK_DROP_TIERS,
     SHOP_DROP_COIN_VALUES,
@@ -1873,6 +1921,7 @@
     getRestockBreakChance,
     getTreasureCooldownRemainingMs,
     getShopRestockCooldownRemainingMs,
+    getQuickRefreshCooldownRemainingMs,
     forceRefreshCooldowns,
     refreshBasementForDate,
     generateShopSlots,

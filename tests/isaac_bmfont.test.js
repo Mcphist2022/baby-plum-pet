@@ -434,43 +434,45 @@ test('BMFont-7 字形外包围盒测算防末字裁切（含 xoffset+width 溢�
   await realFont.load();
   assert.equal(realFont.isUsingBmFont(), true);
 
-  const title = 'Lv.6 忏悔室小霸王';
-  const rawMetrics = realFont.measureText(title, { scale: 0.62 });
-  const subtleMetrics = realFont.measureText(title, { scale: 0.62, jitter: 'subtle', seed: 'level-tag' });
-  const handwrittenMetrics = realFont.measureText(title, { scale: 0.62, jitter: 'handwritten', seed: 'level-tag' });
-  assert.ok(subtleMetrics.width >= rawMetrics.width, 'subtle jitter bbox must not shrink below unjittered bbox');
-  assert.ok(handwrittenMetrics.width >= rawMetrics.width, 'handwritten jitter bbox must cover rotated/scaled glyphs');
-  assert.ok(handwrittenMetrics.height >= rawMetrics.height);
+  const titlesToCheck = ['Lv.1 小小以撒', 'Lv.79 小小亚伯仑', 'Lv.80 小小AZ', 'Lv.99 糖梅宝宝'];
+  for (const title of titlesToCheck) {
+    const rawMetrics = realFont.measureText(title, { scale: 0.62 });
+    const subtleMetrics = realFont.measureText(title, { scale: 0.62, jitter: 'subtle', seed: 'level-tag' });
+    const handwrittenMetrics = realFont.measureText(title, { scale: 0.62, jitter: 'handwritten', seed: 'level-tag' });
+    assert.ok(subtleMetrics.width >= rawMetrics.width, `subtle jitter bbox must not shrink for ${title}`);
+    assert.ok(handwrittenMetrics.width >= rawMetrics.width, `handwritten jitter bbox must cover rotated/scaled glyphs for ${title}`);
+    assert.ok(handwrittenMetrics.height >= rawMetrics.height);
 
-  // 验证 renderToCanvasElement 为 Lv.6 忏悔室小霸王 分配充足画布宽与自适应样式（绝不裁剪末字「王」）
-  const mockCanvas = {
-    width: 0,
-    height: 0,
-    style: {},
-    getContext() {
-      return {
-        imageSmoothingEnabled: true,
-        setTransform() {},
-        clearRect() {},
-        save() {},
-        restore() {},
-        translate() {},
-        rotate() {},
-        scale() {},
-        drawImage() {},
-        fillText() {},
-        measureText: () => ({ width: 12 }),
-      };
-    },
-  };
-  const rendered = realFont.renderToCanvasElement(mockCanvas, title, {
-    scale: 0.62,
-    jitter: 'subtle',
-    seed: 'level-tag',
-  });
-  assert.ok(rendered.width >= subtleMetrics.width + 8, `canvas width ${rendered.width} too tight for ${subtleMetrics.width}`);
-  assert.equal(mockCanvas.style.maxWidth, '100%');
-  assert.equal(mockCanvas.style.height, 'auto');
+    // 验证 renderToCanvasElement 为各级称号分配充足画布宽与自适应样式（绝不裁剪末字）
+    const mockCanvas = {
+      width: 0,
+      height: 0,
+      style: {},
+      getContext() {
+        return {
+          imageSmoothingEnabled: true,
+          setTransform() {},
+          clearRect() {},
+          save() {},
+          restore() {},
+          translate() {},
+          rotate() {},
+          scale() {},
+          drawImage() {},
+          fillText() {},
+          measureText: () => ({ width: 12 }),
+        };
+      },
+    };
+    const rendered = realFont.renderToCanvasElement(mockCanvas, title, {
+      scale: 0.62,
+      jitter: 'subtle',
+      seed: 'level-tag',
+    });
+    assert.ok(rendered.width >= subtleMetrics.width + 8, `canvas width ${rendered.width} too tight for ${title} (${subtleMetrics.width})`);
+    assert.equal(mockCanvas.style.maxWidth, '100%');
+    assert.equal(mockCanvas.style.height, 'auto');
+  }
 
   // 2. 面板外框圆角、炭黑单边框、轻暗角、单 ► 指针与克制墨色契约
   const mainJs = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');

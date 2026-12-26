@@ -59,6 +59,7 @@
     shopkeeper_variant: 0,
     free_treasure_open: false,
     treasure_last_open_ts: 0,
+    quick_refresh_last_ts: 0,
     treasure_room: null,
     dice_room: null,
     last_dice_result: null,

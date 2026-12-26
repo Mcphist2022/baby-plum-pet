@@ -85,14 +85,20 @@
     ]),
   });
 
-  const LEVEL_TITLES = Object.freeze([
-    '地下室小梅宝',
-    '哭泣小跟班',
-    '红泪弹幕手',
-    '台球冲锋王',
-    '恶魔房常客',
-    '忏悔室小霸王',
+  const LEVEL_TITLE_TIERS = Object.freeze([
+    Object.freeze({ minLevel: 1, maxLevel: 2, title: '小小以撒' }),
+    Object.freeze({ minLevel: 3, maxLevel: 5, title: '小小伯大尼' }),
+    Object.freeze({ minLevel: 6, maxLevel: 9, title: '小小拉撒路' }),
+    Object.freeze({ minLevel: 10, maxLevel: 14, title: '小小参孙' }),
+    Object.freeze({ minLevel: 15, maxLevel: 24, title: '小小？？？' }),
+    Object.freeze({ minLevel: 25, maxLevel: 39, title: '小小游魂' }),
+    Object.freeze({ minLevel: 40, maxLevel: 59, title: '小小店长' }),
+    Object.freeze({ minLevel: 60, maxLevel: 79, title: '小小亚伯仑' }),
+    Object.freeze({ minLevel: 80, maxLevel: 98, title: '小小AZ' }),
+    Object.freeze({ minLevel: 99, maxLevel: 99, title: '糖梅宝宝' }),
   ]);
+
+  const LEVEL_TITLES = Object.freeze(LEVEL_TITLE_TIERS.map((tier) => tier.title));
 
   const MAX_STORED_LUCK = 10;
   const MAX_EFFECTIVE_LUCK = 15;
@@ -214,8 +220,17 @@
   }
 
   function getLevelTitle(level) {
-    const idx = Math.max(0, Math.min(LEVEL_TITLES.length - 1, Math.floor(level) - 1));
-    return LEVEL_TITLES[idx];
+    const safeLevel =
+      typeof level === 'number' && Number.isFinite(level)
+        ? Math.min(99, Math.max(1, Math.floor(level)))
+        : 1;
+    for (let i = 0; i < LEVEL_TITLE_TIERS.length; i += 1) {
+      const tier = LEVEL_TITLE_TIERS[i];
+      if (safeLevel >= tier.minLevel && safeLevel <= tier.maxLevel) {
+        return tier.title;
+      }
+    }
+    return LEVEL_TITLE_TIERS[LEVEL_TITLE_TIERS.length - 1].title;
   }
 
   function computeLevelProgress(xp, rawConfig = null) {
@@ -692,6 +707,8 @@
     DEFAULT_ECONOMY_STATE,
     DEFAULT_ECONOMY_CONFIG,
     LEVEL_TITLES,
+    LEVEL_TITLE_TIERS,
+    getLevelTitle,
     getCoinCap,
     formatPickupCount,
     normalizeEconomyConfig,

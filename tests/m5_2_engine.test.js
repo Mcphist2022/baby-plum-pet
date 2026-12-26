@@ -605,7 +605,11 @@ test('M5.2-A4 宝箱房两段式盲视流转（问号隐藏防剧透 -> 翻开�
   const cdView = basementCore.buildBasementView(closeRes.basement, catalog, { now: midCooldownNow });
   assert.equal(cdView.treasure.cooldownRemainingMs, 2 * 60 * 1000);
 
-  // 一键刷新：同时立刻清空补货机炸毁/残骸/掉落物与宝箱房冷却
+  // 一键刷新：同时立刻清空补货机炸毁/残骸/掉落物与宝箱房冷却，并进入 10 分钟（600000ms）持久化冷却
+  assert.equal(basementCore.SHOP_RESTOCK_REFRESH_MS, 3 * 60 * 1000, 'restock 3-minute rule must remain unchanged');
+  assert.equal(basementCore.TREASURE_COOLDOWN_MS, 3 * 60 * 1000, 'treasure 3-minute rule must remain unchanged');
+  assert.equal(basementCore.QUICK_REFRESH_COOLDOWN_MS, 10 * 60 * 1000, 'quick refresh cooldown must be 10 minutes');
+
   const bothLockedBase = Object.assign({}, closeRes.basement, {
     shop_restock_broken: true,
     shop_restock_count: 3,
@@ -614,13 +618,84 @@ test('M5.2-A4 宝箱房两段式盲视流转（问号隐藏防剧透 -> 翻开�
   });
   const forced = basementCore.forceRefreshCooldowns(bothLockedBase, { now: midCooldownNow });
   assert.equal(forced.ok, true);
+  assert.equal(forced.cooldownMs, 600000);
   assert.equal(forced.basement.shop_restock_broken, false);
   assert.equal(forced.basement.shop_restock_count, 0);
   assert.equal(forced.basement.shop_restock_last_ts, 0);
   assert.equal(forced.basement.shop_restock_drops.length, 0);
   assert.equal(forced.basement.treasure_last_open_ts, 0);
+  assert.equal(forced.basement.quick_refresh_last_ts, midCooldownNow);
   assert.equal(basementCore.getTreasureCooldownRemainingMs(forced.basement, midCooldownNow), 0);
   assert.equal(basementCore.getShopRestockCooldownRemainingMs(forced.basement, midCooldownNow), 0);
+  assert.equal(basementCore.getQuickRefreshCooldownRemainingMs(forced.basement, midCooldownNow), 600000);
+
+  // 一键刷新 10 分钟冷却期内再次触发（2 分钟时仍在 3 分钟补货机/宝箱冷却内）：拦截返回 cooldown 且不清空补货机/宝箱冷却
+  const relockedDuringQuickCd = Object.assign({}, forced.basement, {
+    shop_restock_broken: true,
+    shop_restock_last_ts: midCooldownNow + 5000,
+    treasure_last_open_ts: midCooldownNow + 5000,
+  });
+  const quickCd2MinNow = midCooldownNow + 2 * 60 * 1000; // 已过 2 分钟，一键刷新剩余 8 分钟，补货机仍在 3 分钟冷却内
+  const denyQuick2Min = basementCore.forceRefreshCooldowns(relockedDuringQuickCd, { now: quickCd2MinNow });
+  assert.equal(denyQuick2Min.ok, false);
+  assert.equal(denyQuick2Min.reason, 'cooldown');
+  assert.equal(denyQuick2Min.remainingMs, 8 * 60 * 1000);
+  assert.equal(denyQuick2Min.basement.shop_restock_broken, true);
+  assert.equal(denyQuick2Min.basement.treasure_last_open_ts, midCooldownNow + 5000);
+  assert.equal(denyQuick2Min.basement.quick_refresh_last_ts, midCooldownNow);
+
+  // 满 4 分钟时：原 3 分钟补货机/宝箱房规则已自动解冻，而一键刷新仍剩余 6 分钟冷却（互不串扰）
+  const quickCdMidNow = midCooldownNow + 4 * 60 * 1000;
+  const quickCdView = basementCore.buildBasementView(relockedDuringQuickCd, catalog, { now: quickCdMidNow });
+  assert.equal(quickCdView.shop.restockBroken, false, '3-minute restock auto-refresh must still work independently');
+  assert.equal(quickCdView.treasure.cooldownRemainingMs, 0, '3-minute treasure cooldown must still work independently');
+  assert.equal(quickCdView.quickRefresh.cooldownMs, 600000);
+  assert.equal(quickCdView.quickRefresh.cooldownRemainingMs, 6 * 60 * 1000);
+  assert.equal(quickCdView.quickRefresh.lastRefreshTs, midCooldownNow);
+
+  // 9分59秒仍拦截；跨 Storage 持久化重启后剩余冷却绝不重置
+  const denyAt9m59s = basementCore.forceRefreshCooldowns(relockedDuringQuickCd, {
+    now: midCooldownNow + basementCore.QUICK_REFRESH_COOLDOWN_MS - 1000,
+  });
+  assert.equal(denyAt9m59s.ok, false);
+  assert.equal(denyAt9m59s.reason, 'cooldown');
+  assert.equal(denyAt9m59s.remainingMs, 1000);
+
+  const qrTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'baby-plum-qr-persist-'));
+  try {
+    const s1 = new Storage({
+      adapter: createFileAdapter(fs, path, qrTmpDir),
+      defaults: CONFIG_DEFAULT,
+      key: 'config.json',
+    });
+    s1.update({ basement: relockedDuringQuickCd });
+    const reloadedAfterRestart = new Storage({
+      adapter: createFileAdapter(fs, path, qrTmpDir),
+      defaults: CONFIG_DEFAULT,
+      key: 'config.json',
+    }).load();
+    assert.equal(reloadedAfterRestart.basement.quick_refresh_last_ts, midCooldownNow);
+    assert.equal(
+      basementCore.getQuickRefreshCooldownRemainingMs(reloadedAfterRestart.basement, quickCdMidNow),
+      6 * 60 * 1000
+    );
+  } finally {
+    fs.rmSync(qrTmpDir, { recursive: true, force: true });
+  }
+
+  // 满 10 分钟（600000ms）后解冻，可再次一键刷新
+  const afterQuickCdNow = midCooldownNow + basementCore.QUICK_REFRESH_COOLDOWN_MS;
+  assert.equal(basementCore.getQuickRefreshCooldownRemainingMs(relockedDuringQuickCd, afterQuickCdNow), 0);
+  const forcedAgain = basementCore.forceRefreshCooldowns(relockedDuringQuickCd, { now: afterQuickCdNow });
+  assert.equal(forcedAgain.ok, true);
+  assert.equal(forcedAgain.basement.shop_restock_broken, false);
+  assert.equal(forcedAgain.basement.treasure_last_open_ts, 0);
+  assert.equal(forcedAgain.basement.quick_refresh_last_ts, afterQuickCdNow);
+
+  // 面板文案口径核验：一键刷新为 10 分钟，补货机仍保留 3 分钟
+  const panelJsText = fs.readFileSync(path.join(ROOT, 'src', 'panel', 'panel.js'), 'utf8');
+  assert.ok(panelJsText.includes('每 10 分钟可用 1 次'), 'panel.js must show 10-minute cooldown copy for quick refresh');
+  assert.ok(panelJsText.includes('满 3 分钟自动刷新'), 'panel.js must preserve 3-minute restock copy');
 
   // 冷却未满（2分59秒）仍拦截，且不消耗免钥匙资格
   const freeBase = Object.assign({}, closeRes.basement, { free_treasure_open: true });

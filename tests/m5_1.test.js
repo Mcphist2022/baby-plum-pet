@@ -1611,3 +1611,72 @@ test('M5.2-4 喂食开心闭环：从桌面静置动作池随机抽取不同动�
   assert.equal(quitSm.getState(), 'spared');
   assert.equal(quitSfx.length, sfxBeforeQuitFeed);
 });
+
+test('M5.2-5 Lv.1–99 十档以撒萌梗阶梯称号完整边界映射、导出契约与面板兜底文案同步', () => {
+  assert.equal(economyCore.LEVEL_TITLES.length, 10);
+  assert.equal(economyCore.LEVEL_TITLE_TIERS.length, 10);
+  assert.equal(typeof economyCore.getLevelTitle, 'function');
+
+  const boundaryCases = [
+    [1, '小小以撒'],
+    [2, '小小以撒'],
+    [3, '小小伯大尼'],
+    [5, '小小伯大尼'],
+    [6, '小小拉撒路'],
+    [9, '小小拉撒路'],
+    [10, '小小参孙'],
+    [14, '小小参孙'],
+    [15, '小小？？？'],
+    [24, '小小？？？'],
+    [25, '小小游魂'],
+    [39, '小小游魂'],
+    [40, '小小店长'],
+    [59, '小小店长'],
+    [60, '小小亚伯仑'],
+    [79, '小小亚伯仑'],
+    [80, '小小AZ'],
+    [98, '小小AZ'],
+    [99, '糖梅宝宝'],
+  ];
+
+  for (const [lv, expected] of boundaryCases) {
+    assert.equal(economyCore.getLevelTitle(lv), expected, `Lv.${lv} expected ${expected}`);
+  }
+
+  // 异常与越界等级安全钳位至 [1, 99]
+  assert.equal(economyCore.getLevelTitle(0), '小小以撒');
+  assert.equal(economyCore.getLevelTitle(-3), '小小以撒');
+  assert.equal(economyCore.getLevelTitle(Number.NaN), '小小以撒');
+  assert.equal(economyCore.getLevelTitle(100), '糖梅宝宝');
+  assert.equal(economyCore.getLevelTitle(999), '糖梅宝宝');
+
+  // 通过累计 XP 精确核验 computeLevelProgress 与 buildEconomyView 产出一致
+  function minXpForLevel(targetLevel) {
+    const cfg = economyCore.DEFAULT_ECONOMY_CONFIG;
+    let total = 0;
+    for (let lv = 1; lv < targetLevel; lv += 1) {
+      total += cfg.xp_per_level_base + (lv - 1) * cfg.xp_per_level_step;
+    }
+    return total;
+  }
+
+  for (const [lv, expected] of boundaryCases) {
+    const xp = minXpForLevel(lv);
+    const prog = economyCore.computeLevelProgress(xp);
+    assert.equal(prog.level, lv, `minXpForLevel(${lv})=${xp} should reach Lv.${lv}`);
+    assert.equal(prog.title, expected);
+    const view = economyCore.buildEconomyView({ xp });
+    assert.equal(view.level, lv);
+    assert.equal(view.title, expected);
+  }
+
+  // 超过 Lv.99 所需经验依然锁定 Lv.99 糖梅宝宝
+  const overMax = economyCore.computeLevelProgress(minXpForLevel(99) + 999999);
+  assert.equal(overMax.level, 99);
+  assert.equal(overMax.title, '糖梅宝宝');
+
+  // panel.js 兜底称号已同步为「小小以撒」，不再残留旧称号「地下室小梅宝」
+  const panelJs = fs.readFileSync(path.join(ROOT, 'src', 'panel', 'panel.js'), 'utf8');
+  assert.equal(panelJs.includes('地下室小梅宝'), false, 'panel.js must not keep legacy fallback title');
+  assert.ok(panelJs.includes("'小小以撒'"), 'panel.js must use 小小以撒 as fallback title');
+});

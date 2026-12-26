@@ -1033,6 +1033,11 @@ html.no-paper-sprites .stage-sheet {
   transform: translateX(1px) scale(0.96);
 }
 
+.basement-quick-refresh-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.72;
+}
+
 .basement-collection-line {
   height: 20px;
   flex-shrink: 0;
