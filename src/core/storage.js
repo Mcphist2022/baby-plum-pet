@@ -28,6 +28,7 @@
   'use strict';
 
   const SCHEMA_VERSION = 1;
+  const DEEP_POCKETS_ITEM_ID = 416;
 
   const DEFAULT_ECONOMY = Object.freeze({
     coins: 0,
@@ -45,6 +46,20 @@
     last_care_ts: 0,
   });
 
+  const DEFAULT_BASEMENT = Object.freeze({
+    collected_item_ids: Object.freeze([]),
+    shop_unlocked_date: '',
+    shop_date: '',
+    shop_slots: Object.freeze([]),
+    shop_restock_count: 0,
+    shop_restock_broken: false,
+    shop_pending_half_price: false,
+    free_treasure_open: false,
+    treasure_room: null,
+    dice_room: null,
+    last_dice_result: null,
+  });
+
   const DEFAULT_CONFIG = Object.freeze({
     schema_version: SCHEMA_VERSION,
     scale: 2,
@@ -55,6 +70,7 @@
     position: null,
     skin: 'classic',
     economy: DEFAULT_ECONOMY,
+    basement: DEFAULT_BASEMENT,
   });
 
   const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -133,6 +149,15 @@
     }
 
     const merged = mergeWithDefaults(defaults, isPlainObject(source) ? source : {});
+    if (
+      isPlainObject(merged.basement) &&
+      Array.isArray(merged.basement.collected_item_ids) &&
+      merged.basement.collected_item_ids.some((id) => Number(id) === DEEP_POCKETS_ITEM_ID) &&
+      isPlainObject(merged.economy) &&
+      typeof merged.economy.has_deep_pockets === 'boolean'
+    ) {
+      merged.economy.has_deep_pockets = true;
+    }
     merged.schema_version = SCHEMA_VERSION;
     return merged;
   }
@@ -406,6 +431,7 @@
   return {
     SCHEMA_VERSION,
     DEFAULT_ECONOMY,
+    DEFAULT_BASEMENT,
     DEFAULT_CONFIG,
     Storage,
     deepClone,

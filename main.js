@@ -60,6 +60,8 @@ function configureIsolatedUserDataPath(appApi = app, env = process.env) {
 const { Storage, DEFAULT_CONFIG, createFileAdapter } = require('./src/core/storage.js');
 const { DEFAULT_SFX_VOLUME, normalizeSfxVolume } = require('./src/core/audio.js');
 const economyCore = require('./src/core/economy.js');
+const itemCatalogCore = require('./src/core/item_catalog.js');
+const basementCore = require('./src/core/basement.js');
 const {
   AgentQuotaService,
   DSH_DEFAULT_PORT,
@@ -99,6 +101,18 @@ const CHANNELS = Object.freeze({
   WATCHDOG_CURSOR: 'baby-plum:watchdog-cursor',
   PARCHMENT_STATE: 'baby-plum:parchment-state',
   PARCHMENT_CLOSE: 'baby-plum:parchment-close',
+  BASEMENT_GET_STATE: 'baby-plum:basement-get-state',
+  BASEMENT_GET_CATALOG_META: 'baby-plum:basement-get-catalog-meta',
+  BASEMENT_OPEN_SHOP: 'baby-plum:basement-open-shop',
+  BASEMENT_BUY_SHOP_SLOT: 'baby-plum:basement-buy-shop-slot',
+  BASEMENT_RESTOCK_SHOP: 'baby-plum:basement-restock-shop',
+  BASEMENT_OPEN_TREASURE: 'baby-plum:basement-open-treasure',
+  BASEMENT_CLAIM_TREASURE: 'baby-plum:basement-claim-treasure',
+  BASEMENT_CLOSE_TREASURE: 'baby-plum:basement-close-treasure',
+  BASEMENT_OPEN_DICE: 'baby-plum:basement-open-dice',
+  BASEMENT_TRIGGER_DICE: 'baby-plum:basement-trigger-dice',
+  BASEMENT_CLOSE_DICE: 'baby-plum:basement-close-dice',
+  BASEMENT_QUERY_COLLECTION: 'baby-plum:basement-query-collection',
 });
 
 const PANEL_WIDTH = 496;
@@ -201,6 +215,7 @@ let dshLoopbackServer = null;
 let cachedSkillsConfig = null;
 let cachedSkinsConfig = null;
 let cachedAssetBundle = null;
+let cachedItemCatalog = null;
 let cachedBmFontBytes = undefined;
 let cachedAppIcon = null;
 const cachedSkinIcons = new Map();
@@ -413,6 +428,12 @@ function loadBmFontBytesOnce() {
   return cachedBmFontBytes;
 }
 
+function loadItemCatalogOnce() {
+  if (cachedItemCatalog !== null) return cachedItemCatalog;
+  cachedItemCatalog = itemCatalogCore.loadItemCatalog(__dirname);
+  return cachedItemCatalog;
+}
+
 // ======================== 配置持久化（仅主进程经 storage.js 读写 config.json） ========================
 
 function resolveConfigDirectory() {
@@ -532,7 +553,12 @@ function sanitizeBusinessConfig(cfg) {
   const safeTearsEnabled = cfg && typeof cfg.tears_enabled === 'boolean' ? cfg.tears_enabled : true;
   const safeCoinDropEnabled = cfg && typeof cfg.coin_drop_enabled === 'boolean' ? cfg.coin_drop_enabled : true;
   const safeSkin = cfg && typeof cfg.skin === 'string' && VALID_SKINS.includes(cfg.skin) ? cfg.skin : 'classic';
-  const safeEconomy = economyCore.sanitizeEconomyState(cfg && cfg.economy, getEconomyConfig());
+  const safeBasement = basementCore.sanitizeBasementState(cfg && cfg.basement);
+  const safeEconomy = economyCore.syncDeepPockets(
+    cfg && cfg.economy,
+    safeBasement.collected_item_ids,
+    getEconomyConfig()
+  );
   let safePosition = null;
   if (
     cfg &&
@@ -558,6 +584,7 @@ function sanitizeBusinessConfig(cfg) {
     position: safePosition,
     skin: safeSkin,
     economy: safeEconomy,
+    basement: safeBasement,
   };
 }
 
@@ -671,7 +698,9 @@ function saveUserConfigPatch(patch) {
 
 function persistEconomyLedger(nextEconomy) {
   const storage = ensureConfigStorage();
-  const sanitized = economyCore.sanitizeEconomyState(nextEconomy, getEconomyConfig());
+  const curBasement = latestConfigCache && latestConfigCache.basement ? latestConfigCache.basement : null;
+  const collectedIds = curBasement && Array.isArray(curBasement.collected_item_ids) ? curBasement.collected_item_ids : [];
+  const sanitized = economyCore.syncDeepPockets(nextEconomy, collectedIds, getEconomyConfig());
   try {
     const saved = sanitizeBusinessConfig(storage.update({ economy: sanitized }));
     latestConfigCache = saved;
@@ -685,10 +714,40 @@ function persistEconomyLedger(nextEconomy) {
   }
 }
 
+function persistEconomyAndBasement(nextEconomy, nextBasement) {
+  const storage = ensureConfigStorage();
+  const sanitizedBasement = basementCore.sanitizeBasementState(nextBasement);
+  const sanitizedEconomy = economyCore.syncDeepPockets(
+    nextEconomy,
+    sanitizedBasement.collected_item_ids,
+    getEconomyConfig()
+  );
+  try {
+    const saved = sanitizeBusinessConfig(
+      storage.update({ economy: sanitizedEconomy, basement: sanitizedBasement })
+    );
+    latestConfigCache = saved;
+    return saved;
+  } catch (error) {
+    console.error('[main] 写入地下室与经济账本失败:', error);
+    if (latestConfigCache) {
+      latestConfigCache.economy = sanitizedEconomy;
+      latestConfigCache.basement = sanitizedBasement;
+    }
+    return latestConfigCache || { economy: sanitizedEconomy, basement: sanitizedBasement };
+  }
+}
+
+function getBasementViewSnapshot(nowMs = Date.now()) {
+  const cfg = latestConfigCache || loadUserConfig();
+  return basementCore.buildBasementView(cfg.basement, loadItemCatalogOnce(), { nowMs });
+}
+
 function broadcastEconomyAndPanel(meta = {}) {
   const cfg = latestConfigCache || loadUserConfig();
   const nowMs = Date.now();
   const economyView = economyCore.buildEconomyView(cfg.economy, nowMs, getEconomyConfig());
+  const basementView = basementCore.buildBasementView(cfg.basement, loadItemCatalogOnce(), { nowMs });
 
   if (meta.message) {
     latestCareNotice = {
@@ -702,6 +761,7 @@ function broadcastEconomyAndPanel(meta = {}) {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send(CHANNELS.ECONOMY_UPDATED, {
       economy: economyView,
+      basement: basementView,
       reason: meta.reason || '',
       deltaCoins: Number.isFinite(meta.deltaCoins) ? meta.deltaCoins : 0,
       message: meta.message || '',
@@ -829,6 +889,63 @@ function handleCareSupplyInMain(supplyId) {
     });
   }
   return res;
+}
+
+function buildBasementActionResponse(res, nowMs) {
+  const cfg = latestConfigCache || loadUserConfig();
+  const catalog = loadItemCatalogOnce();
+  const economyView = economyCore.buildEconomyView(cfg.economy, nowMs, getEconomyConfig());
+  const basementView = basementCore.buildBasementView(cfg.basement, catalog, { nowMs });
+  return Object.assign({}, res, {
+    economy: economyView,
+    basement: basementView,
+  });
+}
+
+function executeBasementMutationInMain(mutatorFn) {
+  const cfg = latestConfigCache || loadUserConfig();
+  const catalog = loadItemCatalogOnce();
+  const nowMs = Date.now();
+  const res = mutatorFn(cfg.economy, cfg.basement, catalog, nowMs);
+  if (res && res.ok) {
+    persistEconomyAndBasement(res.economy || cfg.economy, res.basement || cfg.basement);
+  } else if (res && res.basement) {
+    const refreshed = basementCore.refreshBasementForDate(cfg.basement, { nowMs });
+    if (refreshed.crossedDay) {
+      persistEconomyAndBasement(cfg.economy, refreshed.basement);
+    }
+  }
+  broadcastEconomyAndPanel({
+    ok: Boolean(res && res.ok),
+    reason: res && res.reason ? res.reason : '',
+    message: res && res.message ? res.message : '',
+  });
+  return buildBasementActionResponse(res || { ok: false, reason: 'unknown_error' }, nowMs);
+}
+
+function handleGetBasementStateInMain() {
+  const cfg = latestConfigCache || loadUserConfig();
+  const nowMs = Date.now();
+  const refreshed = basementCore.refreshBasementForDate(cfg.basement, { nowMs });
+  if (refreshed.crossedDay) {
+    persistEconomyAndBasement(cfg.economy, refreshed.basement);
+  }
+  const latest = latestConfigCache || cfg;
+  const catalog = loadItemCatalogOnce();
+  return {
+    economy: economyCore.buildEconomyView(latest.economy, nowMs, getEconomyConfig()),
+    basement: basementCore.buildBasementView(latest.basement, catalog, { nowMs }),
+  };
+}
+
+function handleGetItemCatalogMetaInMain() {
+  return itemCatalogCore.getCatalogSummary(loadItemCatalogOnce());
+}
+
+function handleQueryBasementCollectionInMain(filters) {
+  const cfg = latestConfigCache || loadUserConfig();
+  const catalog = loadItemCatalogOnce();
+  return basementCore.queryCollection(catalog, cfg.basement, filters && typeof filters === 'object' ? filters : {});
 }
 
 function flushConfigOnQuit() {
@@ -1920,6 +2037,7 @@ function handlePowerResume() {
 
 function buildDefaultPanelState() {
   const cfg = latestConfigCache || loadUserConfig();
+  const nowMs = Date.now();
   return {
     skin: cfg.skin,
     effectiveSkin: cfg.skin,
@@ -1928,7 +2046,8 @@ function buildDefaultPanelState() {
     sfxVolume: cfg.sfx_volume,
     tearsEnabled: cfg.tears_enabled !== false,
     coinDropEnabled: cfg.coin_drop_enabled !== false,
-    economy: economyCore.buildEconomyView(cfg.economy, Date.now(), getEconomyConfig()),
+    economy: economyCore.buildEconomyView(cfg.economy, nowMs, getEconomyConfig()),
+    basement: getBasementViewSnapshot(nowMs),
     careNotice: latestCareNotice,
     hudVisible: false,
     petState: 'idle',
@@ -1955,6 +2074,7 @@ function getPanelStateSnapshot() {
     latestPanelState = buildDefaultPanelState();
   }
   const cfg = latestConfigCache || loadUserConfig();
+  const nowMs = Date.now();
   return Object.assign({}, latestPanelState, {
     sfxVolume:
       typeof latestPanelState.sfxVolume === 'number' && Number.isFinite(latestPanelState.sfxVolume)
@@ -1968,7 +2088,8 @@ function getPanelStateSnapshot() {
       typeof latestPanelState.coinDropEnabled === 'boolean'
         ? latestPanelState.coinDropEnabled
         : cfg.coin_drop_enabled !== false,
-    economy: economyCore.buildEconomyView(cfg.economy, Date.now(), getEconomyConfig()),
+    economy: economyCore.buildEconomyView(cfg.economy, nowMs, getEconomyConfig()),
+    basement: getBasementViewSnapshot(nowMs),
     careNotice: latestCareNotice,
     version: APP_VERSION,
   });
@@ -2554,6 +2675,60 @@ function registerIpcHandlers() {
     handleEconomyEarnInMain(payload);
   });
 
+  // 地下室核心引擎 IPC 通道（商店 / 宝箱房 / 骰子房 / 721 图鉴目录）
+  ipcMain.handle(CHANNELS.BASEMENT_GET_STATE, () => handleGetBasementStateInMain());
+  ipcMain.handle(CHANNELS.BASEMENT_GET_CATALOG_META, () => handleGetItemCatalogMetaInMain());
+  ipcMain.handle(CHANNELS.BASEMENT_OPEN_SHOP, () =>
+    executeBasementMutationInMain((economy, basement, catalog, nowMs) =>
+      basementCore.openShop(economy, basement, catalog, { nowMs, economyConfig: getEconomyConfig() })
+    )
+  );
+  ipcMain.handle(CHANNELS.BASEMENT_BUY_SHOP_SLOT, (_event, slotIndex) =>
+    executeBasementMutationInMain((economy, basement, catalog, nowMs) =>
+      basementCore.buyShopSlot(economy, basement, catalog, slotIndex, { nowMs, economyConfig: getEconomyConfig() })
+    )
+  );
+  ipcMain.handle(CHANNELS.BASEMENT_RESTOCK_SHOP, () =>
+    executeBasementMutationInMain((economy, basement, catalog, nowMs) =>
+      basementCore.restockShop(economy, basement, catalog, { nowMs, economyConfig: getEconomyConfig() })
+    )
+  );
+  ipcMain.handle(CHANNELS.BASEMENT_OPEN_TREASURE, () =>
+    executeBasementMutationInMain((economy, basement, catalog, nowMs) =>
+      basementCore.openTreasureRoom(economy, basement, catalog, { nowMs, economyConfig: getEconomyConfig() })
+    )
+  );
+  ipcMain.handle(CHANNELS.BASEMENT_CLAIM_TREASURE, () =>
+    executeBasementMutationInMain((economy, basement, catalog, nowMs) =>
+      basementCore.revealAndClaimTreasure(economy, basement, catalog, { nowMs, economyConfig: getEconomyConfig() })
+    )
+  );
+  ipcMain.handle(CHANNELS.BASEMENT_CLOSE_TREASURE, (_event, options) =>
+    executeBasementMutationInMain((economy, basement) => {
+      const res = basementCore.closeTreasureRoom(basement, options && typeof options === 'object' ? options : {});
+      return Object.assign({}, res, { economy });
+    })
+  );
+  ipcMain.handle(CHANNELS.BASEMENT_OPEN_DICE, () =>
+    executeBasementMutationInMain((economy, basement, catalog, nowMs) =>
+      basementCore.openDiceRoom(economy, basement, catalog, { nowMs, economyConfig: getEconomyConfig() })
+    )
+  );
+  ipcMain.handle(CHANNELS.BASEMENT_TRIGGER_DICE, () =>
+    executeBasementMutationInMain((economy, basement, catalog, nowMs) =>
+      basementCore.triggerDiceRoom(economy, basement, catalog, { nowMs, economyConfig: getEconomyConfig() })
+    )
+  );
+  ipcMain.handle(CHANNELS.BASEMENT_CLOSE_DICE, (_event, options) =>
+    executeBasementMutationInMain((economy, basement) => {
+      const res = basementCore.closeDiceRoom(basement, options && typeof options === 'object' ? options : {});
+      return Object.assign({}, res, { economy });
+    })
+  );
+  ipcMain.handle(CHANNELS.BASEMENT_QUERY_COLLECTION, (_event, filters) =>
+    handleQueryBasementCollectionInMain(filters)
+  );
+
   // 小羊皮纸显隐与宠物命中区同步：仅展开期间启用 50ms 纯只读外部点击/Esc 轮询，关闭立即停表
   ipcMain.on(CHANNELS.PARCHMENT_STATE, (_event, payload) => {
     if (!payload || typeof payload !== 'object') return;
@@ -2816,6 +2991,7 @@ bootstrapSingleInstance({
       loadUserConfig();
       loadSkillsConfigOnce();
       loadSkinsConfigOnce();
+      loadItemCatalogOnce();
       loadAssetBundleOnce();
       preloadSkinTrayIconsOnce();
       startDshLoopbackServer();
@@ -2883,6 +3059,7 @@ function handlePanelCommandPayload(payload, deps) {
 }
 
 module.exports = {
+  CHANNELS,
   PANEL_WIDTH,
   PANEL_HEIGHT,
   CAPTURE_STALE_OUTSIDE_MS,

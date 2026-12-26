@@ -21,5 +21,18 @@
     "checkin_streak": 0,
     "total_coins_earned": 0,
     "last_care_ts": 0
+  },
+  "basement": {
+    "collected_item_ids": [],
+    "shop_unlocked_date": "",
+    "shop_date": "",
+    "shop_slots": [],
+    "shop_restock_count": 0,
+    "shop_restock_broken": false,
+    "shop_pending_half_price": false,
+    "free_treasure_open": false,
+    "treasure_room": null,
+    "dice_room": null,
+    "last_dice_result": null
   }
 }

@@ -47,6 +47,18 @@ const CHANNELS = Object.freeze({
   WATCHDOG_CURSOR: 'baby-plum:watchdog-cursor',
   PARCHMENT_STATE: 'baby-plum:parchment-state',
   PARCHMENT_CLOSE: 'baby-plum:parchment-close',
+  BASEMENT_GET_STATE: 'baby-plum:basement-get-state',
+  BASEMENT_GET_CATALOG_META: 'baby-plum:basement-get-catalog-meta',
+  BASEMENT_OPEN_SHOP: 'baby-plum:basement-open-shop',
+  BASEMENT_BUY_SHOP_SLOT: 'baby-plum:basement-buy-shop-slot',
+  BASEMENT_RESTOCK_SHOP: 'baby-plum:basement-restock-shop',
+  BASEMENT_OPEN_TREASURE: 'baby-plum:basement-open-treasure',
+  BASEMENT_CLAIM_TREASURE: 'baby-plum:basement-claim-treasure',
+  BASEMENT_CLOSE_TREASURE: 'baby-plum:basement-close-treasure',
+  BASEMENT_OPEN_DICE: 'baby-plum:basement-open-dice',
+  BASEMENT_TRIGGER_DICE: 'baby-plum:basement-trigger-dice',
+  BASEMENT_CLOSE_DICE: 'baby-plum:basement-close-dice',
+  BASEMENT_QUERY_COLLECTION: 'baby-plum:basement-query-collection',
 });
 
 /**
@@ -433,6 +445,115 @@ const babyPlumApi = Object.freeze({
    */
   onParchmentClose(callback) {
     return subscribe(CHANNELS.PARCHMENT_CLOSE, callback);
+  },
+
+  /**
+   * 读取当前地下室与经济状态快照（含三房间状态与 721 收集册统计）。
+   */
+  getBasementState() {
+    return ipcRenderer.invoke(CHANNELS.BASEMENT_GET_STATE);
+  },
+
+  /**
+   * 读取 721 道具目录元数据摘要（总数、兼容特色池与白名单核验信息）。
+   */
+  getItemCatalogMeta() {
+    return ipcRenderer.invoke(CHANNELS.BASEMENT_GET_CATALOG_META);
+  },
+
+  /**
+   * 消耗 1 把钥匙打开商店（当天常开，二次进出 0 钥匙消耗）。
+   */
+  openBasementShop() {
+    return ipcRenderer.invoke(CHANNELS.BASEMENT_OPEN_SHOP);
+  },
+
+  /**
+   * 购买商店指定货架槽位（0–4 为道具，5 为固定 5¢ 钥匙）。
+   * @param {number} slotIndex
+   */
+  buyShopSlot(slotIndex) {
+    const idx = Number(slotIndex);
+    if (!Number.isSafeInteger(idx) || idx < 0 || idx > 5) {
+      return Promise.resolve({ ok: false, reason: 'invalid_slot' });
+    }
+    return ipcRenderer.invoke(CHANNELS.BASEMENT_BUY_SHOP_SLOT, idx);
+  },
+
+  /**
+   * 使用商店补货机（5¢ 重生成全套 6 格）。
+   */
+  restockBasementShop() {
+    return ipcRenderer.invoke(CHANNELS.BASEMENT_RESTOCK_SHOP);
+  },
+
+  /**
+   * 宝箱房第 1 步：消耗 1 把钥匙（或免钥匙资格）开锁，进入盲视问号底座态。
+   */
+  openTreasureRoom() {
+    return ipcRenderer.invoke(CHANNELS.BASEMENT_OPEN_TREASURE);
+  },
+
+  /**
+   * 宝箱房第 2 步：点击底座问号揭晓并领取道具。
+   */
+  claimTreasureItem() {
+    return ipcRenderer.invoke(CHANNELS.BASEMENT_CLAIM_TREASURE);
+  },
+
+  /**
+   * 离开宝箱房（已领取后恢复锁门态）。
+   * @param {{ force?: boolean }} [options]
+   */
+  closeTreasureRoom(options) {
+    const force = Boolean(options && typeof options === 'object' && options.force);
+    return ipcRenderer.invoke(CHANNELS.BASEMENT_CLOSE_TREASURE, { force });
+  },
+
+  /**
+   * 骰子房第 1 步：消耗 2 把钥匙解锁双锁大门并展示 1–6 点骰面。
+   */
+  openDiceRoom() {
+    return ipcRenderer.invoke(CHANNELS.BASEMENT_OPEN_DICE);
+  },
+
+  /**
+   * 骰子房第 2 步：点击地板骰面触发当前点数特效。
+   */
+  triggerDiceRoom() {
+    return ipcRenderer.invoke(CHANNELS.BASEMENT_TRIGGER_DICE);
+  },
+
+  /**
+   * 离开骰子房（已触发后恢复双锁态）。
+   * @param {{ force?: boolean }} [options]
+   */
+  closeDiceRoom(options) {
+    const force = Boolean(options && typeof options === 'object' && options.force);
+    return ipcRenderer.invoke(CHANNELS.BASEMENT_CLOSE_DICE, { force });
+  },
+
+  /**
+   * 按状态/品质筛选 721 道具收集册。
+   * @param {{ status?: 'all' | 'collected' | 'uncollected', quality?: number | 'all' | null, featuredOnly?: boolean, search?: string }} [filters]
+   */
+  queryBasementCollection(filters) {
+    const safeFilters = {};
+    if (filters && typeof filters === 'object') {
+      if (filters.status === 'all' || filters.status === 'collected' || filters.status === 'uncollected') {
+        safeFilters.status = filters.status;
+      }
+      if (filters.quality === 'all' || (Number.isSafeInteger(filters.quality) && filters.quality >= 0 && filters.quality <= 4)) {
+        safeFilters.quality = filters.quality;
+      }
+      if (typeof filters.featuredOnly === 'boolean') {
+        safeFilters.featuredOnly = filters.featuredOnly;
+      }
+      if (typeof filters.search === 'string') {
+        safeFilters.search = filters.search.slice(0, 64);
+      }
+    }
+    return ipcRenderer.invoke(CHANNELS.BASEMENT_QUERY_COLLECTION, safeFilters);
   },
 });
 

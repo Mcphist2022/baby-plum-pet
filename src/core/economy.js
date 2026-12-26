@@ -25,6 +25,8 @@
   const DEFAULT_COIN_CAP = 99;
   const DEEP_POCKETS_COIN_CAP = 999;
   const DEFAULT_KEY_CAP = 99;
+  const DEEP_POCKETS_ITEM_ID = 416;
+  const DEFAULT_CHECKIN_KEYS = 3;
 
   const DEFAULT_ECONOMY_STATE = Object.freeze({
     coins: 0,
@@ -57,6 +59,7 @@
     checkin_base_coins: 10,
     checkin_streak_bonus_coins: 2,
     checkin_max_streak_bonus: 14,
+    checkin_keys: DEFAULT_CHECKIN_KEYS,
     checkin_xp: 20,
     timer_rewards: Object.freeze({
       test: 1,
@@ -198,6 +201,7 @@
         src.checkin_max_streak_bonus,
         DEFAULT_ECONOMY_CONFIG.checkin_max_streak_bonus
       ),
+      checkin_keys: nonNegativeInt(src.checkin_keys, DEFAULT_ECONOMY_CONFIG.checkin_keys),
       checkin_xp: nonNegativeInt(src.checkin_xp, DEFAULT_ECONOMY_CONFIG.checkin_xp),
       timer_rewards: Object.freeze({
         test: nonNegativeInt(rawTimer.test, DEFAULT_ECONOMY_CONFIG.timer_rewards.test),
@@ -356,7 +360,7 @@
   }
 
   /**
-   * 按本地自然日执行每日签到（同日防重复刷币，连续签到递增小额奖励）。
+   * 按本地自然日执行每日签到（同日防重复刷币/刷钥匙，连续签到递增小额奖励，额外固定赠送 +3 钥匙）。
    */
   function performDailyCheckin(economy, nowMs = Date.now(), rawConfig = null) {
     const cfg = normalizeEconomyConfig(rawConfig);
@@ -369,6 +373,8 @@
         ok: false,
         reason: 'already_checked_in',
         rewardCoins: 0,
+        keysAdded: 0,
+        keys: cur.keys,
         streak: cur.checkin_streak,
         economy: cur,
         message: '今天已经签过到啦，明天再来领币吧',
@@ -383,9 +389,12 @@
     const progress = computeLevelProgress(nextXp, cfg);
 
     const coinCap = getCoinCap(cur);
+    const nextKeys = Math.min(DEFAULT_KEY_CAP, cur.keys + cfg.checkin_keys);
+    const keysAdded = nextKeys - cur.keys;
     const nextEconomy = sanitizeEconomyState(
       Object.assign({}, cur, {
         coins: Math.min(coinCap, cur.coins + rewardCoins),
+        keys: nextKeys,
         total_coins_earned: cur.total_coins_earned + rewardCoins,
         xp: nextXp,
         level: progress.level,
@@ -397,13 +406,16 @@
       cfg
     );
 
+    const keyMsg = keysAdded > 0 ? `、+${keysAdded} 钥匙` : '（钥匙已达上限）';
     return {
       ok: true,
       reason: 'checked_in',
       rewardCoins,
+      keysAdded,
+      keys: nextEconomy.keys,
       streak: nextStreak,
       economy: nextEconomy,
-      message: `签到成功！连签 ${nextStreak} 天，获得 +${rewardCoins}¢`,
+      message: `签到成功！连签 ${nextStreak} 天，获得 +${rewardCoins}¢${keyMsg}`,
     };
   }
 
@@ -501,6 +513,45 @@
   }
 
   /**
+   * 原子扣减金币（余额不足或非法数量严格拦截，绝不允许余额为负）。
+   */
+  function spendCoins(economy, amount, options = {}) {
+    const cfg = normalizeEconomyConfig(options.config);
+    const safeNow = nonNegativeInt(options.nowMs, Date.now());
+    const cur = sanitizeEconomyState(economy, cfg);
+
+    if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) {
+      return { ok: false, reason: 'invalid_amount', spent: 0, coins: cur.coins, economy: cur };
+    }
+
+    const cost = Math.floor(amount);
+    if (cost <= 0) {
+      return { ok: false, reason: 'invalid_amount', spent: 0, coins: cur.coins, economy: cur };
+    }
+
+    if (cur.coins < cost) {
+      return {
+        ok: false,
+        reason: 'insufficient_coins',
+        spent: 0,
+        cost,
+        coins: cur.coins,
+        economy: cur,
+      };
+    }
+
+    const nextEconomy = sanitizeEconomyState(
+      Object.assign({}, cur, {
+        coins: cur.coins - cost,
+        last_care_ts: safeNow,
+      }),
+      cfg
+    );
+
+    return { ok: true, reason: 'spent', spent: cost, coins: nextEconomy.coins, economy: nextEconomy };
+  }
+
+  /**
    * 增加钥匙（仅允许正整数入账，严格遵守 99 上限）。
    */
   function addKeys(economy, amount, options = {}) {
@@ -509,13 +560,16 @@
     const cur = sanitizeEconomyState(economy, cfg);
 
     if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) {
-      return { ok: false, added: 0, economy: cur };
+      return { ok: false, added: 0, pocketAdded: 0, keysAdded: 0, keys: cur.keys, economy: cur };
     }
 
     const added = Math.floor(amount);
-    if (added <= 0) return { ok: false, added: 0, economy: cur };
+    if (added <= 0) {
+      return { ok: false, added: 0, pocketAdded: 0, keysAdded: 0, keys: cur.keys, economy: cur };
+    }
 
     const nextKeys = Math.min(DEFAULT_KEY_CAP, cur.keys + added);
+    const pocketAdded = nextKeys - cur.keys;
     const nextEconomy = sanitizeEconomyState(
       Object.assign({}, cur, {
         keys: nextKeys,
@@ -524,7 +578,67 @@
       cfg
     );
 
-    return { ok: true, added, pocketAdded: nextKeys - cur.keys, keyCap: DEFAULT_KEY_CAP, economy: nextEconomy };
+    return {
+      ok: true,
+      added,
+      pocketAdded,
+      keysAdded: pocketAdded,
+      keys: nextEconomy.keys,
+      keyCap: DEFAULT_KEY_CAP,
+      economy: nextEconomy,
+    };
+  }
+
+  /**
+   * 原子扣减钥匙（数量不足或非法数量严格拦截，绝不允许钥匙为负）。
+   */
+  function spendKeys(economy, amount, options = {}) {
+    const cfg = normalizeEconomyConfig(options.config);
+    const safeNow = nonNegativeInt(options.nowMs, Date.now());
+    const cur = sanitizeEconomyState(economy, cfg);
+
+    if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) {
+      return { ok: false, reason: 'invalid_amount', spent: 0, keys: cur.keys, economy: cur };
+    }
+
+    const cost = Math.floor(amount);
+    if (cost <= 0) {
+      return { ok: false, reason: 'invalid_amount', spent: 0, keys: cur.keys, economy: cur };
+    }
+
+    if (cur.keys < cost) {
+      return {
+        ok: false,
+        reason: 'insufficient_keys',
+        spent: 0,
+        cost,
+        keys: cur.keys,
+        economy: cur,
+      };
+    }
+
+    const nextEconomy = sanitizeEconomyState(
+      Object.assign({}, cur, {
+        keys: cur.keys - cost,
+        last_care_ts: safeNow,
+      }),
+      cfg
+    );
+
+    return { ok: true, reason: 'spent', spent: cost, keys: nextEconomy.keys, economy: nextEconomy };
+  }
+
+  /**
+   * 联动 #416 深口袋：当已收集道具包含 #416 时自动开启 has_deep_pockets = true（硬币上限 99 -> 999）。
+   */
+  function syncDeepPockets(economy, collectedItemIds, rawConfig = null) {
+    const has416 =
+      Array.isArray(collectedItemIds) && collectedItemIds.some((id) => Number(id) === DEEP_POCKETS_ITEM_ID);
+    const src = economy && typeof economy === 'object' ? economy : {};
+    if (has416 && !src.has_deep_pockets) {
+      return sanitizeEconomyState(Object.assign({}, src, { has_deep_pockets: true }), rawConfig);
+    }
+    return sanitizeEconomyState(src, rawConfig);
   }
 
   /**
@@ -564,6 +678,7 @@
       effectiveLuck,
       checkedInToday: e.last_checkin_date === today,
       nextCheckinReward,
+      nextCheckinKeys: cfg.checkin_keys,
       supplies: cfg.supplies,
     });
   }
@@ -572,6 +687,8 @@
     DEFAULT_COIN_CAP,
     DEEP_POCKETS_COIN_CAP,
     DEFAULT_KEY_CAP,
+    DEEP_POCKETS_ITEM_ID,
+    DEFAULT_CHECKIN_KEYS,
     DEFAULT_ECONOMY_STATE,
     DEFAULT_ECONOMY_CONFIG,
     LEVEL_TITLES,
@@ -587,7 +704,10 @@
     performDailyCheckin,
     applyCareSupply,
     addCoins,
+    spendCoins,
     addKeys,
+    spendKeys,
+    syncDeepPockets,
     computeTimerRewardCoins,
     buildEconomyView,
   };
