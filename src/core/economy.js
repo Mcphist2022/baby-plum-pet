@@ -22,8 +22,6 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  const VALID_PANEL_THEMES = Object.freeze(['dark', 'isaac_will']);
-
   const DEFAULT_ECONOMY_STATE = Object.freeze({
     coins: 0,
     xp: 0,
@@ -105,10 +103,6 @@
   function clampStat(val, minVal, maxVal) {
     if (typeof val !== 'number' || !Number.isFinite(val)) return minVal;
     return Math.round(Math.min(maxVal, Math.max(minVal, val)));
-  }
-
-  function normalizePanelTheme(theme) {
-    return typeof theme === 'string' && VALID_PANEL_THEMES.includes(theme) ? theme : 'dark';
   }
 
   function normalizeEconomyConfig(raw) {
@@ -505,11 +499,9 @@
   }
 
   return {
-    VALID_PANEL_THEMES,
     DEFAULT_ECONOMY_STATE,
     DEFAULT_ECONOMY_CONFIG,
     LEVEL_TITLES,
-    normalizePanelTheme,
     normalizeEconomyConfig,
     sanitizeEconomyState,
     getLocalDateKey,

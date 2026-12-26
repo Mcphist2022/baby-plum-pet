@@ -19,7 +19,6 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 const VALID_SCALES = [1, 1.5, 2, 3];
 const VALID_SKINS = ['classic', 'delirium', 'fruity', 'delirium_fruity'];
-const VALID_PANEL_THEMES = ['dark', 'isaac_will'];
 const VALID_COIN_KINDS = ['penny', 'nickel', 'dime'];
 const VALID_TIMER_MODES = ['test', '25m', '45m', 'custom'];
 
@@ -29,6 +28,8 @@ const CHANNELS = Object.freeze({
   GET_ASSET_BUNDLE: 'baby-plum:get-asset-bundle',
   GET_CONFIG: 'baby-plum:get-config',
   SAVE_CONFIG: 'baby-plum:save-config',
+  GET_AGENT_QUOTA: 'baby-plum:get-agent-quota',
+  PLAY_UI_SFX: 'baby-plum:play-ui-sfx',
   ECONOMY_EARN: 'baby-plum:economy-earn',
   ECONOMY_UPDATED: 'baby-plum:economy-updated',
   SHOW_CONTEXT_MENU: 'baby-plum:show-context-menu',
@@ -42,6 +43,8 @@ const CHANNELS = Object.freeze({
   TOGGLE_HUD: 'baby-plum:toggle-hud',
   FORCE_THROUGH: 'baby-plum:force-through',
   WATCHDOG_CURSOR: 'baby-plum:watchdog-cursor',
+  PARCHMENT_STATE: 'baby-plum:parchment-state',
+  PARCHMENT_CLOSE: 'baby-plum:parchment-close',
 });
 
 /**
@@ -128,11 +131,11 @@ const babyPlumApi = Object.freeze({
     if (typeof patch.muted === 'boolean') {
       safePatch.muted = patch.muted;
     }
+    if (typeof patch.tears_enabled === 'boolean') {
+      safePatch.tears_enabled = patch.tears_enabled;
+    }
     if (typeof patch.skin === 'string' && VALID_SKINS.includes(patch.skin)) {
       safePatch.skin = patch.skin;
-    }
-    if (typeof patch.panel_theme === 'string' && VALID_PANEL_THEMES.includes(patch.panel_theme)) {
-      safePatch.panel_theme = patch.panel_theme;
     }
     if (patch.position === null) {
       safePatch.position = null;
@@ -170,6 +173,23 @@ const babyPlumApi = Object.freeze({
   },
 
   /**
+   * 拉取主进程只读采集的 3-Agent 动态活跃额度快照（严禁包含凭据或 CSRF Token）。
+   * @param {{ force?: boolean }} [options]
+   * @returns {Promise<{ agents: Array<object>, updatedAt: number }>}
+   */
+  getAgentQuota(options) {
+    const force = Boolean(options && typeof options === 'object' && options.force);
+    return ipcRenderer.invoke(CHANNELS.GET_AGENT_QUOTA, { force });
+  },
+
+  /**
+   * 监听主进程触发的 UI 纸张/菜单音效播放通知（受静音总开关控制）。
+   */
+  onPlayUiSfx(callback) {
+    return subscribe(CHANNELS.PLAY_UI_SFX, callback);
+  },
+
+  /**
    * 订阅主进程校验落盘后的只读经济账本更新通知。
    */
   onEconomyUpdated(callback) {
@@ -202,6 +222,7 @@ const babyPlumApi = Object.freeze({
           : 'classic',
       scale: VALID_SCALES.includes(snapshot.scale) ? snapshot.scale : 2,
       muted: typeof snapshot.muted === 'boolean' ? snapshot.muted : true,
+      tearsEnabled: typeof snapshot.tearsEnabled === 'boolean' ? snapshot.tearsEnabled : true,
       hudVisible: Boolean(snapshot.hudVisible),
       petState: typeof snapshot.petState === 'string' ? snapshot.petState : 'idle',
       stateLabel: typeof snapshot.stateLabel === 'string' ? snapshot.stateLabel : 'IDLE',
@@ -331,6 +352,41 @@ const babyPlumApi = Object.freeze({
    */
   onWatchdogCursor(callback) {
     return subscribe(CHANNELS.WATCHDOG_CURSOR, callback);
+  },
+
+  /**
+   * 同步小羊皮纸显隐与宠物当前命中圆给主进程（仅展开期间启用轻量纯只读外部点击检测）。
+   * @param {{ visible: boolean, pet?: { x: number, y: number, hitRadius: number } | null }} state
+   */
+  syncParchmentState(state) {
+    if (!state || typeof state !== 'object') return;
+    const payload = {
+      visible: Boolean(state.visible),
+    };
+    if (
+      state.pet &&
+      typeof state.pet === 'object' &&
+      Number.isFinite(state.pet.x) &&
+      Number.isFinite(state.pet.y) &&
+      Number.isFinite(state.pet.hitRadius) &&
+      state.pet.hitRadius > 0
+    ) {
+      payload.pet = {
+        x: Math.round(state.pet.x),
+        y: Math.round(state.pet.y),
+        hitRadius: Math.round(state.pet.hitRadius),
+      };
+    }
+    ipcRenderer.send(CHANNELS.PARCHMENT_STATE, payload);
+  },
+
+  /**
+   * 监听主进程检测到的外部点击或 Esc 关闭小羊皮纸通知。
+   * @param {(payload: { reason: string, timestamp?: number }) => void} callback
+   * @returns {() => void}
+   */
+  onParchmentClose(callback) {
+    return subscribe(CHANNELS.PARCHMENT_CLOSE, callback);
   },
 });
 

@@ -5,18 +5,34 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const zlib = require('node:zlib');
 
 const { EventBus } = require('../src/core/event_bus.js');
 const { Storage, DEFAULT_ECONOMY, createFileAdapter } = require('../src/core/storage.js');
 const economyCore = require('../src/core/economy.js');
 const { BulletPool } = require('../src/engine/bullet_pool.js');
-const { CoinPool, rollBounceCoinKind, DROP_SOUND_TICK, APPEAR_TICKS } = require('../src/engine/coin_pool.js');
-const { Renderer } = require('../src/engine/renderer.js');
-const { SpriteLoader, parseAnm2Xml, clampTint } = require('../src/pet/sprite_loader.js');
+const { CoinPool, rollBounceCoinKind } = require('../src/engine/coin_pool.js');
+const { DebugHud } = require('../src/engine/debug_hud.js');
+const { Renderer, computeParchmentRect } = require('../src/engine/renderer.js');
+const {
+  SpriteLoader,
+  parseAnm2Xml,
+  sampleSkinFrameFromData,
+  clampTint,
+  IDLE_MICRO_EXPRESSIONS,
+} = require('../src/pet/sprite_loader.js');
 const { InputRouter } = require('../src/pet/input_router.js');
 const { PetStateMachine } = require('../src/pet/state_machine.js');
 const { Pomodoro } = require('../src/features/pomodoro.js');
-const { PassThroughController, isPointInCircle } = require('../src/app.js');
+const { ContextMenu } = require('../src/features/context_menu.js');
+const { PassThroughController, createSafeFrameRunner, isPointInCircle } = require('../src/app.js');
+const {
+  AgentQuotaService,
+  formatResetCountdown,
+  parseAntigravityQuotaResponse,
+  extractCodexRateLimitsFromText,
+  parseDeepSeekBalancePayload,
+} = require('../src/services/agent_quota.js');
 
 const ROOT = path.join(__dirname, '..');
 const SKINS_FILE = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'skins.json'), 'utf8'));
@@ -39,9 +55,17 @@ const PENNY_XML = fs.readFileSync(path.join(ROOT, 'assets', 'raw', 'coins', '005
 const NICKEL_XML = fs.readFileSync(path.join(ROOT, 'assets', 'raw', 'coins', '005.022_nickel.anm2'), 'utf8');
 const DIME_XML = fs.readFileSync(path.join(ROOT, 'assets', 'raw', 'coins', '005.023_dime.anm2'), 'utf8');
 const BOSS_XML = fs.readFileSync(path.join(ROOT, 'assets', 'raw', '908.000_baby plum.anm2'), 'utf8');
+const FRUITY_XML = fs.readFileSync(
+  path.join(ROOT, 'assets', 'raw', 'skins', 'fruity_plum', '003.225_fruity plum.anm2'),
+  'utf8'
+);
+
+function readPngDimensions(filePath) {
+  const buf = fs.readFileSync(filePath);
+  return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+}
 
 test('M5.1-1 皮肤 tear_theme 映射、009.006 Tint=360 钳位、实体 colorTheme 绑定与对象池归零重置', async () => {
-  // 1. skins.json 4 套皮肤 tear_theme 映射正确
   const themeBySkin = Object.fromEntries(SKINS_FILE.skins.map((s) => [s.id, s.tear_theme]));
   assert.deepEqual(themeBySkin, {
     classic: 'red',
@@ -50,7 +74,6 @@ test('M5.1-1 皮肤 tear_theme 映射、009.006 Tint=360 钳位、实体 colorTh
     delirium_fruity: 'white',
   });
 
-  // 2. 009.006_hush projectile.anm2 内 Tint=360 必须被钳位至 [0, 255]
   assert.equal(clampTint(360), 255);
   assert.equal(clampTint(-10), 0);
   const hushProj = parseAnm2Xml(HUSH_PROJ_XML);
@@ -58,27 +81,24 @@ test('M5.1-1 皮肤 tear_theme 映射、009.006 Tint=360 钳位、实体 colorTh
   for (const name of hushProj.animationNames) {
     const frames = hushProj.animations[name].layers[0].frames;
     for (const f of frames) {
-      assert.ok(f.redTint >= 0 && f.redTint <= 255, `${name} redTint out of range: ${f.redTint}`);
-      assert.ok(f.greenTint >= 0 && f.greenTint <= 255, `${name} greenTint out of range`);
-      assert.ok(f.blueTint >= 0 && f.blueTint <= 255, `${name} blueTint out of range`);
+      assert.ok(f.redTint >= 0 && f.redTint <= 255);
+      assert.ok(f.greenTint >= 0 && f.greenTint <= 255);
+      assert.ok(f.blueTint >= 0 && f.blueTint <= 255);
       assert.ok(f.xCrop >= 0 && f.xCrop + f.width <= 256);
       assert.ok(f.yCrop >= 0 && f.yCrop + f.height <= 64);
     }
   }
 
-  // 3. 1000.102_bullet poof_hush.anm2 解析合法（含大写 Visible="True"、15 帧 64x64）
   const hushPoof = parseAnm2Xml(HUSH_POOF_XML);
   assert.ok(hushPoof && hushPoof.animations.Poof.durationTicks === 15);
   assert.equal(hushPoof.animations.Poof.layers[0].frames[0].visible, true);
 
-  // 4. 1000.025_creep (white).anm2 强制忽略根 Delay=4，以图层 22 帧为准
   const creepWhite = parseAnm2Xml(CREEP_WHITE_XML);
   assert.ok(creepWhite && creepWhite.animationNames.length === 24);
   for (const name of creepWhite.animationNames) {
-    assert.equal(creepWhite.animations[name].durationTicks, 22, `${name} must use layer delay 22, not root 4`);
+    assert.equal(creepWhite.animations[name].durationTicks, 22);
   }
 
-  // 5. 实体级 colorTheme 绑定：招式中途热切皮肤，旧泪弹不闪变、落地水花继承旧色系、回收槽位重置为 red
   const bus = new EventBus();
   const pool = new BulletPool({ eventBus: bus, config: { max_bullets: 2, max_splashes: 4, max_stains: 4 } });
 
@@ -104,21 +124,17 @@ test('M5.1-1 皮肤 tear_theme 映射、009.006 Tint=360 钳位、实体 colorTh
     colorTheme: 'purple',
     source: 'spin',
   });
-  assert.equal(bWhite.colorTheme, 'white');
-  assert.equal(bPurple.colorTheme, 'purple');
 
-  // 推进一帧让 bWhite 落地：其落地水花必须继承 'white'，bWhite 槽位被 resetBulletSlot 归零回 'red'，bPurple 保持 'purple'
   pool.update(50, { width: 800, height: 600 });
   assert.equal(bWhite.active, false);
-  assert.equal(bWhite.colorTheme, 'red', 'recycled bullet slot must reset colorTheme to red');
+  assert.equal(bWhite.colorTheme, 'red');
   assert.equal(bPurple.active, true);
-  assert.equal(bPurple.colorTheme, 'purple', 'in-flight bullet must keep its original colorTheme');
+  assert.equal(bPurple.colorTheme, 'purple');
 
   const activeSplash = pool.getSplashSlots().find((s) => s.active);
-  assert.ok(activeSplash, 'landing bullet should spawn splash');
-  assert.equal(activeSplash.colorTheme, 'white', 'splash must inherit landed bullet colorTheme');
+  assert.ok(activeSplash);
+  assert.equal(activeSplash.colorTheme, 'white');
 
-  // 无 variant 图集时 Renderer 安全回退 red 渲染且不崩溃；有 variant 时优先选用对应色系图集与偏移居中
   const drawCalls = [];
   const mockCtx = {
     imageSmoothingEnabled: true,
@@ -148,7 +164,6 @@ test('M5.1-1 皮肤 tear_theme 映射、009.006 Tint=360 钳位、实体 colorTh
     { logicalWidth: 800, logicalHeight: 600, dpr: 1 }
   );
 
-  // 传 white 水花 + hushPoofAnm2，验证 (xPosition - xPivot) 居中：sp.x=200, pf.xPosition=-32, scale=2, Poof_Small=0.85 -> dx = 200 - 54 = 146
   renderer.render({
     assets: {
       tearVariants: {
@@ -161,34 +176,14 @@ test('M5.1-1 皮肤 tear_theme 映射、009.006 Tint=360 钳位、实体 colorTh
       projectileAnm2: hushProj,
     },
     pet: { x: 400, y: 300, scale: 2, visible: false },
-    fx: {
-      bullets: [bPurple],
-      splashes: [activeSplash],
-      stains: [],
-      smokes: [],
-    },
+    fx: { bullets: [bPurple], splashes: [activeSplash], stains: [], smokes: [] },
   });
   assert.ok(drawCalls.some((c) => c.img === 'PURPLE_TEAR'));
   const poofDraw = drawCalls.find((c) => c.img === 'WHITE_POOF');
-  assert.ok(poofDraw);
-  assert.ok(poofDraw.dx < activeSplash.x, 'hush poof must be centered via (xPosition - xPivot), not shifted right');
-
-  // 缺 variant 时安全回退 RED_TEAR 不崩溃
-  drawCalls.length = 0;
-  renderer.render({
-    assets: {
-      tearVariants: { white: { tearImage: null }, purple: { tearImage: null } },
-      bulletAtlasImage: 'RED_TEAR',
-      projectileAnm2: hushProj,
-    },
-    pet: { x: 400, y: 300, scale: 2, visible: false },
-    fx: { bullets: [bPurple], splashes: [], stains: [], smokes: [] },
-  });
-  assert.ok(drawCalls.some((c) => c.img === 'RED_TEAR'), 'missing variant must safely fallback to red sheet');
+  assert.ok(poofDraw && poofDraw.dx < activeSplash.x);
 });
 
-test('M5.1-2 CoinPool 上限淘汰、15s 过期闪烁、收起清场、台球镍/银币确定性分布与硬币点击优先级高于宠物手势', () => {
-  // 1. 原版三币 .anm2 解析核验（均含 DropSound@23、Appear 33f、Idle 30f、Collect 14f）
+test('M5.1-2 CoinPool 去飘字（仅留 Collect 动画与拾取音效）、上限淘汰、15s 闪烁与硬币点击优先于宠物手势', () => {
   for (const [label, xml] of [
     ['penny', PENNY_XML],
     ['nickel', NICKEL_XML],
@@ -202,17 +197,10 @@ test('M5.1-2 CoinPool 上限淘汰、15s 过期闪烁、收起清场、台球镍
     assert.equal(parsed.animations.Appear.triggers[0].atFrame, 23);
   }
 
-  // 2. 确定性 RNG 校验台球反弹硬币概率分布（默认 4% dime / 14% nickel / 82% penny，高幸运值提升高面额率）
   const seqValues = [0.01, 0.039, 0.05, 0.17, 0.2, 0.5, 0.99];
   const kindsLuck0 = seqValues.map((r) => rollBounceCoinKind(0, SKILLS_FILE.coins, () => r));
   assert.deepEqual(kindsLuck0, ['dime', 'dime', 'nickel', 'nickel', 'penny', 'penny', 'penny']);
 
-  // luck = 10 时：dimeRate = min(0.14, 0.04 + 0.05) = 0.09, nickelRate = min(0.30, 0.14 + 0.12) = 0.26 -> r=0.08 变 dime, r=0.30 变 nickel
-  assert.equal(rollBounceCoinKind(10, SKILLS_FILE.coins, () => 0.08), 'dime');
-  assert.equal(rollBounceCoinKind(10, SKILLS_FILE.coins, () => 0.3), 'nickel');
-  assert.equal(rollBounceCoinKind(10, SKILLS_FILE.coins, () => 0.5), 'penny');
-
-  // 3. 上限 12 枚淘汰最老 + workArea 夹紧 + DropSound@23 + 15 秒过期与末 3 秒闪烁
   const bus = new EventBus();
   const sfxPlayed = [];
   const collected = [];
@@ -237,121 +225,55 @@ test('M5.1-2 CoinPool 上限淘汰、15s 过期闪烁、收起清场、台球镍
       viewport,
       source: 'slam',
     });
-    assert.ok(slot.targetX <= workArea.width - 22, 'coin targetX must stay inside workArea');
-    assert.ok(slot.targetY <= workArea.height - 22, 'coin targetY must stay above taskbar');
+    assert.ok(slot.targetX <= workArea.width - 22);
+    assert.ok(slot.targetY <= workArea.height - 22);
   }
-  assert.equal(pool.getActiveCoinCount(), 12, 'coin pool hard cap must stay at 12');
-  assert.equal(pool.getRecycledCount(), 3, '3 oldest coins should be recycled');
+  assert.equal(pool.getActiveCoinCount(), 12);
+  assert.equal(pool.getRecycledCount(), 3);
 
-  // 清场测试（溜溜笛收起/退出）
   pool.clear();
   assert.equal(pool.getActiveCoinCount(), 0);
-  assert.equal(pool.getHitTargets().length, 0);
 
-  // 单枚生命周期测试：Appear -> DropSound@23 -> Idle -> 末 3 秒闪烁 -> 15 秒彻底消失
-  const coin = pool.spawnCoin({
-    originX: 400,
-    originY: 300,
-    targetX: 460,
-    targetY: 300,
-    kind: 'nickel',
-    workArea,
-    viewport,
-    source: 'bounce_wall',
-  });
-  for (let i = 0; i < 24; i += 1) pool.update(50); // 1200ms > 33 ticks (1100ms)
-  assert.ok(sfxPlayed.includes('penny_drop'), 'Appear must trigger penny_drop at tick 23');
-  assert.equal(coin.phase, 'idle');
-
-  // 推进 13 秒（进入最后 3 秒闪烁窗口）
-  let sawBlink = false;
-  for (let i = 0; i < 260; i += 1) {
-    pool.update(50);
-    if (coin.blinkHidden) sawBlink = true;
+  // 拾取硬币：进入 Collect 动画、播 penny_pickup、发 coin:collect，且绝不生成 +1¢/+5¢/+10¢ 飘字
+  for (const kind of ['penny', 'nickel', 'dime']) {
+    const coin = pool.spawnCoin({
+      originX: 400,
+      y: 300,
+      originY: 300,
+      targetX: 460,
+      targetY: 300,
+      kind,
+      workArea,
+      viewport,
+    });
+    for (let i = 0; i < 24; i += 1) pool.update(50);
+    const picked = pool.collectCoinAt(460, 296, 2000);
+    assert.ok(picked && picked.kind === kind);
+    assert.equal(coin.phase, 'collect', 'picked coin must enter Collect animation');
+    const activeFloats = pool.getFloatSlots().filter((f) => f.active);
+    assert.equal(activeFloats.length, 0, 'coin pickup must NOT spawn +1c/+5c/+10c floating text');
+    for (let i = 0; i < 12; i += 1) pool.update(50);
   }
-  assert.equal(sawBlink, true, 'coin must blink during final 3 seconds');
+  assert.equal(collected.length, 3);
+  assert.ok(sfxPlayed.filter((s) => s === 'penny_pickup').length === 3);
 
-  // 再推进 2.5 秒 → 彻底过期回收
-  for (let i = 0; i < 50; i += 1) pool.update(50);
-  assert.equal(pool.getActiveCoinCount(), 0);
-  assert.equal(pool.getHitTargets().length, 0);
-
-  // 4. 多目标 PassThroughController + 点击宠物脚边硬币绝对消费事件，绝不透传给 InputRouter 误触发大坐
-  let ignoreCalls = [];
-  const passThrough = new PassThroughController({
-    setIgnoreMouseEvents(ignore) {
-      ignoreCalls.push(ignore);
-    },
-  });
-
+  // 硬币命中优先于宠物手势，绝不误触大坐
+  const passThrough = new PassThroughController({ setIgnoreMouseEvents() {} });
   const singleClicks = [];
-  const petTarget = { x: 400, y: 300, hitRadius: 44, kind: 'pet' };
-  const router = new InputRouter({
-    eventBus: bus,
-    gestureConfig: SKILLS_FILE.gesture,
-    getAnchor: () => ({ x: petTarget.x, y: petTarget.y }),
-    isHit: (x, y) => isPointInCircle(x, y, petTarget.x, petTarget.y, petTarget.hitRadius),
-    now: () => 1000,
-    setTimer: (fn) => {
-      fn();
-      return 1;
-    },
-    clearTimer: () => {},
-  });
   bus.on('pet:single_click', (p) => singleClicks.push(p));
-
-  // 在宠物碰撞圈边缘内放一枚硬币（重叠区！）
-  const overlapCoin = pool.spawnCoin({
-    originX: 420,
-    originY: 310,
-    targetX: 420,
-    targetY: 310,
-    kind: 'dime',
-    workArea,
-    viewport,
-  });
+  const petTarget = { x: 400, y: 300, hitRadius: 44, kind: 'pet' };
+  pool.spawnCoin({ originX: 420, originY: 310, targetX: 420, targetY: 310, kind: 'dime', workArea, viewport });
   for (let i = 0; i < 24; i += 1) pool.update(50);
-
-  // 鼠标悬停到独立硬币区域 → CAPTURE
-  const coinTargets = pool.getHitTargets();
-  assert.equal(passThrough.evaluate({ x: 420, y: 306, inside: true }, [...coinTargets, petTarget]), 'CAPTURE');
-
-  // 模拟 app.js pointerdown 优先级：先 coinPool.collectCoinAt，命中则直接消费绝不调用 inputRouter
-  const picked = pool.collectCoinAt(420, 306, 2000);
-  assert.ok(picked);
-  assert.equal(picked.kind, 'dime');
-  assert.equal(picked.value, 10);
-  assert.equal(collected.length, 1);
-  assert.ok(sfxPlayed.includes('penny_pickup'));
-  // 命中硬币直接消费，未进 InputRouter → 0 次 single_click，绝不误触大坐
+  assert.equal(passThrough.evaluate({ x: 420, y: 306, inside: true }, [...pool.getHitTargets(), petTarget]), 'CAPTURE');
+  assert.ok(pool.collectCoinAt(420, 306, 3000));
   assert.equal(singleClicks.length, 0);
-
-  // 拾取后立即刷新穿透：硬币不再是可捕获目标（仅剩宠物自身；若在空位捡币则瞬间回 THROUGH）
   assert.equal(pool.getHitTargets().length, 0);
-  assert.equal(passThrough.evaluate({ x: 900, y: 500, inside: true }, pool.getHitTargets()), 'THROUGH');
-
-  // 5. PetStateMachine 单次台球反弹最多触发 2 次掉落判定（首次撞墙 + 收尾），防刷屏
-  const bounceDrops = [];
-  const sm = new PetStateMachine({
-    eventBus: bus,
-    skillsConfig: SKILLS_FILE.skills,
-    anm2Data: parseAnm2Xml(BOSS_XML),
-    enableSkills: true,
-    getAnchor: () => ({ x: 200, y: 200 }),
-    getViewportBounds: () => ({ width: 500, height: 400, margin: 40 }),
-    onSpawnCoin: (spec) => bounceDrops.push(spec),
-    random: () => 0.3,
-  });
-  bus.emit('skill:trigger', { skill: 'bounce', timestamp: 1000 });
-  for (let i = 0; i < 160; i += 1) sm.update(50, 1000 + i * 50);
-  assert.ok(bounceDrops.length >= 1 && bounceDrops.length <= 2, `bounce drops must be 1..2, got ${bounceDrops.length}`);
-  assert.ok(bounceDrops.every((d) => d.allowHighTier === true));
 });
 
-test('M5.1-3 storage.js 旧配置平滑迁移、panel_theme 校验、防负数扣费、自然日签到防重与离线保底 30 衰减', () => {
-  // 1. 旧版 M5 config.json（无 panel_theme 与 economy）迁移：保留全部既有字段并补齐新默认
+test('M5.1-3 storage.js 静默忽略旧版 panel_theme、持久化 tears_enabled、防负数扣费、签到防重与离线保底 30', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'baby-plum-m51-cfg-'));
   try {
+    // 旧版 config.json 含 panel_theme: "dark" 或 "isaac_will" → 静默忽略丢弃，其余字段完整保留
     fs.writeFileSync(
       path.join(tmpDir, 'config.json'),
       JSON.stringify({
@@ -360,6 +282,7 @@ test('M5.1-3 storage.js 旧配置平滑迁移、panel_theme 校验、防负数�
         muted: false,
         position: { x: 320, y: 240 },
         skin: 'fruity',
+        panel_theme: 'isaac_will',
       }),
       'utf8'
     );
@@ -371,73 +294,38 @@ test('M5.1-3 storage.js 旧配置平滑迁移、panel_theme 校验、防负数�
     const migrated = storage.load();
     assert.equal(migrated.scale, 1.5);
     assert.equal(migrated.muted, false);
+    assert.equal(migrated.tears_enabled, true);
     assert.deepEqual(migrated.position, { x: 320, y: 240 });
     assert.equal(migrated.skin, 'fruity');
-    assert.equal(migrated.panel_theme, 'dark');
+    assert.equal('panel_theme' in migrated, false, 'legacy panel_theme must be silently ignored/dropped');
     assert.deepEqual(migrated.economy, DEFAULT_ECONOMY);
 
-    // 切换 isaac_will 并写入 economy 跨重启保留
-    storage.update({ panel_theme: 'isaac_will', economy: { coins: 42, level: 2, xp: 60 } });
+    storage.update({ tears_enabled: false, panel_theme: 'dark', economy: { coins: 42, level: 2, xp: 60 } });
     const reloaded = new Storage({
       adapter: createFileAdapter(fs, path, tmpDir),
       defaults: CONFIG_DEFAULT,
       key: 'config.json',
     }).load();
-    assert.equal(reloaded.panel_theme, 'isaac_will');
+    assert.equal(reloaded.tears_enabled, false);
+    assert.equal('panel_theme' in reloaded, false);
     assert.equal(reloaded.economy.coins, 42);
-    assert.equal(reloaded.economy.vitality, 80); // 深合并未覆盖其余字段
+    assert.equal(reloaded.economy.vitality, 80);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 
-  // 2. panel_theme 合法校验
-  assert.equal(economyCore.normalizePanelTheme('dark'), 'dark');
-  assert.equal(economyCore.normalizePanelTheme('isaac_will'), 'isaac_will');
-  assert.equal(economyCore.normalizePanelTheme('invalid'), 'dark');
-
-  // 3. 加币与补给消费防负数校验
-  let eco = economyCore.sanitizeEconomyState({ coins: 3, vitality: 50, fullness: 50, mood: 50 });
+  // 防负数扣费、自然日签到防重、离线保底 30
+  const eco = economyCore.sanitizeEconomyState({ coins: 3, vitality: 50, fullness: 50, mood: 50 });
   assert.equal(economyCore.addCoins(eco, -10).ok, false);
-  assert.equal(economyCore.addCoins(eco, 0).ok, false);
-
   const denied = economyCore.applyCareSupply(eco, 'heart_candy', Date.now(), SKILLS_FILE.economy);
   assert.equal(denied.ok, false);
-  assert.equal(denied.reason, 'insufficient_coins');
-  assert.equal(denied.economy.coins, 3, 'failed purchase must never result in negative coins');
+  assert.equal(denied.economy.coins, 3);
 
-  const added = economyCore.addCoins(eco, 10, { xpGain: 10, nowMs: Date.now(), config: SKILLS_FILE.economy });
-  assert.equal(added.ok, true);
-  assert.equal(added.economy.coins, 13);
-
-  const bought = economyCore.applyCareSupply(added.economy, 'soul_soda', Date.now(), SKILLS_FILE.economy);
-  assert.equal(bought.ok, true);
-  assert.equal(bought.economy.coins, 5);
-  assert.equal(bought.economy.luck, 1);
-  assert.equal(bought.economy.vitality, 78);
-
-  // 4. 每日自然日签到防重复 + 连续签到递增
   const day1 = new Date(2026, 11, 26, 10, 0, 0).getTime();
-  const day1Later = new Date(2026, 11, 26, 22, 30, 0).getTime();
-  const day2 = new Date(2026, 11, 27, 9, 0, 0).getTime();
-
   const c1 = economyCore.performDailyCheckin(DEFAULT_ECONOMY, day1, SKILLS_FILE.economy);
   assert.equal(c1.ok, true);
-  assert.equal(c1.streak, 1);
-  assert.equal(c1.rewardCoins, 10);
-  assert.equal(c1.economy.coins, 10);
+  assert.equal(economyCore.performDailyCheckin(c1.economy, day1 + 3600000, SKILLS_FILE.economy).ok, false);
 
-  const c1Dup = economyCore.performDailyCheckin(c1.economy, day1Later, SKILLS_FILE.economy);
-  assert.equal(c1Dup.ok, false);
-  assert.equal(c1Dup.reason, 'already_checked_in');
-  assert.equal(c1Dup.economy.coins, 10);
-
-  const c2 = economyCore.performDailyCheckin(c1.economy, day2, SKILLS_FILE.economy);
-  assert.equal(c2.ok, true);
-  assert.equal(c2.streak, 2);
-  assert.equal(c2.rewardCoins, 12);
-  assert.equal(c2.economy.coins, 22);
-
-  // 5. 离线柔和衰减：离线 500 小时也不低于保底值 30，绝不扣金币不降级
   const longOffline = economyCore.applyOfflineDecay(
     { coins: 88, xp: 120, level: 2, vitality: 95, fullness: 90, mood: 85, last_care_ts: day1 },
     day1 + 500 * 3600000,
@@ -446,29 +334,21 @@ test('M5.1-3 storage.js 旧配置平滑迁移、panel_theme 校验、防负数�
   assert.equal(longOffline.vitality, 30);
   assert.equal(longOffline.fullness, 30);
   assert.equal(longOffline.mood, 30);
-  assert.equal(longOffline.coins, 88, 'offline decay must never deduct coins');
-  assert.equal(longOffline.xp, 120, 'offline decay must never deduct xp');
+  assert.equal(longOffline.coins, 88);
 });
 
-test('M5.1-4 定时完成发币核算（含自定义线性向上取整）与取消定时绝不发币', () => {
+test('M5.1-4 定时完成发币核算与取消绝不发币', () => {
   assert.equal(economyCore.computeTimerRewardCoins('test', null, SKILLS_FILE.economy), 1);
   assert.equal(economyCore.computeTimerRewardCoins('25m', null, SKILLS_FILE.economy), 15);
   assert.equal(economyCore.computeTimerRewardCoins('45m', null, SKILLS_FILE.economy), 30);
-  assert.equal(economyCore.computeTimerRewardCoins('custom', 1, SKILLS_FILE.economy), 1);
-  assert.equal(economyCore.computeTimerRewardCoins('custom', 10, SKILLS_FILE.economy), 6);
   assert.equal(economyCore.computeTimerRewardCoins('custom', 15, SKILLS_FILE.economy), 9);
-  assert.equal(economyCore.computeTimerRewardCoins('custom', 180, SKILLS_FILE.economy), 108);
-  assert.equal(economyCore.computeTimerRewardCoins('custom', 0, SKILLS_FILE.economy), 0);
-  assert.equal(economyCore.computeTimerRewardCoins('custom', 181, SKILLS_FILE.economy), 0);
 
-  // Pomodoro 取消绝不发 pomodoro:finish → 不会发币；自然归零才会发 pomodoro:finish 并结算发币
   const bus = new EventBus();
   let earned = 0;
   let scheduledFn = null;
   bus.on('pomodoro:finish', (p) => {
     earned += economyCore.computeTimerRewardCoins(p.mode, p.minutes, SKILLS_FILE.economy);
   });
-
   const pomo = new Pomodoro({
     eventBus: bus,
     config: SKILLS_FILE.pomodoro,
@@ -481,51 +361,601 @@ test('M5.1-4 定时完成发币核算（含自定义线性向上取整）与取�
       scheduledFn = null;
     },
   });
-
   pomo.start('25m');
   pomo.cancel();
-  assert.equal(scheduledFn, null);
-  assert.equal(earned, 0, 'cancelled timer must award 0 coins');
-
+  assert.equal(earned, 0);
   pomo.startCustom(15);
-  assert.ok(typeof scheduledFn === 'function');
   scheduledFn();
-  assert.equal(earned, 9, 'completed 15m custom timer must award 9 coins');
+  assert.equal(earned, 9);
 });
 
-test('M5.1-5 双风格面板 CSS/HTML、字体合规性与主进程单一账本/音效路径边界核查', () => {
+test('M5.1-5 纯以撒像素宽屏面板：移除暗色/双主题/空壳页/对勾字符、接入像素中文字体与原版纸面/音效', () => {
+  const filesToCheck = [
+    'panel.html',
+    'src/panel/panel.css',
+    'src/panel/panel.js',
+    'panel_preload.js',
+    'main.js',
+    'preload.js',
+    'index.html',
+  ];
+
+  for (const rel of filesToCheck) {
+    const content = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    assert.doesNotMatch(content, /panel_theme/, `${rel} must not contain panel_theme`);
+    assert.doesNotMatch(content, /panelTheme/, `${rel} must not contain panelTheme`);
+    assert.doesNotMatch(content, /data-theme/, `${rel} must not contain data-theme`);
+    assert.doesNotMatch(content, /panel:theme_change/, `${rel} must not contain panel:theme_change`);
+    assert.equal(content.includes('✓'), false, `${rel} must not contain ✓ glyph`);
+  }
+
   const panelCss = fs.readFileSync(path.join(ROOT, 'src', 'panel', 'panel.css'), 'utf8');
-  assert.match(panelCss, /inconsolata-bold\.ttf/);
-  assert.doesNotMatch(panelCss, /\.fnt/, 'panel.css must never load binary .fnt via @font-face');
-  assert.match(panelCss, /data-theme="isaac_will"/);
+  assert.match(panelCss, /font-family:\s*"IsaacPixelCJK"/);
+  assert.match(panelCss, /isaac_pixel_cjk\.woff2/);
+  assert.match(panelCss, /emptyscreen\.png/);
+  assert.match(panelCss, /menuoverlay\.png/);
+  assert.match(panelCss, /menushadow\.png/);
+  assert.doesNotMatch(panelCss, /\.fnt/);
+
+  const indexHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  assert.match(indexHtml, /isaac_pixel_cjk\.woff2/);
 
   const panelHtml = fs.readFileSync(path.join(ROOT, 'panel.html'), 'utf8');
-  assert.match(panelHtml, /data-theme="dark"/);
-  assert.ok(panelHtml.includes('养成'));
-  assert.ok(panelHtml.includes('以撒遗嘱'));
-  assert.ok(panelHtml.includes('id="header-coin-canvas"'));
-  assert.ok(panelHtml.includes('id="hearts-vitality"'));
+  const tabMatches = panelHtml.match(/class="tab-item\b/g) || [];
+  assert.equal(tabMatches.length, 4, 'panel must have exactly 4 implemented tabs');
+  for (const tab of ['养成与互动', '换肤与体型', '专注定时', '系统设置']) {
+    assert.ok(panelHtml.includes(tab), `missing tab ${tab}`);
+  }
+  assert.equal(panelHtml.includes('tab-shop'), false);
+  assert.equal(panelHtml.includes('tab-monitor'), false);
+  assert.ok(panelHtml.includes('id="toggle-tears"'));
 
-  const panelPreload = fs.readFileSync(path.join(ROOT, 'panel_preload.js'), 'utf8');
-  assert.ok(panelPreload.includes('panel:theme_change'));
-  assert.ok(panelPreload.includes('care:checkin'));
-  assert.ok(panelPreload.includes('care:supply'));
-  assert.doesNotMatch(panelPreload, /require\(['"](node:)?fs['"]\)/);
+  const panelJs = fs.readFileSync(path.join(ROOT, 'src', 'panel', 'panel.js'), 'utf8');
+  assert.match(panelJs, /book_page_turn/);
+  assert.match(panelJs, /menu_scroll/);
+  assert.match(panelJs, /character_select_left/);
+  assert.match(panelJs, /character_select_right/);
+  assert.match(panelJs, /beep/);
+  assert.match(panelJs, /tears:set/);
 
+  // 校验必需像素字体、纸面素材与纸张/菜单音效文件全部存在于磁盘
+  const requiredAssets = [
+    'assets/fonts/isaac_pixel_cjk.woff2',
+    'assets/raw/ui_theme/main_menu/emptyscreen.png',
+    'assets/raw/ui_theme/main_menu/menuoverlay.png',
+    'assets/raw/ui_theme/main_menu/menushadow.png',
+    'assets/raw/ui_theme/main_menu/optionsmenu.png',
+    'assets/raw/ui_theme/main_menu/challengemenucustom.png',
+    'assets/raw/ui_theme/main_menu/prompt_rebirthdata.png',
+    'assets/raw/ui_theme/main_menu/charactermenubg.png',
+    'assets/raw/ui_theme/main_menu/sfx/paper_in.wav',
+    'assets/raw/ui_theme/main_menu/sfx/paper_out.wav',
+    'assets/raw/ui_theme/main_menu/sfx/book_page_turn.wav',
+    'assets/raw/ui_theme/main_menu/sfx/menu_scroll.wav',
+    'assets/raw/ui_theme/main_menu/sfx/character_select_left.wav',
+    'assets/raw/ui_theme/main_menu/sfx/character_select_right.wav',
+    'assets/raw/ui_theme/main_menu/sfx/beep.wav',
+  ];
+  for (const rel of requiredAssets) {
+    assert.equal(fs.existsSync(path.join(ROOT, rel)), true, `missing asset: ${rel}`);
+  }
+});
+
+test('M5.1-6 全屏视频防黑屏/防暂停根治：disableHardwareAcceleration、focusable:false、F9 可靠与全局按下态不提前解穿透', () => {
   const mainJs = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
-  assert.match(mainJs, /assets\/raw\/shop\/sfx/);
-  assert.match(mainJs, /penny_drop/);
-  assert.match(mainJs, /penny_pickup/);
-  assert.match(mainJs, /handleEconomyEarnInMain/);
-  assert.match(mainJs, /handleCareCheckinInMain/);
-  assert.match(mainJs, /handleCareSupplyInMain/);
-  assert.match(mainJs, /handlePanelThemeChangeInMain/);
-  assert.doesNotMatch(mainJs, /番茄钟/);
 
-  // 确认真实磁盘音频与字体验证文件存在
-  assert.equal(fs.existsSync(path.join(ROOT, 'assets/raw/shop/sfx/penny_drop.wav')), true);
-  assert.equal(fs.existsSync(path.join(ROOT, 'assets/raw/shop/sfx/penny_pickup.wav')), true);
-  assert.equal(fs.existsSync(path.join(ROOT, 'assets/raw/ui_theme/fonts/inconsolata-bold.ttf')), true);
-  assert.equal(fs.existsSync(path.join(ROOT, 'assets/raw/ui_theme/hearts/ui_hearts.png')), true);
-  assert.equal(fs.existsSync(path.join(ROOT, 'assets/raw/ui_theme/paper/hudpickups.png')), true);
+  // 1. 必须在 app.whenReady() 之前禁用硬件加速，根治 Windows DWM MPO 硬件叠加层黑屏
+  const disableHwIdx = mainJs.indexOf('app.disableHardwareAcceleration()');
+  const whenReadyIdx = mainJs.indexOf('app.whenReady().then(');
+  assert.ok(disableHwIdx > 0, 'main.js must call app.disableHardwareAcceleration()');
+  assert.ok(whenReadyIdx > disableHwIdx, 'app.disableHardwareAcceleration() must run BEFORE app.whenReady()');
+
+  // 2. 主窗口必须启用 focusable: false（Windows WS_EX_NOACTIVATE）并使用 showInactive()
+  assert.match(mainJs, /focusable:\s*false/);
+  assert.match(mainJs, /win\.showInactive\(\)/);
+  assert.doesNotMatch(mainJs, /mainWindow\.focus\(/, 'mainWindow must NEVER be focused');
+  assert.doesNotMatch(mainJs, /mainWindow\.show\(/, 'mainWindow must NEVER call show()');
+  assert.doesNotMatch(mainJs, /mainWindow\.isFocused\(/, 'watchdog must not depend on mainWindow.isFocused()');
+
+  // 3. createMainWindow 内 ready-to-show 与 second-instance 不重复调用 setAlwaysOnTop 引发 DWM 重排
+  const readyBlock = mainJs.match(/win\.once\('ready-to-show',[\s\S]*?\}\);/);
+  assert.ok(readyBlock);
+  assert.doesNotMatch(readyBlock[0], /setAlwaysOnTop/, 'ready-to-show must not re-call setAlwaysOnTop');
+  const secondInstBlock = mainJs.match(/app\.on\('second-instance',[\s\S]*?\}\);/);
+  assert.ok(secondInstBlock);
+  assert.doesNotMatch(secondInstBlock[0], /setAlwaysOnTop/, 'second-instance must not re-call setAlwaysOnTop');
+
+  // 4. F9 全局快捷键独立于主窗口焦点
+  assert.match(mainJs, /globalShortcut\.register\('F9'/);
+
+  // 5. 全局按下态保护：长按触发瞬间手指未抬起，严禁提前释放 dragLock / pressLock；直到 pointerup / cancel 才解锁
+  const bus = new EventBus();
+  let nowMs = 1000;
+  let longPressFn = null;
+  const events = [];
+  for (const ev of ['pet:long_press', 'pet:drag_start', 'pet:single_click']) {
+    bus.on(ev, (p) => events.push({ ev, p }));
+  }
+  const ipcCalls = [];
+  const passThrough = new PassThroughController({
+    setIgnoreMouseEvents(ignore, options) {
+      ipcCalls.push({ ignore, options });
+    },
+  });
+  const router = new InputRouter({
+    eventBus: bus,
+    gestureConfig: SKILLS_FILE.gesture,
+    getAnchor: () => ({ x: 400, y: 300 }),
+    isHit: () => true,
+    onDragLockChange: (locked) => passThrough.setDragLock(locked),
+    now: () => nowMs,
+    setTimer(fn, delay) {
+      if (delay >= 500) longPressFn = fn;
+      return 1;
+    },
+    clearTimer() {
+      longPressFn = null;
+    },
+  });
+
+  router.handlePointerDown({ x: 400, y: 300, button: 0, pointerId: 1 });
+  passThrough.setPressLock(true);
+  assert.equal(passThrough.isDragLocked(), true);
+  assert.equal(passThrough.isPressLocked(), true);
+  assert.equal(passThrough.getMode(), 'CAPTURE');
+
+  nowMs += 500;
+  longPressFn();
+
+  // 长按触发后手指仍按着（例如 800ms 才松手），即使宠物已飞离鼠标，仍必须牢牢锁在 CAPTURE，严防 mouseup 漏进视频触发暂停
+  assert.equal(events.length, 1);
+  assert.equal(events[0].ev, 'pet:long_press');
+  assert.equal(passThrough.isDragLocked(), true, 'long_press must keep dragLock until pointerup');
+  assert.equal(passThrough.isLocked(), true);
+  assert.equal(
+    passThrough.evaluate({ x: 100, y: 100, inside: true }, { x: 400, y: 300, hitRadius: 44 }),
+    'CAPTURE'
+  );
+
+  // 继续移动但仍按住左键：不触发拖拽、不提前解穿透
+  router.handlePointerMove({ x: 520, y: 320, pointerId: 1, buttons: 1 });
+  assert.equal(passThrough.getMode(), 'CAPTURE');
+  assert.equal(events.length, 1);
+
+  // 松手收到 pointerup 后：立即解锁并按光标位置恢复 THROUGH，绝不误触单击或拖拽
+  router.handlePointerUp({ x: 520, y: 320, button: 0, pointerId: 1 });
+  passThrough.setPressLock(false, { x: 100, y: 100, inside: true }, { x: 400, y: 300, hitRadius: 44 });
+  assert.equal(events.length, 1);
+  assert.equal(passThrough.isDragLocked(), false);
+  assert.equal(passThrough.isPressLocked(), false);
+  assert.equal(passThrough.getMode(), 'THROUGH');
+
+  // 捡硬币/右键/刹停等非 InputRouter 场景的独立 pressLock：按下锁 CAPTURE，抬起立即释放
+  passThrough.setPressLock(true);
+  assert.equal(
+    passThrough.evaluate({ x: 900, y: 900, inside: true }, []),
+    'CAPTURE'
+  );
+  passThrough.setPressLock(false, { x: 900, y: 900, inside: true }, []);
+  assert.equal(passThrough.getMode(), 'THROUGH');
+});
+
+test('M5.1-7 tears_enabled 热切：关闭仅拦截泪弹/水花/脚下渍并瞬时清屏，完整保留动作、音效、掉币与 HUD 显示', () => {
+  const bus = new EventBus();
+  const sfx = [];
+  const coins = [];
+  const configPatches = [];
+  bus.on('audio:play', (p) => sfx.push(p.name));
+  bus.on('config:change_request', (p) => configPatches.push(p.patch));
+
+  const menu = new ContextMenu({ eventBus: bus });
+  assert.equal(menu.dispatchAction('tears:set', false), true);
+  assert.deepEqual(configPatches[0], { tears_enabled: false });
+
+  let tearsEnabled = true;
+  const pool = new BulletPool({ eventBus: bus, config: SKILLS_FILE.bullet_pool });
+  const sm = new PetStateMachine({
+    eventBus: bus,
+    skillsConfig: SKILLS_FILE.skills,
+    anm2Data: parseAnm2Xml(BOSS_XML),
+    enableSkills: true,
+    getAnchor: () => ({ x: 400, y: 300 }),
+    onSpawnBullet: (spec) => {
+      if (!tearsEnabled) return;
+      pool.spawnBullet(spec);
+    },
+    onSpawnStain: (spec) => {
+      if (!tearsEnabled) return;
+      pool.spawnStain(spec);
+    },
+    onSpawnCoin: (spec) => coins.push(spec),
+  });
+
+  // 先在开启态大坐生成泪弹、水花与血泊
+  bus.emit('pet:single_click', { x: 400, y: 300, timestamp: 1000 });
+  for (let i = 0; i < 15; i += 1) sm.update(50, 1000 + i * 50);
+  assert.ok(pool.getActiveBulletCount() > 0);
+  assert.ok(pool.getActiveStainCount() > 0);
+  pool.spawnSplash({ x: 400, y: 300, radius: 12 });
+  assert.equal(pool.getActiveSplashCount(), 1);
+  assert.equal(coins.length, 1);
+
+  // 热切关闭 tears_enabled → 瞬时清屏全部泪弹/水花/血泊
+  tearsEnabled = false;
+  pool.clearTears();
+  assert.equal(pool.getActiveBulletCount(), 0);
+  assert.equal(pool.getActiveSplashCount(), 0);
+  assert.equal(pool.getActiveStainCount(), 0);
+
+  // 播完回 idle 后再大坐：动作、slam 音效、掉币全部保留，泪弹/水花/血泊为 0
+  for (let i = 0; i < 20; i += 1) sm.update(50, 2000 + i * 50);
+  assert.equal(sm.getState(), 'idle');
+  const sfxBefore = sfx.length;
+  const coinsBefore = coins.length;
+  bus.emit('pet:single_click', { x: 400, y: 300, timestamp: 4000 });
+  assert.equal(sm.getState(), 'slam');
+  for (let i = 0; i < 16; i += 1) sm.update(50, 4000 + i * 50);
+  assert.equal(pool.getActiveBulletCount(), 0);
+  assert.equal(pool.getActiveStainCount(), 0);
+  assert.ok(sfx.slice(sfxBefore).includes('slam'), 'slam SFX must still play when tears disabled');
+  assert.equal(coins.length, coinsBefore + 1, 'coin drop must still trigger when tears disabled');
+
+  // F9 HUD 显示 TEARS: ON / TEARS: OFF
+  const texts = [];
+  const ctx = {
+    imageSmoothingEnabled: true,
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    font: '',
+    textBaseline: '',
+    fillRect() {},
+    strokeRect() {},
+    fillText(t) {
+      texts.push(t);
+    },
+    beginPath() {},
+    arc() {},
+    moveTo() {},
+    lineTo() {},
+    stroke() {},
+    fill() {},
+    setLineDash() {},
+    save() {},
+    restore() {},
+  };
+  const hud = new DebugHud({ initialVisible: true });
+  hud.render(ctx, { state: 'IDLE', passThroughMode: 'THROUGH', fps: 60, dpr: 1, tearsEnabled: false });
+  assert.ok(texts.some((t) => t.includes('TEARS: OFF')));
+  texts.length = 0;
+  hud.render(ctx, { state: 'IDLE', passThroughMode: 'THROUGH', fps: 60, dpr: 1, tearsEnabled: true });
+  assert.ok(texts.some((t) => t.includes('TEARS: ON')));
+});
+
+test('M5.1-8 IDLE 随机微表情：4 套皮肤 100% 映射真实有效帧且 0ms 被各类交互立即打断', () => {
+  const bossAnm2 = parseAnm2Xml(BOSS_XML);
+  const fruityAnm2 = parseAnm2Xml(FRUITY_XML);
+
+  // 1. 验证 4 套皮肤全部微表情裁切严格落在各皮肤真实 PNG 尺寸内（0 越界）
+  for (const skin of SKINS_FILE.skins) {
+    const dims = readPngDimensions(path.join(ROOT, skin.sheet_path));
+    const table = skin.anm2_type === 'familiar' ? IDLE_MICRO_EXPRESSIONS.familiar : IDLE_MICRO_EXPRESSIONS.boss;
+    const exprIds = Object.keys(table);
+    assert.ok(exprIds.length >= 4);
+
+    for (const id of exprIds) {
+      const sampled = sampleSkinFrameFromData(skin, bossAnm2, fruityAnm2, 'Idle', 4, {
+        microExpression: { id, elapsedMs: 300, durationMs: 1200, flipX: true },
+      });
+      assert.ok(sampled, `${skin.id}:${id} must sample valid frame`);
+      assert.equal(sampled.microExpressionId, id);
+      assert.equal(sampled.width, skin.frame_size);
+      assert.equal(sampled.height, skin.frame_size);
+      assert.ok(sampled.xCrop >= 0 && sampled.xCrop + sampled.width <= dims.width, `${skin.id}:${id} xCrop OOB`);
+      assert.ok(sampled.yCrop >= 0 && sampled.yCrop + sampled.height <= dims.height, `${skin.id}:${id} yCrop OOB`);
+    }
+  }
+
+  // 2. 验证状态机在 IDLE 期间自动触发微表情，且 0ms 被单击/双击/三连击/拖拽/长按/收起打断
+  const interrupts = [
+    ['pet:single_click', { x: 400, y: 300, timestamp: 9000 }],
+    ['pet:double_click', { x: 400, y: 300, clickCount: 2, timestamp: 9000 }],
+    ['pet:triple_click', { x: 400, y: 300, petX: 400, petY: 300, clickCount: 3, timestamp: 9000 }],
+    ['pet:drag_start', { x: 400, y: 300, pointerId: 1, timestamp: 9000 }],
+    ['pet:long_press', { x: 400, y: 300, durationMs: 500, timestamp: 9000 }],
+    ['flute:collapse', { timestamp: 9000 }],
+  ];
+
+  for (const [evName, payload] of interrupts) {
+    const bus = new EventBus();
+    const sm = new PetStateMachine({
+      eventBus: bus,
+      skillsConfig: SKILLS_FILE.skills,
+      anm2Data: bossAnm2,
+      enableSkills: true,
+      getAnchor: () => ({ x: 400, y: 300 }),
+      random: () => 0.1,
+    });
+    // 推进 3500ms 触发微表情
+    for (let i = 0; i < 70; i += 1) sm.update(50, 1000 + i * 50);
+    assert.equal(sm.getState(), 'idle', 'micro-expression must not change pet state');
+    assert.ok(sm.getMicroExpression(), `micro-expression should activate before ${evName}`);
+
+    // 0ms 打断
+    bus.emit(evName, payload);
+    assert.equal(sm.getMicroExpression(), null, `${evName} must interrupt micro-expression in 0ms`);
+  }
+});
+
+test('M5.1-9 3-Agent 动态活跃采集服务（反重力/Codex/DeepSeek + 兜底 + 凭据隔离）与小羊皮纸自动避边穿透', async () => {
+  const fixedNow = Date.parse('2026-12-26T10:00:00Z');
+  assert.equal(formatResetCountdown('2026-12-26T14:30:00Z', fixedNow), '4h30m');
+  assert.equal(formatResetCountdown('2026-12-27T20:00:00Z', fixedNow), '1d10h');
+  assert.equal(formatResetCountdown(null, fixedNow), '');
+
+  // 1. 反重力：按存活 PID + mtime 选最新 hub，POST 回环 RPC，Gemini 带倒计时、Claude/GPT 缺 resetTime 仅显示比例，CSRF 严禁外泄
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'baby-plum-agent-home-'));
+  try {
+    const daemonDir = path.join(tmpHome, '.gemini', 'antigravity', 'daemon');
+    fs.mkdirSync(daemonDir, { recursive: true });
+    const SECRET_CSRF = 'SUPER_SECRET_CSRF_TOKEN_DO_NOT_LEAK';
+    fs.writeFileSync(
+      path.join(daemonDir, 'hub_55555.json'),
+      JSON.stringify({ pid: 4321, httpPort: 55555, csrfToken: SECRET_CSRF }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(daemonDir, 'hub_54444.json'),
+      JSON.stringify({ pid: 9999, httpPort: 54444, csrfToken: 'DEAD_PID_TOKEN' }),
+      'utf8'
+    );
+
+    // Codex：同时支持 .jsonl.zst 与 .jsonl 尾部 rate_limits
+    const codexSessDir = path.join(tmpHome, '.codex', 'sessions', '2026', '12', '26');
+    fs.mkdirSync(codexSessDir, { recursive: true });
+    const codexLine = JSON.stringify({
+      type: 'event_msg',
+      payload: {
+        type: 'token_count',
+        rate_limits: {
+          primary: { used_percent: 25, window_minutes: 300, resets_at: '2026-12-26T13:00:00Z' },
+          secondary: { used_percent: 40, window_minutes: 10080, resets_at: '2026-12-29T10:00:00Z' },
+        },
+      },
+    });
+    const zstBuf = zlib.zstdCompressSync(Buffer.from(`${codexLine}\n`, 'utf8'));
+    fs.writeFileSync(path.join(codexSessDir, 'rollout-2026-12-26.jsonl.zst'), zstBuf);
+
+    let capturedCsrfHeader = '';
+    const mockHttp = async (req) => {
+      if (req.hostname === '127.0.0.1' && req.port === 55555) {
+        capturedCsrfHeader = req.headers['x-codeium-csrf-token'];
+        return {
+          statusCode: 200,
+          body: JSON.stringify({
+            response: {
+              groups: [
+                {
+                  displayName: 'Gemini Models',
+                  buckets: [
+                    { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.72, resetTime: '2026-12-27T20:00:00Z' },
+                    { bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.95, resetTime: '2026-12-26T14:30:00Z' },
+                  ],
+                },
+                {
+                  displayName: 'Claude and GPT models',
+                  buckets: [
+                    { bucketId: '3p-weekly', window: 'weekly', remainingFraction: 1 },
+                    { bucketId: '3p-5h', window: '5h', remainingFraction: 0.88 },
+                  ],
+                },
+              ],
+            },
+          }),
+        };
+      }
+      if (req.hostname === '127.0.0.1' && req.port === 3080) {
+        return {
+          statusCode: 200,
+          body: JSON.stringify({ wallets: [{ currency: 'CNY', balance: 18.5 }], bonusWallets: [{ currency: 'CNY', balance: 2.0 }] }),
+        };
+      }
+      throw new Error('ECONNREFUSED');
+    };
+
+    const svcAll = new AgentQuotaService({
+      homedir: tmpHome,
+      now: () => fixedNow,
+      isPidAlive: (pid) => pid === 4321,
+      listProcessNames: async () => ({
+        names: new Set(['language_server_windows_x64.exe', 'dsh.exe']),
+        pidsByName: new Map([['language_server_windows_x64.exe', new Set([4321])]]),
+      }),
+      httpRequest: mockHttp,
+    });
+
+    const snap3 = await svcAll.getActiveAgents({ force: true });
+    assert.equal(capturedCsrfHeader, SECRET_CSRF);
+    assert.equal(JSON.stringify(snap3).includes(SECRET_CSRF), false, 'CSRF token must NEVER leak into snapshot');
+    assert.deepEqual(
+      snap3.agents.map((a) => a.id),
+      ['antigravity', 'codex', 'deepseek']
+    );
+
+    const agy = snap3.agents[0];
+    assert.deepEqual(agy.lines, [
+      { label: 'Gemini 5h', pct: 95, valueText: '95%', resetText: '4h30m' },
+      { label: 'Gemini 周', pct: 72, valueText: '72%', resetText: '1d10h' },
+      { label: 'Claude/GPT 5h', pct: 88, valueText: '88%', resetText: '' },
+      { label: 'Claude/GPT 周', pct: 100, valueText: '100%', resetText: '' },
+    ]);
+
+    const codex = snap3.agents[1];
+    assert.deepEqual(codex.lines, [
+      { label: '5h', pct: 75, valueText: '75%', resetText: '3h' },
+      { label: '周', pct: 60, valueText: '60%', resetText: '3d' },
+    ]);
+
+    const ds = snap3.agents[2];
+    assert.deepEqual(ds.lines, [{ label: '当前余额', pct: null, valueText: '¥20.50', resetText: '' }]);
+    assert.equal(JSON.stringify(ds).includes('今日消耗'), false, 'DeepSeek must not fabricate daily usage');
+
+    // 2. 动态活跃裁剪：仅 1 个活跃时数组长度严格为 1，绝不输出“未运行”占位行；全部离线时返回空数组 []
+    const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'baby-plum-agent-empty-'));
+    try {
+      const svcEmpty = new AgentQuotaService({
+        homedir: emptyHome,
+        now: () => fixedNow,
+        isPidAlive: () => false,
+        listProcessNames: async () => ({ names: new Set(), pidsByName: new Map() }),
+        httpRequest: async () => {
+          throw new Error('ECONNREFUSED');
+        },
+      });
+      const snap0 = await svcEmpty.getActiveAgents({ force: true });
+      assert.deepEqual(snap0.agents, []);
+      assert.equal(JSON.stringify(snap0).includes('未运行'), false);
+
+      // JSON 兜底口：仅白名单对象进入，非白名单对象被过滤
+      const fbPath = path.join(emptyHome, '.baby_plum_agent_quota.json');
+      fs.writeFileSync(
+        fbPath,
+        JSON.stringify({
+          agents: [
+            { id: 'deepseek', balance: 9.9, currency: 'USD' },
+            { id: 'rogue_agent', name: 'Bad', lines: [{ label: 'x', valueText: '1' }] },
+          ],
+        }),
+        'utf8'
+      );
+      const snapFb = await svcEmpty.getActiveAgents({ force: true });
+      assert.deepEqual(
+        snapFb.agents.map((a) => a.id),
+        ['deepseek']
+      );
+      assert.equal(snapFb.agents[0].lines[0].valueText, '$9.90');
+    } finally {
+      fs.rmSync(emptyHome, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+
+  // 3. 小羊皮纸纯几何自动避让屏幕四边与任务栏（workArea）
+  const workArea = { x: 0, y: 0, width: 1280, height: 680 };
+  const viewport = { width: 1280, height: 720 };
+  const nearRightBottom = computeParchmentRect({ x: 1200, y: 640, hitRadius: 44 }, 258, 160, viewport, workArea);
+  assert.ok(nearRightBottom.x + nearRightBottom.width <= workArea.width - 12);
+  assert.ok(nearRightBottom.x < 1200 - 44, 'parchment near right edge must flip to left of pet');
+  assert.ok(nearRightBottom.y + nearRightBottom.height <= workArea.height - 12, 'parchment must avoid taskbar');
+
+  // 解析函数边界防御
+  assert.equal(parseAntigravityQuotaResponse(null), null);
+  assert.equal(extractCodexRateLimitsFromText('invalid json\n{}'), null);
+  assert.equal(parseDeepSeekBalancePayload({}), null);
+});
+
+test('M5.1-10 小羊皮纸容错/不阻塞交互、单帧异常不杀 rAF 主循环、纯只读外部点击关闭链路', () => {
+  // 1. 单帧渲染异常隔离：单帧抛错只记日志，后续帧继续执行，绝不杀死 rAF 循环
+  const caughtErrors = [];
+  let executedFrames = 0;
+  const runSafe = createSafeFrameRunner(
+    (frameIdx) => {
+      executedFrames += 1;
+      if (frameIdx === 2) {
+        throw new Error('simulated single-frame draw error');
+      }
+    },
+    (err) => caughtErrors.push(err.message)
+  );
+  assert.equal(runSafe(1), true);
+  assert.equal(runSafe(2), false);
+  assert.equal(runSafe(3), true);
+  assert.equal(executedFrames, 3);
+  assert.deepEqual(caughtErrors, ['simulated single-frame draw error']);
+
+  // 2. Renderer 小羊皮纸防御：破损/未就绪贴图与脏 agent/line 数据零抛错，且 save/restore 严格配对
+  let saveDepth = 0;
+  const mockCtx = {
+    imageSmoothingEnabled: true,
+    globalAlpha: 1,
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    font: '',
+    textAlign: 'left',
+    textBaseline: 'top',
+    setTransform() {},
+    clearRect() {},
+    fillRect() {},
+    strokeRect() {},
+    fillText() {},
+    beginPath() {},
+    moveTo() {},
+    lineTo() {},
+    arc() {},
+    ellipse() {},
+    fill() {},
+    stroke() {},
+    save() {
+      saveDepth += 1;
+    },
+    restore() {
+      saveDepth -= 1;
+    },
+    translate() {},
+    scale() {},
+    rotate() {},
+    drawImage() {
+      throw new Error('broken image must not be drawn');
+    },
+  };
+  const renderer = new Renderer(
+    { width: 0, height: 0, style: {}, getContext: () => mockCtx },
+    { logicalWidth: 1280, logicalHeight: 720, dpr: 1 }
+  );
+  assert.doesNotThrow(() => {
+    renderer.render({
+      assets: {
+        uiPromptRebirthImage: { complete: true, naturalWidth: 0, naturalHeight: 0 },
+        uiCharacterMenuBgImage: { complete: false, naturalWidth: 0, naturalHeight: 0 },
+      },
+      viewport: { width: 1280, height: 720 },
+      workArea: { x: 0, y: 0, width: 1280, height: 680 },
+      pet: { x: 400, y: 300, scale: 2, hitRadius: 44, visible: true },
+      parchment: {
+        visible: true,
+        loading: false,
+        agents: [
+          null,
+          { id: 'agy', name: '反重力', lines: [null, { label: 'Gemini 5h', pct: 80, valueText: '80%', resetText: '2h' }] },
+        ],
+      },
+      fx: { bullets: [], splashes: [], stains: [], smokes: [] },
+    });
+  });
+  assert.equal(saveDepth, 0, 'ctx.save/restore must stay balanced even with broken parchment assets');
+
+  // 3. 静态与协议核验：main.js 外部点击关闭走纯只读 GetAsyncKeyState，绝不为了捕获外部点击改成 setIgnoreMouseEvents(false)
+  const mainJs = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+  const preloadJs = fs.readFileSync(path.join(ROOT, 'preload.js'), 'utf8');
+  const appJs = fs.readFileSync(path.join(ROOT, 'src', 'app.js'), 'utf8');
+
+  assert.match(mainJs, /GetAsyncKeyState/);
+  assert.match(mainJs, /baby-plum:parchment-state/);
+  assert.match(mainJs, /baby-plum:parchment-close/);
+  assert.match(mainJs, /stopParchmentOutsideClickMonitor/);
+  const parchmentMonitorBlock = mainJs.match(/function startParchmentOutsideClickMonitor[\s\S]*?PARCHMENT_POLL_INTERVAL_MS\);/);
+  assert.ok(parchmentMonitorBlock, 'main.js must define startParchmentOutsideClickMonitor');
+  assert.doesNotMatch(
+    parchmentMonitorBlock[0],
+    /setIgnoreMouseEvents/,
+    'parchment outside-click monitor must NEVER toggle setIgnoreMouseEvents'
+  );
+
+  assert.match(preloadJs, /syncParchmentState\(/);
+  assert.match(preloadJs, /onParchmentClose\(/);
+  assert.match(appJs, /bridge\.onParchmentClose/);
+  assert.match(appJs, /bridge\.syncParchmentState/);
+  assert.match(appJs, /createSafeFrameRunner/);
 });

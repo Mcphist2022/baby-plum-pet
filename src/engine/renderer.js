@@ -21,6 +21,7 @@
     const api = factory();
     root.BabyPlum = root.BabyPlum || {};
     root.BabyPlum.Renderer = api.Renderer;
+    root.BabyPlum.computeParchmentRect = api.computeParchmentRect;
   }
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
@@ -88,6 +89,99 @@
 
   function normalizeRenderScale(scale) {
     return Number.isFinite(scale) && scale >= 0.5 ? scale : 2;
+  }
+
+  /**
+   * 纯几何定位：把双击小羊皮纸定位在糖梅宝宝身旁，自动避开屏幕四边与任务栏（workArea）。
+   */
+  function computeParchmentRect(pet, cardWidth, cardHeight, viewport, workArea) {
+    const vw = viewport && Number.isFinite(viewport.width) && viewport.width > 0 ? viewport.width : 1280;
+    const vh = viewport && Number.isFinite(viewport.height) && viewport.height > 0 ? viewport.height : 720;
+    const ax = workArea && Number.isFinite(workArea.x) ? Math.max(0, workArea.x) : 0;
+    const ay = workArea && Number.isFinite(workArea.y) ? Math.max(0, workArea.y) : 0;
+    const aw = workArea && Number.isFinite(workArea.width) && workArea.width > 0 ? workArea.width : vw;
+    const ah = workArea && Number.isFinite(workArea.height) && workArea.height > 0 ? workArea.height : vh;
+
+    const margin = 12;
+    const minX = ax + margin;
+    const maxX = Math.max(minX, Math.min(vw, ax + aw) - cardWidth - margin);
+    const minY = ay + margin;
+    const maxY = Math.max(minY, Math.min(vh, ay + ah) - cardHeight - margin);
+
+    const petX = pet && Number.isFinite(pet.x) ? pet.x : ax + aw / 2;
+    const petY = pet && Number.isFinite(pet.y) ? pet.y : ay + ah / 2;
+    const gap = (pet && Number.isFinite(pet.hitRadius) ? pet.hitRadius : 40) + 18;
+
+    const rightX = Math.round(petX + gap);
+    const leftX = Math.round(petX - gap - cardWidth);
+    let x = rightX;
+    if (rightX > maxX && leftX >= minX) {
+      x = leftX;
+    }
+    x = Math.min(maxX, Math.max(minX, x));
+
+    const desiredY = Math.round(petY - cardHeight / 2);
+    const y = Math.min(maxY, Math.max(minY, desiredY));
+
+    return { x, y, width: cardWidth, height: cardHeight };
+  }
+
+  function isDrawableImage(img) {
+    if (!img) return false;
+    if (typeof img === 'object') {
+      if (img.complete === false) return false;
+      if (typeof img.naturalWidth === 'number' && img.naturalWidth <= 0) return false;
+      if (typeof img.naturalHeight === 'number' && img.naturalHeight <= 0) return false;
+    }
+    return true;
+  }
+
+  /**
+   * 使用 prompt_rebirthdata.png 空白撕边纸 (0,208,400,192) 绘制自适应高度 9-slice 纸面。
+   * 贴图未就绪、破损或尺寸越界时自动安全回退矢量手绘纸面，严禁抛出未捕获异常。
+   */
+  function drawTornPaperNineSlice(ctx, img, x, y, w, h) {
+    const sx = 0;
+    const sy = 208;
+    const sw = 400;
+    const sh = 192;
+    const b = 18; // 原始撕边宽度
+    const db = Math.min(18, Math.floor(Math.min(w, h) / 3));
+
+    const hasValidDimensions =
+      isDrawableImage(img) &&
+      (typeof img.naturalWidth !== 'number' || img.naturalWidth >= sx + sw) &&
+      (typeof img.naturalHeight !== 'number' || img.naturalHeight >= sy + sh);
+
+    if (hasValidDimensions && typeof ctx.drawImage === 'function' && w > db * 2 && h > db * 2) {
+      try {
+        ctx.imageSmoothingEnabled = false;
+        // 4 corners
+        ctx.drawImage(img, sx, sy, b, b, x, y, db, db);
+        ctx.drawImage(img, sx + sw - b, sy, b, b, x + w - db, y, db, db);
+        ctx.drawImage(img, sx, sy + sh - b, b, b, x, y + h - db, db, db);
+        ctx.drawImage(img, sx + sw - b, sy + sh - b, b, b, x + w - db, y + h - db, db, db);
+        // 4 edges
+        ctx.drawImage(img, sx + b, sy, sw - b * 2, b, x + db, y, w - db * 2, db);
+        ctx.drawImage(img, sx + b, sy + sh - b, sw - b * 2, b, x + db, y + h - db, w - db * 2, db);
+        ctx.drawImage(img, sx, sy + b, b, sh - b * 2, x, y + db, db, h - db * 2);
+        ctx.drawImage(img, sx + sw - b, sy + b, b, sh - b * 2, x + w - db, y + db, db, h - db * 2);
+        // center fill
+        ctx.drawImage(img, sx + b, sy + b, sw - b * 2, sh - b * 2, x + db, y + db, w - db * 2, h - db * 2);
+        return;
+      } catch (_error) {
+        /* 贴图绘制异常时无缝回退手绘纸面 */
+      }
+    }
+
+    // 缺图兜底：以撒手绘撕边便签纸
+    ctx.fillStyle = 'rgba(42, 31, 27, 0.35)';
+    ctx.fillRect(x + 3, y + 4, w, h);
+    ctx.fillStyle = '#e7d8d2';
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = '#332520';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
   }
 
   function findFirstFrame(anm2Data, animName, tickFloat = 0) {
@@ -864,7 +958,8 @@
           ctx.save();
           ctx.imageSmoothingEnabled = false;
           ctx.translate(snappedGx, snappedGy);
-          if (pet.facingFlipX) {
+          const flipCombined = Boolean(pet.facingFlipX) !== Boolean(f.microFlipX);
+          if (flipCombined) {
             ctx.scale(-1, 1);
           }
           ctx.translate(f.xPosition * scale, f.yPosition * scale);
@@ -927,7 +1022,166 @@
     }
 
     /**
-     * 逐帧渲染：清屏 → 地面红血泊 → 泪弹与宠物地面阴影 → 泪弹与水花 → 糖梅宝宝本体 → 调试 HUD。
+     * 层 4D：双击桌宠唤出的以撒风小羊皮纸 3-Agent 看板（100% 纯鼠标穿透、高度随活跃条目自适应）。
+     */
+    _drawAgentParchment(parchment, pet, viewport, workArea, assets) {
+      if (!parchment || !parchment.visible) return;
+
+      const ctx = this.ctx;
+      const rawAgents = Array.isArray(parchment.agents) ? parchment.agents : [];
+      const agents = rawAgents.filter((a) => a && typeof a === 'object');
+      const loading = Boolean(parchment.loading && agents.length === 0);
+
+      const cardWidth = 278;
+      const padX = 22;
+      const padTop = 20;
+      const padBottom = 18;
+      const headerHeight = 20;
+      const rowHeight = 18;
+      const agentHeaderHeight = 18;
+      const agentGap = 7;
+
+      let contentHeight = 0;
+      if (loading || agents.length === 0) {
+        contentHeight = 22;
+      } else {
+        for (let i = 0; i < agents.length; i += 1) {
+          const rawLines = Array.isArray(agents[i].lines) ? agents[i].lines : [];
+          const validLinesCount = rawLines.filter((l) => l && typeof l === 'object').length;
+          contentHeight += agentHeaderHeight + validLinesCount * rowHeight;
+          if (i < agents.length - 1) contentHeight += agentGap;
+        }
+      }
+
+      const cardHeight = Math.max(66, padTop + headerHeight + contentHeight + padBottom);
+      const rect = computeParchmentRect(pet, cardWidth, cardHeight, viewport, workArea);
+      const x = rect.x;
+      const y = rect.y;
+
+      const pixelFont = '"IsaacPixelCJK", "Microsoft YaHei UI", "PingFang SC", sans-serif';
+      const monoFont = '"IsaacPixelCJK", Consolas, "Courier New", monospace';
+
+      ctx.save();
+      try {
+        ctx.globalAlpha = 0.94;
+
+        const paperImg = assets && assets.uiPromptRebirthImage ? assets.uiPromptRebirthImage : null;
+        drawTornPaperNineSlice(ctx, paperImg, x, y, cardWidth, cardHeight);
+
+        // 顶部居中图钉（charactermenubg.png (480,0,32,32)）
+        const pinImg = assets && assets.uiCharacterMenuBgImage ? assets.uiCharacterMenuBgImage : null;
+        const pinDrawable =
+          isDrawableImage(pinImg) &&
+          (typeof pinImg.naturalWidth !== 'number' || pinImg.naturalWidth >= 512) &&
+          (typeof pinImg.naturalHeight !== 'number' || pinImg.naturalHeight >= 32);
+        if (pinDrawable && typeof ctx.drawImage === 'function') {
+          try {
+            ctx.imageSmoothingEnabled = false;
+            ctx.drawImage(pinImg, 480, 0, 32, 32, Math.round(x + cardWidth / 2 - 9), Math.round(y - 6), 18, 18);
+          } catch (_err) {
+            /* 忽略图钉破损图异常 */
+          }
+        }
+
+        ctx.textBaseline = 'top';
+        ctx.textAlign = 'left';
+
+        // 极简纸面标题
+        let cy = y + padTop;
+        ctx.font = `12px ${pixelFont}`;
+        ctx.fillStyle = '#3b241d';
+        ctx.fillText('活跃 AGENT 看板', x + padX, cy);
+
+        // 细虚分隔线
+        cy += 16;
+        ctx.strokeStyle = 'rgba(59, 36, 29, 0.35)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(x + padX, Math.round(cy) + 0.5);
+        ctx.lineTo(x + cardWidth - padX, Math.round(cy) + 0.5);
+        ctx.stroke();
+        cy += 6;
+
+        if (loading) {
+          ctx.font = `12px ${pixelFont}`;
+          ctx.fillStyle = '#6b534a';
+          ctx.fillText('正在读取活跃额度...', x + padX, cy);
+        } else if (agents.length === 0) {
+          ctx.font = `12px ${pixelFont}`;
+          ctx.fillStyle = '#6b534a';
+          ctx.fillText('当前无活跃 Agent', x + padX, cy);
+        } else {
+          const innerW = cardWidth - padX * 2;
+          for (let i = 0; i < agents.length; i += 1) {
+            const agent = agents[i];
+            const lines = (Array.isArray(agent.lines) ? agent.lines : []).filter(
+              (l) => l && typeof l === 'object'
+            );
+
+            // 活跃 Agent 名称（带像素菱形/方标）
+            ctx.fillStyle = '#8f1d24';
+            ctx.fillRect(x + padX, cy + 3, 5, 5);
+            ctx.font = `12px ${pixelFont}`;
+            ctx.fillStyle = '#261712';
+            ctx.fillText(String(agent.name || agent.id || ''), x + padX + 9, cy);
+            cy += agentHeaderHeight;
+
+            for (let k = 0; k < lines.length; k += 1) {
+              const line = lines[k];
+              const label = String(line.label || '');
+              const valueText = String(line.valueText || '');
+              const resetText = typeof line.resetText === 'string' && line.resetText.length > 0 ? line.resetText : '';
+              const hasPct = typeof line.pct === 'number' && Number.isFinite(line.pct);
+
+              ctx.font = `11px ${pixelFont}`;
+              ctx.fillStyle = '#4a352e';
+              ctx.textAlign = 'left';
+              ctx.fillText(label, x + padX + 4, cy + 1);
+
+              if (hasPct) {
+                // 像素风进度条
+                const barW = 54;
+                const barH = 6;
+                const barX = x + padX + 92;
+                const barY = cy + 4;
+                ctx.fillStyle = 'rgba(43, 28, 23, 0.16)';
+                ctx.fillRect(barX, barY, barW, barH);
+                ctx.strokeStyle = '#3b241d';
+                ctx.lineWidth = 1;
+                ctx.strokeRect(barX + 0.5, barY + 0.5, barW - 1, barH - 1);
+                const fillW = Math.max(0, Math.min(barW - 2, Math.round(((barW - 2) * line.pct) / 100)));
+                ctx.fillStyle = line.pct <= 20 ? '#b91c1c' : line.pct <= 50 ? '#b45309' : '#2f6f3e';
+                if (fillW > 0) ctx.fillRect(barX + 1, barY + 1, fillW, barH - 2);
+              }
+
+              const rightText = resetText ? `${valueText} ${resetText}` : valueText;
+              ctx.font = `11px ${monoFont}`;
+              ctx.fillStyle = '#261712';
+              ctx.textAlign = 'right';
+              ctx.fillText(rightText, x + padX + innerW, cy + 1);
+              ctx.textAlign = 'left';
+
+              cy += rowHeight;
+            }
+
+            if (i < agents.length - 1) {
+              cy += 2;
+              ctx.strokeStyle = 'rgba(59, 36, 29, 0.2)';
+              ctx.beginPath();
+              ctx.moveTo(x + padX, Math.round(cy) + 0.5);
+              ctx.lineTo(x + cardWidth - padX, Math.round(cy) + 0.5);
+              ctx.stroke();
+              cy += agentGap - 2;
+            }
+          }
+        }
+      } finally {
+        ctx.restore();
+      }
+    }
+
+    /**
+     * 逐帧渲染：清屏 → 地面红血泊 → 泪弹与宠物地面阴影 → 泪弹与水花 → 糖梅宝宝本体 → 穿透小羊皮纸 → 调试 HUD。
      */
     render(frame, debugHud = null) {
       this.clear();
@@ -963,7 +1217,7 @@
         }
       }
 
-      // 4. 实体交互层（桌面硬币 → 溜溜笛 → 糖梅宝宝 .anm2 本体 → 拾取飘字）
+      // 4. 实体交互层（桌面硬币 → 溜溜笛 → 糖梅宝宝 .anm2 本体 → 双击纯穿透小羊皮纸）
       if (frame.coins && Array.isArray(frame.coins)) {
         this._drawCoins(frame.coins, assets);
       }
@@ -973,8 +1227,8 @@
       if (frame.pet) {
         this._drawPet(frame.pet, assets);
       }
-      if (frame.coinFloats && Array.isArray(frame.coinFloats)) {
-        this._drawCoinFloats(frame.coinFloats);
+      if (frame.parchment && frame.parchment.visible) {
+        this._drawAgentParchment(frame.parchment, frame.pet, frame.viewport, frame.workArea, assets);
       }
 
       // 5. F9 调试 HUD（最顶）
@@ -996,5 +1250,6 @@
   return {
     Renderer,
     PLACEHOLDER_GRID,
+    computeParchmentRect,
   };
 });

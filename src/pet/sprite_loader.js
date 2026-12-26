@@ -33,6 +33,7 @@
     root.BabyPlum.normalizeSkinsManifest = api.normalizeSkinsManifest;
     root.BabyPlum.clampTint = api.clampTint;
     root.BabyPlum.normalizeTearTheme = api.normalizeTearTheme;
+    root.BabyPlum.IDLE_MICRO_EXPRESSIONS = api.IDLE_MICRO_EXPRESSIONS;
   }
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
@@ -42,6 +43,157 @@
   const BOSS_BOUNCE_WINDUP_TICKS = 30;
   const FAMILIAR_ATTACK_START_TICKS = 18;
   const VALID_TEAR_THEMES = Object.freeze(['red', 'white', 'purple']);
+
+  /**
+   * 4 套皮肤待机随机微表情真实帧映射表（全部严格取自各皮肤自身真实精灵图集，零跨皮肤硬拼）：
+   *   - boss（classic / delirium，512×448，64×64 格）：直接使用真实多表情成对扑翅帧；
+   *   - familiar（fruity / delirium_fruity，128×128，32×32 格）：使用自身真实帧 + 轻微呼吸/张望形变补足。
+   */
+  const IDLE_MICRO_EXPRESSIONS = Object.freeze({
+    boss: Object.freeze({
+      happy_giggle: Object.freeze({
+        frames: Object.freeze([
+          Object.freeze({ xCrop: 0, yCrop: 0, width: 64, height: 64 }),
+          Object.freeze({ xCrop: 64, yCrop: 0, width: 64, height: 64 }),
+        ]),
+        breathAmp: 0.04,
+        tiltDeg: 0,
+        allowFlip: false,
+      }),
+      squint_smile: Object.freeze({
+        frames: Object.freeze([
+          Object.freeze({ xCrop: 128, yCrop: 64, width: 64, height: 64 }),
+          Object.freeze({ xCrop: 192, yCrop: 64, width: 64, height: 64 }),
+        ]),
+        breathAmp: 0.03,
+        tiltDeg: 0,
+        allowFlip: false,
+      }),
+      sleepy_chill: Object.freeze({
+        frames: Object.freeze([
+          Object.freeze({ xCrop: 384, yCrop: 128, width: 64, height: 64 }),
+          Object.freeze({ xCrop: 448, yCrop: 128, width: 64, height: 64 }),
+        ]),
+        breathAmp: 0.02,
+        tiltDeg: 0,
+        allowFlip: false,
+      }),
+      shy_pout: Object.freeze({
+        frames: Object.freeze([
+          Object.freeze({ xCrop: 0, yCrop: 384, width: 64, height: 64 }),
+          Object.freeze({ xCrop: 64, yCrop: 384, width: 64, height: 64 }),
+        ]),
+        breathAmp: 0.03,
+        tiltDeg: 0,
+        allowFlip: false,
+      }),
+      peek_look: Object.freeze({
+        frames: Object.freeze([
+          Object.freeze({ xCrop: 64, yCrop: 128, width: 64, height: 64 }),
+          Object.freeze({ xCrop: 128, yCrop: 128, width: 64, height: 64 }),
+        ]),
+        breathAmp: 0.02,
+        tiltDeg: 3,
+        allowFlip: true,
+      }),
+      happy_tilt: Object.freeze({
+        frames: Object.freeze([
+          Object.freeze({ xCrop: 384, yCrop: 64, width: 64, height: 64 }),
+          Object.freeze({ xCrop: 448, yCrop: 64, width: 64, height: 64 }),
+        ]),
+        breathAmp: 0.04,
+        tiltDeg: 4,
+        allowFlip: true,
+      }),
+    }),
+    familiar: Object.freeze({
+      happy_giggle: Object.freeze({
+        frames: Object.freeze([
+          Object.freeze({ xCrop: 0, yCrop: 0, width: 32, height: 32 }),
+          Object.freeze({ xCrop: 32, yCrop: 0, width: 32, height: 32 }),
+        ]),
+        breathAmp: 0.07,
+        tiltDeg: 4,
+        allowFlip: false,
+      }),
+      squint_smile: Object.freeze({
+        frames: Object.freeze([
+          Object.freeze({ xCrop: 0, yCrop: 32, width: 32, height: 32 }),
+          Object.freeze({ xCrop: 32, yCrop: 32, width: 32, height: 32 }),
+        ]),
+        breathAmp: 0.04,
+        tiltDeg: 3,
+        allowFlip: true,
+      }),
+      sleepy_chill: Object.freeze({
+        frames: Object.freeze([
+          Object.freeze({ xCrop: 64, yCrop: 0, width: 32, height: 32 }),
+          Object.freeze({ xCrop: 96, yCrop: 0, width: 32, height: 32 }),
+        ]),
+        breathAmp: 0.05,
+        tiltDeg: 0,
+        allowFlip: false,
+      }),
+      shy_pout: Object.freeze({
+        frames: Object.freeze([
+          Object.freeze({ xCrop: 64, yCrop: 0, width: 32, height: 32 }),
+          Object.freeze({ xCrop: 96, yCrop: 0, width: 32, height: 32 }),
+        ]),
+        breathAmp: 0.06,
+        tiltDeg: 2,
+        allowFlip: true,
+      }),
+      peek_look: Object.freeze({
+        frames: Object.freeze([
+          Object.freeze({ xCrop: 0, yCrop: 32, width: 32, height: 32 }),
+          Object.freeze({ xCrop: 32, yCrop: 32, width: 32, height: 32 }),
+        ]),
+        breathAmp: 0.03,
+        tiltDeg: 6,
+        allowFlip: true,
+      }),
+      happy_tilt: Object.freeze({
+        frames: Object.freeze([
+          Object.freeze({ xCrop: 0, yCrop: 0, width: 32, height: 32 }),
+          Object.freeze({ xCrop: 32, yCrop: 0, width: 32, height: 32 }),
+        ]),
+        breathAmp: 0.06,
+        tiltDeg: 7,
+        allowFlip: true,
+      }),
+    }),
+  });
+
+  function applyMicroExpressionToFrame(frame, skinType, microExpr, tickFloat) {
+    if (!frame || !microExpr || typeof microExpr.id !== 'string') return frame;
+    const table = skinType === 'familiar' ? IDLE_MICRO_EXPRESSIONS.familiar : IDLE_MICRO_EXPRESSIONS.boss;
+    const spec = table[microExpr.id];
+    if (!spec || !spec.frames || spec.frames.length === 0) return frame;
+
+    const frameIdx = Math.floor(Math.max(0, tickFloat) / 4) % spec.frames.length;
+    const crop = spec.frames[frameIdx];
+    const progress =
+      Number.isFinite(microExpr.durationMs) && microExpr.durationMs > 0
+        ? Math.min(1, Math.max(0, (microExpr.elapsedMs || 0) / microExpr.durationMs))
+        : 0.5;
+    const wave = Math.sin(progress * Math.PI);
+    const breath = spec.breathAmp ? Math.sin(progress * Math.PI * 3) * spec.breathAmp : 0;
+    const nextXScale = frame.xScale * (1 + breath);
+    const nextYScale = frame.yScale * (1 - breath);
+    const tilt = spec.tiltDeg ? wave * spec.tiltDeg * (microExpr.flipX ? -1 : 1) : 0;
+
+    return Object.assign({}, frame, {
+      xCrop: crop.xCrop,
+      yCrop: crop.yCrop,
+      width: crop.width,
+      height: crop.height,
+      xScale: nextXScale,
+      yScale: nextYScale,
+      rotation: frame.rotation + tilt,
+      microExpressionId: microExpr.id,
+      microFlipX: Boolean(spec.allowFlip && microExpr.flipX),
+    });
+  }
 
   function clampTint(val, fallback = 255) {
     const n = Number(val);
@@ -479,7 +631,7 @@
       const bf = sampleAnm2Animation(bossAnm2, animName, safeTick);
       if (!bf) return null;
       const centerRelY = bf.yPosition + (bf.height / 2 - bf.yPivot) * (bf.yScale / 100);
-      return {
+      const baseFrame = {
         xPosition: bf.xPosition,
         yPosition: bf.yPosition,
         xPivot: bf.xPivot,
@@ -502,6 +654,10 @@
         sourceMode: 'boss',
         nativeAnim: animName,
       };
+      if (animName === 'Idle' && context && context.microExpression) {
+        return applyMicroExpressionToFrame(baseFrame, 'boss', context.microExpression, safeTick);
+      }
+      return baseFrame;
     }
 
     const movingUp = Boolean(context && context.movingUp);
@@ -541,7 +697,7 @@
       if (!ff) return null;
       const alignedX = ff.xPosition * normScale;
       const alignedY = BOSS_REST_CENTER_Y + (ff.yPosition - FAMILIAR_REST_CENTER_Y) * normScale;
-      return {
+      const famFrame = {
         xPosition: alignedX,
         yPosition: alignedY,
         xPivot: ff.xPivot,
@@ -564,6 +720,10 @@
         sourceMode: 'familiar_native',
         nativeAnim,
       };
+      if (animName === 'Idle' && context && context.microExpression) {
+        return applyMicroExpressionToFrame(famFrame, 'familiar', context.microExpression, safeTick);
+      }
+      return famFrame;
     }
 
     // 2. 缺失招式（Attack1 / Attack2 / Leave / Descend / Death / Appear）借壳用 Boss 曲线
@@ -918,6 +1078,14 @@
         coinDime: null,
         uiHearts: null,
         hudPickups: null,
+        uiEmptyScreen: null,
+        uiMenuOverlay: null,
+        uiMenuShadow: null,
+        uiOptionsMenu: null,
+        uiChallengeCustom: null,
+        uiPromptRebirth: null,
+        uiCharacterMenuBg: null,
+        uiSeedWidget: null,
       };
 
       // 启动期一次性离屏烘焙的乳白 / 梅紫三件套缓存（运行期零逐像素计算）
@@ -984,6 +1152,14 @@
         'coinDime',
         'uiHearts',
         'hudPickups',
+        'uiEmptyScreen',
+        'uiMenuOverlay',
+        'uiMenuShadow',
+        'uiOptionsMenu',
+        'uiChallengeCustom',
+        'uiPromptRebirth',
+        'uiCharacterMenuBg',
+        'uiSeedWidget',
       ];
       const results = await Promise.all(
         keys.map((key) => (typeof urls[key] === 'string' && urls[key].length > 0 ? this._imageLoader(urls[key]) : null))
@@ -1174,6 +1350,9 @@
         coinAnm2: this.coinAnm2,
         uiHeartsImage: this.images.uiHearts,
         hudPickupsImage: this.images.hudPickups,
+        uiPromptRebirthImage: this.images.uiPromptRebirth,
+        uiCharacterMenuBgImage: this.images.uiCharacterMenuBg,
+        uiSeedWidgetImage: this.images.uiSeedWidget,
       };
     }
   }
@@ -1189,5 +1368,6 @@
     VALID_TEAR_THEMES,
     clampTint,
     normalizeTearTheme,
+    IDLE_MICRO_EXPRESSIONS,
   };
 });

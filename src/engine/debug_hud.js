@@ -49,6 +49,7 @@
 
   const LOG_COLORS = Object.freeze({
     'pet:single_click': '#fda4af',
+    'pet:double_click': '#f5d0a9',
     'pet:triple_click': '#d8b4fe',
     'pet:long_press': '#fcd34d',
     'pet:drag_start': '#93c5fd',
@@ -79,6 +80,8 @@
     switch (eventName) {
       case 'pet:single_click':
         return `${prefix} SINGLE_CLICK ${formatCoord(p)}`;
+      case 'pet:double_click':
+        return `${prefix} DOUBLE_CLICK ${formatCoord(p)}`;
       case 'pet:triple_click': {
         const count = Number.isFinite(p.clickCount) ? p.clickCount : 3;
         return `${prefix} TRIPLE_CLICK x${count} ${formatCoord(p)}`;
@@ -148,6 +151,7 @@
 
         const gestureEvents = [
           'pet:single_click',
+          'pet:double_click',
           'pet:triple_click',
           'pet:long_press',
           'pet:drag_start',
@@ -334,6 +338,8 @@
       const petSkin = typeof snapshot.skin === 'string' && snapshot.skin.length > 0 ? snapshot.skin : 'classic';
       const mutedVal = typeof snapshot.muted === 'boolean' ? snapshot.muted : true;
       const mutedText = mutedVal ? 'ON' : 'OFF';
+      const tearsVal = typeof snapshot.tearsEnabled === 'boolean' ? snapshot.tearsEnabled : true;
+      const tearsText = tearsVal ? 'ON' : 'OFF';
 
       const headerLines = [
         { text: 'BABY PLUM DEBUG HUD [F9]', color: '#f8fafc', bold: true },
@@ -351,7 +357,7 @@
           bold: bulletAtCap,
         },
         { text: `STAINS  : ${activeStains}   SCALE: ${petScale}x   MUTE: ${mutedText}`, color: '#fca5a5' },
-        { text: `SKIN    : ${petSkin}`, color: '#d8b4fe' },
+        { text: `SKIN    : ${petSkin}   TEARS: ${tearsText}`, color: tearsVal ? '#d8b4fe' : '#94a3b8' },
         {
           text: `COINS   : ${Number.isFinite(snapshot.walletCoins) ? snapshot.walletCoins : 0}c  GROUND: ${Array.isArray(snapshot.coinTargets) ? snapshot.coinTargets.length : 0}`,
           color: '#fde047',

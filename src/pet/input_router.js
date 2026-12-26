@@ -314,7 +314,8 @@
         if (!this._pressing || this._dragging || this._longPressFired) return;
 
         this._longPressFired = true;
-        // 长按触发时清空任何待定连击计数，严禁串扰
+        // 长按触发时仅清空待定连击计数，严禁提前释放 dragLock（直到收到 pointerup / pointercancel 才解锁），
+        // 避免手指尚未抬起时窗口恢复 THROUGH 导致 mouseup/click 穿透到底层视频播放器触发暂停。
         this._clearClickWindow();
 
         const ts = this._now();
@@ -531,11 +532,18 @@
         this._clickCount = 0;
         this._lastClickPos = null;
 
-        // 窗口到期恰好 1 次 → 单击；2 次按契约忽略（不触发单击也不触发三连击）
+        // 窗口到期：1 次 → 单击大坐；2 次 → 双击小羊皮纸看板
         if (count === 1) {
           this._eventBus.emit('pet:single_click', {
             x: pos.x,
             y: pos.y,
+            timestamp: this._now(),
+          });
+        } else if (count === 2) {
+          this._eventBus.emit('pet:double_click', {
+            x: pos.x,
+            y: pos.y,
+            clickCount: 2,
             timestamp: this._now(),
           });
         }

@@ -2,9 +2,9 @@
   "schema_version": 1,
   "scale": 2,
   "muted": true,
+  "tears_enabled": true,
   "position": null,
   "skin": "classic",
-  "panel_theme": "dark",
   "economy": {
     "coins": 0,
     "xp": 0,

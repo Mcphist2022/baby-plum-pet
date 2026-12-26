@@ -445,11 +445,11 @@ test('M5-6 独立控制面板安全边界与主进程双窗口生命周期闭环
   assert.doesNotMatch(panelJs, /require\(['"]electron['"]\)/);
 
   const panelHtml = fs.readFileSync(path.join(ROOT, 'panel.html'), 'utf8');
-  for (const label of ['互动', '换肤', '定时', '商店', '监控', '设置']) {
+  for (const label of ['养成与互动', '换肤与体型', '专注定时', '系统设置']) {
     assert.ok(panelHtml.includes(label), `panel.html missing tab: ${label}`);
   }
-  assert.ok(panelHtml.includes('V2 敬请期待'));
-  assert.ok(panelHtml.includes('M5.5 敬请期待'));
+  assert.equal(panelHtml.includes('tab-shop'), false, 'placeholder shop tab must be removed');
+  assert.equal(panelHtml.includes('tab-monitor'), false, 'placeholder monitor tab must be removed');
   assert.ok(panelHtml.includes('id="avatar-canvas"'));
 
   const mainJs = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');

@@ -119,6 +119,16 @@
           return true;
         }
 
+        case 'tears:set': {
+          const tearsEnabled = Boolean(value);
+          this._eventBus.emit('config:change_request', {
+            patch: { tears_enabled: tearsEnabled },
+            immediate: true,
+            timestamp: ts,
+          });
+          return true;
+        }
+
         case 'pomodoro:start': {
           if (typeof value !== 'string' || !VALID_POMODORO_MODES.has(value)) return false;
           this._eventBus.emit('pomodoro:start', { mode: value, timestamp: ts });

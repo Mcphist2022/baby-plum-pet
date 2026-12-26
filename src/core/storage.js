@@ -47,9 +47,9 @@
     schema_version: SCHEMA_VERSION,
     scale: 2,
     muted: true,
+    tears_enabled: true,
     position: null,
     skin: 'classic',
-    panel_theme: 'dark',
     economy: DEFAULT_ECONOMY,
   });
 

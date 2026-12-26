@@ -17,6 +17,7 @@
     const api = factory();
     root.BabyPlum = root.BabyPlum || {};
     root.BabyPlum.PassThroughController = api.PassThroughController;
+    root.BabyPlum.createSafeFrameRunner = api.createSafeFrameRunner;
     root.BabyPlum.computeOrbitPosition = api.computeOrbitPosition;
     root.BabyPlum.computeScaleMetrics = api.computeScaleMetrics;
     root.BabyPlum.isPointInCircle = api.isPointInCircle;
@@ -118,11 +119,33 @@
     };
   }
 
+  /**
+   * 隔离单帧渲染异常的 rAF 安全执行器：单帧抛错只记日志，绝不终止后续 requestAnimationFrame 循环。
+   * @param {(now: number) => void} stepFn
+   * @param {(error: unknown) => void} [onError]
+   */
+  function createSafeFrameRunner(stepFn, onError = null) {
+    return function runSafeFrame(now) {
+      try {
+        stepFn(now);
+        return true;
+      } catch (error) {
+        if (typeof onError === 'function') {
+          onError(error);
+        } else if (typeof console !== 'undefined' && typeof console.error === 'function') {
+          console.error('[app] 主循环单帧异常（已隔离恢复）:', error);
+        }
+        return false;
+      }
+    };
+  }
+
   class PassThroughController {
     constructor(bridge = null) {
       this._bridge = bridge;
       this._ignore = true;
       this._dragLocked = false;
+      this._pressLocked = false;
       this._lastSentDragging = false;
       this._lastReason = 'init';
       this._send(true, { force: true, dragging: false });
@@ -136,6 +159,14 @@
       return this._dragLocked;
     }
 
+    isPressLocked() {
+      return this._pressLocked;
+    }
+
+    isLocked() {
+      return this._dragLocked || this._pressLocked;
+    }
+
     getMode() {
       return this._ignore ? 'THROUGH' : 'CAPTURE';
     }
@@ -145,7 +176,7 @@
     }
 
     _send(ignore, options = {}) {
-      const { force = false, notifyMain = true, dragging = this._dragLocked } = options;
+      const { force = false, notifyMain = true, dragging = this.isLocked() } = options;
       const nextIgnore = Boolean(ignore);
       const nextDragging = nextIgnore ? false : Boolean(dragging);
       const stateChanged = nextIgnore !== this._ignore || nextDragging !== this._lastSentDragging;
@@ -163,6 +194,32 @@
       return true;
     }
 
+    setPressLock(locked, mouse = null, target = null) {
+      const nextLocked = Boolean(locked);
+      if (nextLocked === this._pressLocked) {
+        return this.getMode();
+      }
+
+      this._pressLocked = nextLocked;
+      if (nextLocked) {
+        this._lastReason = 'press-lock';
+        this._send(false, { dragging: true });
+        return 'CAPTURE';
+      }
+
+      if (this._dragLocked) {
+        this._send(false, { dragging: true });
+        return 'CAPTURE';
+      }
+
+      this._lastReason = 'press-unlock';
+      if (mouse !== null || target !== null) {
+        return this.evaluate(mouse, target);
+      }
+      this._send(this._ignore, { dragging: false });
+      return this.getMode();
+    }
+
     setDragLock(locked, mouse = null, target = null) {
       const nextLocked = Boolean(locked);
       if (nextLocked === this._dragLocked) {
@@ -176,6 +233,11 @@
         return 'CAPTURE';
       }
 
+      if (this._pressLocked) {
+        this._send(false, { dragging: true });
+        return 'CAPTURE';
+      }
+
       this._lastReason = 'drag-unlock';
       if (mouse !== null || target !== null) {
         return this.evaluate(mouse, target);
@@ -185,7 +247,7 @@
     }
 
     evaluate(mouse, targetOrTargets) {
-      if (this._dragLocked) {
+      if (this.isLocked()) {
         this._send(false, { dragging: true });
         return 'CAPTURE';
       }
@@ -216,6 +278,7 @@
     forceThrough(options = {}) {
       const { reason = 'forced-through', notifyMain = true, forceSend = false } = options;
       this._dragLocked = false;
+      this._pressLocked = false;
       this._lastReason = reason;
       this._send(true, { notifyMain, force: forceSend, dragging: false });
       return 'THROUGH';
@@ -278,6 +341,11 @@
         ? spriteLoader.hasAnyPetSprite()
         : spriteLoader.hasBabyPlumSprite();
 
+    // 预加载像素中文字体（供桌面小羊皮纸使用，失败静默回退）
+    if (document.fonts && typeof document.fonts.load === 'function') {
+      document.fonts.load('12px "IsaacPixelCJK"').catch(() => {});
+    }
+
     // 初始化音频模块并预解码已存在的原版音效槽位（默认静音，缺配置安全回退 true，已有配置尊重用户选择）
     const initialMuted =
       userConfig && typeof userConfig.muted === 'boolean' ? userConfig.muted : true;
@@ -291,11 +359,118 @@
       hasSprite
     );
     let muted = initialMuted;
+    let tearsEnabled =
+      userConfig && typeof userConfig.tears_enabled === 'boolean' ? userConfig.tears_enabled : true;
     let configuredSkin = normalizeSkin(userConfig && userConfig.skin);
     let activeSkin =
       typeof spriteLoader.resolveSkinId === 'function'
         ? spriteLoader.resolveSkinId(configuredSkin)
         : configuredSkin;
+
+    // 双击小羊皮纸 3-Agent 动态活跃看板（100% 鼠标穿透，绝不加入命中集合）
+    const parchmentState = {
+      visible: false,
+      loading: false,
+      agents: [],
+      updatedAt: 0,
+    };
+    let parchmentRefreshTimer = null;
+    let parchmentRefreshSeq = 0;
+    let lastSyncedParchment = {
+      visible: false,
+      x: Number.NaN,
+      y: Number.NaN,
+      hitRadius: Number.NaN,
+    };
+
+    function syncParchmentToMain(force = false) {
+      if (!bridge || typeof bridge.syncParchmentState !== 'function') return;
+      const visible = Boolean(parchmentState.visible);
+      const px = Math.round(currentPet.x);
+      const py = Math.round(currentPet.y);
+      const hr = Math.round(currentPet.hitRadius);
+
+      if (!force) {
+        if (visible !== lastSyncedParchment.visible) {
+          // 显隐变化必须同步
+        } else if (!visible) {
+          return;
+        } else if (
+          Math.hypot(px - lastSyncedParchment.x, py - lastSyncedParchment.y) < 2 &&
+          hr === lastSyncedParchment.hitRadius
+        ) {
+          return;
+        }
+      }
+
+      lastSyncedParchment = { visible, x: px, y: py, hitRadius: hr };
+      bridge.syncParchmentState({
+        visible,
+        pet: { x: px, y: py, hitRadius: hr },
+      });
+    }
+
+    async function refreshAgentParchment(force = false) {
+      if (!bridge || typeof bridge.getAgentQuota !== 'function') {
+        parchmentState.loading = false;
+        return;
+      }
+      const seq = parchmentRefreshSeq;
+      try {
+        const res = await bridge.getAgentQuota({ force });
+        if (seq !== parchmentRefreshSeq || !parchmentState.visible) return;
+        if (res && typeof res === 'object') {
+          parchmentState.agents = Array.isArray(res.agents) ? res.agents : [];
+          parchmentState.updatedAt = Number.isFinite(res.updatedAt) ? res.updatedAt : Date.now();
+        }
+      } catch (_err) {
+        /* 隔离降级，不弹窗不报错 */
+      } finally {
+        if (seq === parchmentRefreshSeq) {
+          parchmentState.loading = false;
+        }
+      }
+    }
+
+    function closeAgentParchment(playSfx = false) {
+      parchmentRefreshSeq += 1;
+      if (parchmentRefreshTimer !== null) {
+        window.clearInterval(parchmentRefreshTimer);
+        parchmentRefreshTimer = null;
+      }
+      const wasVisible = parchmentState.visible;
+      parchmentState.visible = false;
+      parchmentState.loading = false;
+      syncParchmentToMain(true);
+      if (playSfx && wasVisible) {
+        if (!audioManager.play('menu_note_hide')) {
+          audioManager.play('paper_out');
+        }
+      }
+    }
+
+    function toggleAgentParchment() {
+      if (parchmentState.visible) {
+        closeAgentParchment(true);
+        return;
+      }
+      parchmentRefreshSeq += 1;
+      parchmentState.visible = true;
+      parchmentState.loading = parchmentState.agents.length === 0;
+      if (!audioManager.play('menu_note_appear')) {
+        audioManager.play('paper_in');
+      }
+      syncParchmentToMain(true);
+      refreshAgentParchment(true);
+      if (parchmentRefreshTimer !== null) {
+        window.clearInterval(parchmentRefreshTimer);
+      }
+      parchmentRefreshTimer = window.setInterval(() => {
+        if (parchmentState.visible) {
+          refreshAgentParchment(false);
+        }
+      }, 15000);
+    }
 
     const readViewport = () => ({
       width: Math.max(1, Math.round(window.innerWidth || 1)),
@@ -365,6 +540,7 @@
     let orbitAngle = 0;
     let orbitBlend = 1;
     let capturedPointerId = null;
+    const activePressedPointers = new Set();
 
     const mouse = {
       x: Number.NaN,
@@ -446,9 +622,11 @@
         currentPet.y = anchor.y;
       },
       onSpawnBullet: (spec) => {
+        if (!tearsEnabled) return;
         bulletPool.spawnBullet(spec);
       },
       onSpawnStain: (spec) => {
+        if (!tearsEnabled) return;
         bulletPool.spawnStain(spec);
       },
       onSpawnSmoke: (spec) => {
@@ -565,6 +743,7 @@
         effectiveSkin: activeSkin,
         scale: metrics.scale,
         muted,
+        tearsEnabled,
         hudVisible: debugHud.isVisible(),
         petState: stateMachine.getState(),
         stateLabel: stateMachine.getStateLabel(),
@@ -593,6 +772,43 @@
       } catch (_error) {
         /* 指针已释放时静默忽略 */
       }
+    }
+
+    /**
+     * 全局按下态保护：左键/右键自 pointerdown 起严格锁住 CAPTURE 并捕获指针，
+     * 在收到对应 pointerup / pointercancel 前绝不提前恢复 THROUGH。
+     */
+    function beginPointerPress(event) {
+      if (!event || (event.button !== 0 && event.button !== 2)) return;
+      const pid = Number.isFinite(event.pointerId) ? event.pointerId : 0;
+      activePressedPointers.add(pid);
+      passThrough.setPressLock(true, mouse, getActiveHitTargets());
+      if (typeof canvas.setPointerCapture === 'function') {
+        try {
+          canvas.setPointerCapture(pid);
+          capturedPointerId = pid;
+        } catch (_error) {
+          /* 部分环境忽略捕获失败 */
+        }
+      }
+    }
+
+    function endPointerPress(pointerId) {
+      if (Number.isFinite(pointerId)) {
+        activePressedPointers.delete(pointerId);
+      } else {
+        activePressedPointers.clear();
+      }
+      if (activePressedPointers.size === 0) {
+        releaseCapturedPointer();
+        passThrough.setPressLock(false, mouse, getActiveHitTargets());
+      }
+    }
+
+    function clearAllPointerPresses() {
+      activePressedPointers.clear();
+      releaseCapturedPointer();
+      passThrough.setPressLock(false);
     }
 
     const inputRouter = new ns.InputRouter({
@@ -632,7 +848,7 @@
     function resetAnchorToCenter() {
       stateMachine.interrupt('tray-reset');
       inputRouter.cancel();
-      releaseCapturedPointer();
+      clearAllPointerPresses();
       syncViewportIfNeeded();
       anchor = {
         x: Math.round(viewport.width / 2),
@@ -648,7 +864,7 @@
 
     function handlePointerCoordinates(x, y) {
       if (!Number.isFinite(x) || !Number.isFinite(y)) {
-        if (!passThrough.isDragLocked()) {
+        if (!passThrough.isLocked()) {
           mouse.inside = false;
           passThrough.forceThrough({ reason: 'invalid-coords' });
         }
@@ -660,7 +876,7 @@
       mouse.y = y;
       mouse.inside = inBounds;
 
-      if (!inBounds && !passThrough.isDragLocked()) {
+      if (!inBounds && !passThrough.isLocked()) {
         passThrough.forceThrough({ reason: 'coords-out-of-bounds' });
         return;
       }
@@ -672,26 +888,27 @@
       audioManager.unlock();
       handlePointerCoordinates(event.clientX, event.clientY);
 
-      // 溜溜笛收起态：左键点击右下角笛子吹响召回，严禁进入宠物手势路由器
+      // 溜溜笛收起态：左键点击右下角笛子吹响召回，右键准备打开控制面板；均受全局按下态保护至 pointerup
       if (fluteMode.isFluteVisible()) {
-        if (event.button === 0) {
-          const flute = getActiveFluteTarget();
-          if (isPointInCircle(event.clientX, event.clientY, flute.x, flute.y, flute.hitRadius)) {
+        const flute = getActiveFluteTarget();
+        if (isPointInCircle(event.clientX, event.clientY, flute.x, flute.y, flute.hitRadius)) {
+          if (event.button === 0) {
+            beginPointerPress(event);
             inputRouter.cancel();
-            releaseCapturedPointer();
             fluteMode.requestSummon('click', performance.now());
-            passThrough.forceThrough({ reason: 'flute-summon-click', notifyMain: true });
+          } else if (event.button === 2) {
+            beginPointerPress(event);
           }
         }
         return;
       }
 
-      // M5.1 硬币拾取优先级严格高于宠物手势：命中硬币立刻拾取并消费指针事件，绝不误触大坐/拖拽
+      // M5.1 硬币拾取优先级严格高于宠物手势：命中硬币立刻拾取并锁住按下态直到 pointerup，绝不漏点击到底层视频
       if (event.button === 0 && coinPool) {
         const picked = coinPool.collectCoinAt(event.clientX, event.clientY, performance.now());
         if (picked) {
+          beginPointerPress(event);
           inputRouter.cancel();
-          releaseCapturedPointer();
           if (bridge && typeof bridge.earnCoins === 'function') {
             bridge.earnCoins({
               source: 'pickup',
@@ -699,25 +916,32 @@
               amount: picked.value,
             });
           }
-          passThrough.evaluate(mouse, getActiveHitTargets());
           return;
         }
       }
 
       if (!stateMachine.isPetInteractive()) return;
 
-      // 台球反弹飞行中左键命中宠物：0ms 立刻刹停进入 Attack3End 收尾（不进 350ms 单击窗口，绝不误触大坐）
+      // 右键命中宠物：开启全局按下态保护至 pointerup，避免右键抬起漏进底层窗口
+      if (
+        event.button === 2 &&
+        isPointInCircle(event.clientX, event.clientY, currentPet.x, currentPet.y, currentPet.hitRadius)
+      ) {
+        beginPointerPress(event);
+        return;
+      }
+
+      // 台球反弹飞行中左键命中宠物：0ms 立刻刹停进入 Attack3End 收尾（保持按下态保护至 pointerup）
       if (
         event.button === 0 &&
         stateMachine.getState() === 'bounce' &&
         isPointInCircle(event.clientX, event.clientY, currentPet.x, currentPet.y, currentPet.hitRadius)
       ) {
+        beginPointerPress(event);
         inputRouter.cancel();
-        releaseCapturedPointer();
         stateMachine.brakeBounce(performance.now());
         orbitBlend = 0;
         updatePetTransform();
-        passThrough.evaluate(mouse, getActiveHitTargets());
         return;
       }
 
@@ -728,13 +952,8 @@
         pointerId: event.pointerId,
         timestamp: performance.now(),
       });
-      if (accepted && typeof canvas.setPointerCapture === 'function') {
-        try {
-          canvas.setPointerCapture(event.pointerId);
-          capturedPointerId = event.pointerId;
-        } catch (_error) {
-          capturedPointerId = null;
-        }
+      if (accepted) {
+        beginPointerPress(event);
       }
     }
 
@@ -751,13 +970,14 @@
         buttons: event.buttons,
         timestamp: performance.now(),
       });
+      // 若鼠标左右键物理上均已松开（buttons 低两位为 0），说明系统遗漏了 pointerup，立即兜底释放按下锁
+      if (activePressedPointers.size > 0 && typeof event.buttons === 'number' && (event.buttons & 3) === 0) {
+        clearAllPointerPresses();
+        passThrough.evaluate(mouse, getActiveHitTargets());
+      }
     }
 
     function onPointerUp(event) {
-      const wasActive =
-        inputRouter.isPressing() &&
-        (inputRouter.getActivePointerId() === null || inputRouter.getActivePointerId() === event.pointerId);
-
       inputRouter.handlePointerUp({
         x: event.clientX,
         y: event.clientY,
@@ -766,22 +986,24 @@
         timestamp: performance.now(),
       });
 
-      if (wasActive) {
-        releaseCapturedPointer();
-      }
+      endPointerPress(event.pointerId);
       handlePointerCoordinates(event.clientX, event.clientY);
     }
 
     function onPointerCancel() {
       inputRouter.cancel();
-      releaseCapturedPointer();
+      clearAllPointerPresses();
       passThrough.evaluate(mouse, getActiveHitTargets());
     }
 
-    function onLostPointerCapture() {
+    function onLostPointerCapture(event) {
       capturedPointerId = null;
-      if (inputRouter.isDragging()) {
+      const buttons = event && typeof event.buttons === 'number' ? event.buttons : 0;
+      // 仅在物理左右键已全部抬起时才在失捕获时复位，避免正常长按/拖拽中途误提前解穿透；
+      // 同时覆盖 isPressing() 与 isDragging()，根治 pointerup 遗漏导致的 _pressing 永久卡死。
+      if ((buttons & 3) === 0 && (inputRouter.isDragging() || inputRouter.isPressing() || activePressedPointers.size > 0)) {
         inputRouter.cancel();
+        clearAllPointerPresses();
         passThrough.evaluate(mouse, getActiveHitTargets());
       }
     }
@@ -797,7 +1019,7 @@
       }
 
       inputRouter.cancel();
-      releaseCapturedPointer();
+      clearAllPointerPresses();
       syncPanelStateNow(performance.now());
 
       if (bridge && typeof bridge.openPanel === 'function') {
@@ -818,19 +1040,19 @@
     function onWindowBlur() {
       // 失焦只结束拖拽与待定指针计时器、恢复 THROUGH；严禁打断自主招式与演出
       inputRouter.cancel();
-      releaseCapturedPointer();
+      clearAllPointerPresses();
       mouse.inside = false;
       passThrough.forceThrough({ reason: 'window-blur', notifyMain: true, forceSend: true });
     }
 
     function onDocumentMouseLeave() {
-      if (passThrough.isDragLocked()) return;
+      if (passThrough.isLocked()) return;
       mouse.inside = false;
       passThrough.forceThrough({ reason: 'document-mouseleave', notifyMain: true });
     }
 
     function onWindowMouseOut(event) {
-      if (passThrough.isDragLocked()) return;
+      if (passThrough.isLocked()) return;
       if (!event.relatedTarget) {
         mouse.inside = false;
         passThrough.forceThrough({ reason: 'window-mouseout', notifyMain: true });
@@ -840,7 +1062,7 @@
     function onVisibilityChange() {
       if (document.hidden) {
         inputRouter.cancel();
-        releaseCapturedPointer();
+        clearAllPointerPresses();
         mouse.inside = false;
         passThrough.forceThrough({ reason: 'document-hidden', notifyMain: true, forceSend: true });
       }
@@ -848,6 +1070,12 @@
 
     function onWindowResize() {
       syncViewportIfNeeded();
+    }
+
+    function onKeyDown(event) {
+      if (event && event.key === 'Escape' && parchmentState.visible) {
+        closeAgentParchment(true);
+      }
     }
 
     canvas.addEventListener('pointerdown', onPointerDown);
@@ -860,6 +1088,7 @@
     window.addEventListener('blur', onWindowBlur);
     window.addEventListener('mouseout', onWindowMouseOut);
     window.addEventListener('resize', onWindowResize);
+    window.addEventListener('keydown', onKeyDown);
     document.addEventListener('mouseleave', onDocumentMouseLeave);
     document.addEventListener('visibilitychange', onVisibilityChange);
 
@@ -911,12 +1140,23 @@
         syncPanelStateNow();
       }),
 
+      eventBus.on('pet:double_click', () => {
+        if (!stateMachine.isPetInteractive() || fluteMode.isFluteVisible()) return;
+        toggleAgentParchment();
+      }),
+
       eventBus.on('config:change_request', (payload) => {
         if (!payload || !payload.patch || typeof payload.patch !== 'object') return;
         const patch = payload.patch;
         if (typeof patch.muted === 'boolean') {
           muted = patch.muted;
           audioManager.setMuted(muted);
+        }
+        if (typeof patch.tears_enabled === 'boolean') {
+          tearsEnabled = patch.tears_enabled;
+          if (!tearsEnabled) {
+            bulletPool.clearTears();
+          }
         }
         if (VALID_SCALES.includes(patch.scale) && patch.scale !== metrics.scale) {
           applyScale(patch.scale);
@@ -931,6 +1171,7 @@
           config: {
             scale: metrics.scale,
             muted,
+            tears_enabled: tearsEnabled,
             skin: configuredSkin,
             position: { x: Math.round(anchor.x), y: Math.round(anchor.y) },
           },
@@ -944,14 +1185,15 @@
 
       eventBus.on('egg:defeat', () => {
         inputRouter.cancel();
-        releaseCapturedPointer();
+        clearAllPointerPresses();
         passThrough.forceThrough({ reason: 'egg-defeat', notifyMain: true });
         syncPanelStateNow();
       }),
 
       eventBus.on('flute:collapse', () => {
         inputRouter.cancel();
-        releaseCapturedPointer();
+        clearAllPointerPresses();
+        closeAgentParchment(false);
         if (coinPool) coinPool.clear();
         passThrough.forceThrough({ reason: 'flute-collapse', notifyMain: true });
         syncTrayStateNow();
@@ -960,8 +1202,11 @@
 
       eventBus.on('flute:summon', () => {
         inputRouter.cancel();
-        releaseCapturedPointer();
-        passThrough.forceThrough({ reason: 'flute-summon', notifyMain: true });
+        // 若由鼠标点击溜溜笛触发，保持全局按下态保护至 pointerup 再恢复 THROUGH
+        if (activePressedPointers.size === 0) {
+          releaseCapturedPointer();
+          passThrough.forceThrough({ reason: 'flute-summon', notifyMain: true });
+        }
         syncTrayStateNow();
         syncPanelStateNow();
       }),
@@ -1000,13 +1245,15 @@
 
       eventBus.on('app:quit_request', () => {
         inputRouter.cancel();
-        releaseCapturedPointer();
+        clearAllPointerPresses();
+        closeAgentParchment(false);
         if (coinPool) coinPool.clear();
         passThrough.forceThrough({ reason: 'app-quit', notifyMain: true });
         scheduleConfigSave(
           {
             scale: metrics.scale,
             muted,
+            tears_enabled: tearsEnabled,
             skin: configuredSkin,
             position: { x: Math.round(anchor.x), y: Math.round(anchor.y) },
           },
@@ -1065,9 +1312,27 @@
           bridge.onForceThrough((payload) => {
             const rawReason = payload && typeof payload.reason === 'string' ? payload.reason : 'force-through';
             inputRouter.cancel();
-            releaseCapturedPointer();
+            clearAllPointerPresses();
             mouse.inside = false;
             passThrough.forceThrough({ reason: `main:${rawReason}`, notifyMain: false });
+          })
+        );
+      }
+
+      if (typeof bridge.onParchmentClose === 'function') {
+        unsubscribers.push(
+          bridge.onParchmentClose(() => {
+            closeAgentParchment(true);
+          })
+        );
+      }
+
+      if (typeof bridge.onPlayUiSfx === 'function') {
+        unsubscribers.push(
+          bridge.onPlayUiSfx((payload) => {
+            if (payload && typeof payload.name === 'string') {
+              audioManager.play(payload.name);
+            }
           })
         );
       }
@@ -1078,16 +1343,6 @@
             if (!payload || typeof payload !== 'object') return;
             if (payload.economy && typeof payload.economy === 'object') {
               economySnapshot = Object.assign({}, payload.economy);
-            }
-            if (payload.reason === 'timer' && Number.isFinite(payload.deltaCoins) && payload.deltaCoins > 0 && coinPool) {
-              coinPool.spawnFloatingText({
-                x: currentPet.x,
-                y: currentPet.y - metrics.bodyRadius - 12,
-                text: `定时 +${payload.deltaCoins}¢`,
-                color: '#4ade80',
-                large: true,
-                durationMs: 1400,
-              });
             }
             eventBus.emit('economy:updated', {
               economy: economySnapshot,
@@ -1103,7 +1358,7 @@
       if (typeof bridge.onWatchdogCursor === 'function') {
         unsubscribers.push(
           bridge.onWatchdogCursor((payload) => {
-            if (passThrough.isDragLocked()) return;
+            if (passThrough.isLocked()) return;
             if (!payload || !Number.isFinite(payload.x) || !Number.isFinite(payload.y)) {
               mouse.inside = false;
               passThrough.forceThrough({ reason: 'watchdog-invalid-cursor', notifyMain: true });
@@ -1119,12 +1374,12 @@
       if (passThrough.isIgnoring()) return;
       if (document.hidden) {
         inputRouter.cancel();
-        releaseCapturedPointer();
+        clearAllPointerPresses();
         mouse.inside = false;
         passThrough.forceThrough({ reason: 'renderer-watchdog-hidden', notifyMain: true, forceSend: true });
         return;
       }
-      if (passThrough.isDragLocked()) return;
+      if (passThrough.isLocked()) return;
       if (!mouse.inside) {
         passThrough.forceThrough({ reason: 'renderer-watchdog', notifyMain: true, forceSend: true });
         return;
@@ -1133,12 +1388,13 @@
     }, RENDERER_WATCHDOG_MS);
 
     let rafId = null;
+    let isDestroyed = false;
     let lastFrameTime = performance.now();
     let fpsWindowStart = lastFrameTime;
     let fpsFrameCount = 0;
     let currentFps = 60;
 
-    function tick(now) {
+    const runFrameSafely = createSafeFrameRunner((now) => {
       const rawDtMs = now - lastFrameTime;
       lastFrameTime = now;
       const safeDtMs = Math.min(MAX_FRAME_DT_MS, Math.max(0, rawDtMs));
@@ -1175,7 +1431,12 @@
       }
       updatePetTransform();
 
-      // 4. 穿透命中复核（仅宠物/溜溜笛 + 存活硬币参与有限多目标捕获，弹幕/水花/烟雾/血泊完全穿透）
+      // 3.5 小羊皮纸展开期间同步宠物最新命中圆，确保主进程外部点击检测实时精准
+      if (parchmentState.visible) {
+        syncParchmentToMain(false);
+      }
+
+      // 4. 穿透命中复核（仅宠物/溜溜笛 + 存活硬币参与有限多目标捕获，弹幕/水花/烟雾/血泊/羊皮纸完全穿透）
       const activeTargets = getActiveHitTargets();
       if (mouse.inside || !passThrough.isIgnoring()) {
         passThrough.evaluate(mouse, activeTargets);
@@ -1190,6 +1451,7 @@
         typeof spriteLoader.sampleSkinFrame === 'function'
           ? spriteLoader.sampleSkinFrame(effectiveSkin, animState.name, animState.tick, {
               movingUp: animState.movingUp,
+              microExpression: animState.microExpression,
             })
           : spriteLoader.sampleBabyPlumFrame(animState.name, animState.tick);
       const spriteImage =
@@ -1211,8 +1473,10 @@
         fps: currentFps,
         dpr: viewport.dpr,
         muted,
+        tearsEnabled,
         pomodoro: pomodoro.getStatus(now),
         viewport: { width: viewport.width, height: viewport.height },
+        workArea,
         assets: renderAssets,
         anchor: {
           x: anchor.x,
@@ -1246,9 +1510,16 @@
           hovered: fluteHovered,
         },
         coins: coinPool ? coinPool.getCoinSlots() : [],
-        coinFloats: coinPool ? coinPool.getFloatSlots() : [],
         coinTargets: coinPool ? coinPool.getHitTargets() : [],
         walletCoins: Number.isFinite(economySnapshot.coins) ? economySnapshot.coins : 0,
+        parchment: parchmentState.visible
+          ? {
+              visible: true,
+              loading: parchmentState.loading,
+              agents: parchmentState.agents,
+              updatedAt: parchmentState.updatedAt,
+            }
+          : null,
         fx: {
           bullets: bulletPool.getBulletSlots(),
           stains: bulletPool.getStainSlots(),
@@ -1267,7 +1538,13 @@
       };
 
       renderer.render(frame, debugHud);
+    });
+
+    function tick(now) {
+      if (isDestroyed) return;
+      // 始终先预约下一帧再执行本帧逻辑，配合单帧异常隔离，彻底杜绝单帧错误杀掉 rAF 主循环
       rafId = window.requestAnimationFrame(tick);
+      runFrameSafely(now);
     }
 
     updatePetTransform();
@@ -1276,10 +1553,12 @@
     rafId = window.requestAnimationFrame(tick);
 
     function destroy() {
+      isDestroyed = true;
       if (rafId !== null) {
         window.cancelAnimationFrame(rafId);
         rafId = null;
       }
+      closeAgentParchment(false);
       flushConfigSave();
       window.clearInterval(watchdogInterval);
       canvas.removeEventListener('pointerdown', onPointerDown);
@@ -1292,6 +1571,7 @@
       window.removeEventListener('blur', onWindowBlur);
       window.removeEventListener('mouseout', onWindowMouseOut);
       window.removeEventListener('resize', onWindowResize);
+      window.removeEventListener('keydown', onKeyDown);
       document.removeEventListener('mouseleave', onDocumentMouseLeave);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       for (const unsub of unsubscribers) {
@@ -1306,7 +1586,7 @@
       stateMachine.destroy();
       inputRouter.destroy();
       audioManager.stopAll();
-      releaseCapturedPointer();
+      clearAllPointerPresses();
       bulletPool.clear();
       if (coinPool) coinPool.clear();
       debugHud.destroy();
@@ -1347,6 +1627,7 @@
     computeOrbitPosition,
     clampAnchor,
     PassThroughController,
+    createSafeFrameRunner,
     startM1App: startApp,
     startApp,
   };

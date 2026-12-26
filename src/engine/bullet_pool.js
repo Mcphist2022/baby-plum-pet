@@ -694,7 +694,10 @@
       }
     }
 
-    clear() {
+    /**
+     * 瞬时清空在场全部泪弹、落地水花与脚下渍（供「泪弹特效」开关关闭时即时清屏，保留非泪弹烟雾）。
+     */
+    clearTears() {
       for (let i = 0; i < this._maxBullets; i += 1) {
         resetBulletSlot(this._bullets[i]);
       }
@@ -708,13 +711,17 @@
         this._stains[i].alpha = 0;
         this._stains[i].colorTheme = 'red';
       }
+      this._activeBulletCount = 0;
+      this._activeSplashCount = 0;
+      this._activeStainCount = 0;
+    }
+
+    clear() {
+      this.clearTears();
       for (let i = 0; i < this._maxSmokes; i += 1) {
         this._smokes[i].active = false;
         this._smokes[i].alpha = 0;
       }
-      this._activeBulletCount = 0;
-      this._activeSplashCount = 0;
-      this._activeStainCount = 0;
       this._activeSmokeCount = 0;
     }
   }

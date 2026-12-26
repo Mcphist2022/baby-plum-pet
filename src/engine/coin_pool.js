@@ -481,7 +481,7 @@
     }
 
     /**
-     * 拾取坐标命中的硬币：立即入 collect 演出、播放 penny_pickup、生成飘字并广播 coin:collect。
+     * 拾取坐标命中的硬币：立即入 collect 演出、播放 penny_pickup 并广播 coin:collect（不生成飘字）。
      * @returns {{ kind: string, value: number, x: number, y: number } | null}
      */
     collectCoinAt(x, y, timestamp = this._now()) {
@@ -501,14 +501,6 @@
         x: slot.x,
         y: slot.y,
       };
-
-      this.spawnFloatingText({
-        x: slot.x,
-        y: slot.y - 18,
-        text: `+${slot.value}¢`,
-        color: FLOAT_COLORS[slot.kind] || FLOAT_COLORS.penny,
-        large: slot.value >= 5,
-      });
 
       if (this._eventBus) {
         this._eventBus.emit('audio:play', { name: 'penny_pickup', timestamp: ts });

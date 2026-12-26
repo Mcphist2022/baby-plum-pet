@@ -34,7 +34,8 @@
 | 主画布预加载 | `preload.js` | `contextBridge` 白名单 IPC 转发（`window.babyPlum`） | 暴露原始 `ipcRenderer` / `fs` / `require`、业务判断 |
 | 控制面板预加载 | `panel_preload.js` | `contextBridge` 白名单 IPC 转发（`window.babyPlumPanel`，仅只读状态/资源快照与命令转发） | 暴露原始 `ipcRenderer` / `fs` / `require`、直接读写磁盘 |
 | 主画布渲染进程 | `index.html` + `src/**` | 输入识别、状态机、弹幕池、功能模块、Canvas 绘制 | 绕过事件总线直接互调、直接访问 Node 文件系统 |
-| 独立控制面板进程 | `panel.html` + `src/panel/**` | 暗色多标签控制面板展示（互动/换肤/定时/商店占位/监控占位/设置）、动态头像与实时倒计时、向主进程发命令 | 直接读写 `config.json`、直接操作主画布 DOM/Canvas、干预主画布 `PassThroughController` |
+| 独立控制面板进程 | `panel.html` + `src/panel/**` | 纯以撒像素纸面宽屏控制面板（4 实装 Tab：养成与互动 / 换肤与体型 / 专注定时 / 系统设置）、动态头像、纸张/菜单音效与实时倒计时、向主进程发命令 | 直接读写 `config.json`、直接操作主画布 DOM/Canvas、干预主画布 `PassThroughController` |
+| 3-Agent 只读采集服务 | `src/services/agent_quota.js`（仅主进程加载） | 只读探测白名单 3-Agent（反重力 / Codex / DeepSeek Harness）与本地回环兜底，输出动态活跃列表快照；凭据/CSRF 仅内存使用 | 任何凭据/CSRF 落盘、打印日志或下发渲染层；阻塞主进程或产生未捕获异常 |
 
 渲染进程安全基线（主画布与独立面板双窗口均强制）：`contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`；主画布通过 `window.babyPlum`、面板通过 `window.babyPlumPanel` 白名单 API 与主进程通信。
 
@@ -62,7 +63,7 @@
 | 路径 | 单一职责 | 禁止事项 |
 | --- | --- | --- |
 | `data/skills.json` | **所有招式、弹幕、硬币掉落与养成数值的唯一来源**：手势阈值、对象池硬上限（180）、水迹淡出（3000ms）、大坐 / 螺旋旋转 / 台球反弹参数；M4 定时/彩蛋/饶恕参数；M5.1 `coins`（硬币池上限 12、15s 过期、台球镍/银概率与幸运加成）与 `economy`（离线保底 30、签到/补给/定时发币）参数 | **禁止**在 JS 中硬编码弹幕/硬币/经济数值；改数值不得改逻辑 |
-| `data/config.default.json` | 用户配置默认值与 Schema：`schema_version: 1`、`scale: 2`、`muted: true`、`position: null`、`skin: "classic"`、`panel_theme: "dark"`、`economy: { coins, xp, level, vitality, fullness, mood, luck, last_checkin_date, checkin_streak, total_coins_earned, last_care_ts }` | 禁止放招式数值；禁止缺失 `schema_version` |
+| `data/config.default.json` | 用户配置默认值与 Schema：`schema_version: 1`、`scale: 2`、`muted: true`、`tears_enabled: true`、`position: null`、`skin: "classic"`、`economy: { coins, xp, level, vitality, fullness, mood, luck, last_checkin_date, checkin_streak, total_coins_earned, last_care_ts }`（旧版 `panel_theme` 由 `storage.js` 静默忽略） | 禁止放招式数值；禁止缺失 `schema_version` |
 | `data/skins.json` | **M5/M5.1 皮肤与体型档位清单**：声明 4 套皮肤（`classic` / `delirium` / `fruity` / `delirium_fruity`）图集/动画路径、`tear_theme`（`'red' | 'white' | 'purple'`）、`sprite_normalize_scale`、预览裁切与 4 档通用体型（`1` / `1.5` / `2` / `3`） | 禁止在代码内硬编码皮肤路径、泪弹色系与归一化倍率 |
 
 ### 2.3 `src/core/`（基础层，零业务）
@@ -80,7 +81,7 @@
 | --- | --- | --- |
 | `src/engine/renderer.js` | 单画布尺寸 / DPR 管理、清屏、按固定顺序绘制弹幕特效层与实体交互层、调试 HUD 叠层；设置 `imageSmoothingEnabled = false`；只消费传入的帧数据 | **严禁包含业务逻辑**：不判断招式、不算弹幕轨迹 / 碰撞、不识别手势、不读写配置、不订阅业务事件、不访问 fs / Electron；不修改传入数据 |
 | `src/engine/bullet_pool.js` | 固定对象池（预分配、零运行期新建）、硬上限熔断（`bullet_pool.max_bullets`，默认 180，超限按 `recycle_policy: "oldest"` 回收最老泪弹）、实体级 `colorTheme`（`'red' | 'white' | 'purple'`，复用重置归 `'red'`）、泪弹运动、四边镜面反射、水迹淡出、发布 `bullet:spawn` | 禁止操作 Canvas / DOM；禁止处理手势、菜单、托盘；禁止绕过硬上限；禁止硬编码数值（全部读 `data/skills.json`） |
-| `src/engine/coin_pool.js` | **M5.1 桌面实体硬币固定对象池**：预分配上限 `12` 枚（铜币 `+1¢` / 镍币 `+5¢` / 银币 `+10¢`）+ 拾取飘字池，工作区夹紧落点、`Appear`（`DropSound@23`）→ `Idle`（15s 过期、末 3s 闪烁）→ `Collect`、点击拾取与收起/退出清场；支持确定性 RNG 注入 | 禁止操作 Canvas / DOM / Electron / `fs`；禁止直接修改持久化余额（入账须经主进程账本） |
+| `src/engine/coin_pool.js` | **M5.1 桌面实体硬币固定对象池**：预分配上限 `12` 枚（铜币 `+1¢` / 镍币 `+5¢` / 银币 `+10¢`），工作区夹紧落点、`Appear`（`DropSound@23`）→ `Idle`（15s 过期、末 3s 闪烁）→ `Collect` 动画与拾取音效（无捡币飘字）、点击拾取与收起/退出清场；支持确定性 RNG 注入 | 禁止操作 Canvas / DOM / Electron / `fs`；禁止直接修改持久化余额（入账须经主进程账本） |
 | `src/engine/debug_hud.js` | F9 调试 HUD：订阅 `hud:toggle`，只读绘制碰撞圈、状态名、鼠标坐标、穿透状态 `THROUGH` / `CAPTURE`、FPS、DPI 缩放比、M2 手势日志 | 禁止修改游戏状态、触发招式、参与命中判定、读写配置；禁止承载业务逻辑 |
 
 ### 2.5 `src/pet/`（宠物实体逻辑）
@@ -192,14 +193,14 @@
 | `app:quit_request` / `tray:reset_position` | `context_menu.js` / 托盘 | 组合根、`state_machine.js` | 请求优雅退出（含挥手与硬超时兜底）/ 重置位置到屏幕中央 |
 | `bounce:stop` | 组合根 / `state_machine.js` | `debug_hud.js` | 台球反弹刹停通知（可选诊断） |
 
-**M5.1 已登记扩展事件（皮肤三件套变色、桌面硬币掉落拾取、双风格与金币养成）**
+**M5.1 重构已登记扩展事件（皮肤三件套变色、桌面硬币掉落拾取、双击小羊皮纸、泪弹开关与金币养成）**
 
 | 事件名 | 发布者 | 订阅者 | 触发时机与 payload 契约 |
 | --- | --- | --- | --- |
+| `pet:double_click` | `input_router.js` | 组合根、`debug_hud.js` | 350ms 连击窗口到期累计恰好 2 次有效点击时（`{ x, y, clickCount: 2, timestamp }`）；用于唤出 / 收起主画布纯穿透小羊皮纸 3-Agent 看板 |
 | `coin:spawn` | `coin_pool.js` / 组合根 | `debug_hud.js`、后续扩展 | 桌面物理硬币入池时（`{ kind: 'penny' \| 'nickel' \| 'dime', value, x, y, source, timestamp }`） |
-| `coin:collect` | `coin_pool.js` / 组合根 | 组合根 → 主进程账本、`debug_hud.js` | 玩家左键拾取桌面硬币时（`{ kind, value, x, y, timestamp }`；指针事件直接消费，绝不传给 `input_router.js`） |
+| `coin:collect` | `coin_pool.js` / 组合根 | 组合根 → 主进程账本、`debug_hud.js` | 玩家左键拾取桌面硬币时（`{ kind, value, x, y, timestamp }`；指针事件直接消费，绝不传给 `input_router.js`；仅保留原版 `Collect` 动画与拾取音效，不生成飘字） |
 | `economy:updated` | 主进程 → 组合根 / 面板 | 组合根（刷新 `luck` 与面板状态）、`debug_hud.js` | 主进程账本完成任意金币/签到/喂养/定时发币变更并原子落盘后广播只读快照（`{ economy, reason?, deltaCoins?, message?, timestamp }`） |
-| `panel:theme_change` | `context_menu.js` / 面板 → 主进程 | 主进程 `storage.js`、面板 | 热切换面板双风格（`{ theme: 'dark' \| 'isaac_will', timestamp }`） |
 | `care:action` | 面板 → 主进程 | 主进程 `economy.js` + `storage.js` | 面板发起每日签到或金币补给动作（`{ type: 'checkin' \| 'supply', supplyId?, timestamp }`；余额与防重全部在主进程校验） |
 
 ---
@@ -212,21 +213,22 @@
 | --- | --- | --- | --- |
 | `schema_version` | number | `1` | 必须为 `1`；每次保存由 `storage.js` 强制写回；未来迁移据此判断 |
 | `scale` | number | `2` | 允许值 `1` / `1.5` / `2` / `3`（迷你 / 小巧 / 标准 / 巨大，向后兼容旧版 `1`/`2`/`3`）；控制 4 套皮肤的通用体型倍率与碰撞半径/阴影/夹紧边距 |
-| `muted` | boolean | `true` | 全局静音（默认开启，由用户手动取消静音） |
+| `muted` | boolean | `true` | 全局静音（默认开启，由用户手动取消静音；同时控制宠物与控制面板纸张/菜单音效） |
+| `tears_enabled` | boolean | `true` | **M5.1 重构**：泪弹特效开关；关闭后仅拦截泪弹/水花/脚下渍并瞬时清屏，完整保留宠物动作、音效与桌面硬币掉落 |
 | `position` | object \| null | `null` | `null` 表示使用默认待机位置；否则为 `{ x, y }` 逻辑坐标（CSS px） |
 | `skin` | string | `"classic"` | 允许值 `'classic'` / `'delirium'` / `'fruity'` / `'delirium_fruity'`；旧版缺失该字段自动补默认 `'classic'`，缺图自动安全回退 `'classic'` |
-| `panel_theme` | string | `"dark"` | **M5.1**：允许值 `'dark'`（现代暗色） / `'isaac_will'`（以撒遗嘱手绘纸风）；旧版缺失自动补默认 `'dark'` |
-| `economy` | object | `{ coins: 0, xp: 0, level: 1, vitality: 80, fullness: 80, mood: 80, luck: 0, last_checkin_date: "", checkin_streak: 0, total_coins_earned: 0, last_care_ts: 0 }` | **M5.1 以撒金币养成单一账本**：平滑兼容旧版 `schema_version: 1` 配置自动补齐，绝不覆盖既有 `scale`/`muted`/`position`/`skin`；所有金币增减、签到防重、离线保底衰减（最低 30）与喂养扣费仅允许在 `main.js` 经 `storage.js` 校验并原子落盘 |
+| `economy` | object | `{ coins: 0, xp: 0, level: 1, vitality: 80, fullness: 80, mood: 80, luck: 0, last_checkin_date: "", checkin_streak: 0, total_coins_earned: 0, last_care_ts: 0 }` | **M5.1 以撒金币养成单一账本**：平滑兼容旧版 `schema_version: 1` 配置自动补齐（旧版 `panel_theme` 静默忽略丢弃），绝不覆盖既有 `scale`/`muted`/`position`/`skin`；所有金币增减、签到防重、离线保底衰减（最低 30）与喂养扣费仅允许在 `main.js` 经 `storage.js` 校验并原子落盘 |
 
-### 5.3 M5 / M5.1 独立多标签控制面板与单一账本 IPC 契约（方案 A）
+### 5.3 M5 / M5.1 重构：纯以撒宽屏控制面板、不抢焦点主画布与 3-Agent 看板 IPC 契约
 
-- **单一事实源原则**：`main.js` + `storage.js` 为持久化配置、面板主题与金币养成账本的唯一事实源；所有金币增减、自然日签到与补给扣费仅允许在 `main.js` 经 `economy.js` + `storage.js` 校验并原子落盘；主画布与面板进程只读消费同步快照，严禁直接读写磁盘或直接篡改余额。
-- **跨窗口隔离与多目标穿透优先级**：面板为独立无边框圆角子窗口（`panel.html` + `panel_preload.js`，540×580，`transparent: true`、`frame: false`、`alwaysOnTop: true`、`skipTaskbar: true`、`resizable: false`、`sandbox: true`、`contextIsolation: true`、`nodeIntegration: false`）；启动时预创建隐藏（`show: false`），弹出时根据宠物/溜溜笛坐标定位并夹紧在主屏 `workArea` 内，带弹出保护窗（220ms）防失焦竞态闪退；面板打开期间主画布保持 `THROUGH`，不抢焦点、不锁死桌面穿透、不中断正在播放的自主招式。主画布 `PassThroughController` 支持有限多目标捕获 `[activePetOrFlute, ...activeCoins]`（≤ 13 个圆），左键点击优先级严格为**硬币拾取 > 宠物手势**（命中硬币直接消费事件，绝不透传至 `input_router.js`）。
+- **主宠物窗口防抢焦点 / 全屏视频防暂停黑屏铁律**：主全屏透明宠物窗口强制设置 `focusable: false`，启动与展示只允许使用 `showInactive()`，任何手势、台球运动、硬币拾取、小羊皮纸开关或控制面板关闭均禁止对主宠物窗口调用 `focus()` / `show()` 或反复重设 `setAlwaysOnTop()`，彻底消除 Windows `WS_EX_NOACTIVATE` 缺失与 DWM 合成层重排导致的浏览器全屏视频暂停/黑屏；F9 调试 HUD 由主进程 `globalShortcut` 与面板开关双轨触发，不受主窗口不可聚焦影响。
+- **单一事实源原则**：`main.js` + `storage.js` 为持久化配置与金币养成账本的唯一事实源；所有金币增减、自然日签到与补给扣费仅允许在 `main.js` 经 `economy.js` + `storage.js` 校验并原子落盘；主画布与面板进程只读消费同步快照，严禁直接读写磁盘或直接篡改余额。
+- **跨窗口隔离与多目标穿透优先级**：面板为独立无边框宽屏子窗口（`panel.html` + `panel_preload.js`，760×490，纯以撒像素纸面 4 Tab：`养成与互动` / `换肤与体型` / `专注定时` / `系统设置`，`transparent: true`、`frame: false`、`alwaysOnTop: true`、`skipTaskbar: true`、`resizable: false`、`sandbox: true`、`contextIsolation: true`、`nodeIntegration: false`）；启动时预创建隐藏（`show: false`），弹出时根据宠物/溜溜笛坐标定位并夹紧在主屏 `workArea` 内，带弹出保护窗（220ms）防失焦竞态闪退；面板打开期间主画布保持 `THROUGH`，不抢焦点、不锁死桌面穿透、不中断正在播放的自主招式。主画布双击弹出的小羊皮纸 3-Agent 看板直接画在全屏主画布宠物旁（自动避开四边与任务栏），100% 鼠标穿透、不进入命中集合。主画布 `PassThroughController` 支持有限多目标捕获 `[activePetOrFlute, ...activeCoins]`（≤ 13 个圆），左键点击优先级严格为**硬币拾取 > 宠物手势**（命中硬币直接消费事件，绝不透传至 `input_router.js`）。
 - **登记 IPC 通道**：
-  - 主画布 → 主进程：`baby-plum:open-panel`（请求就近弹出/聚焦面板）、`baby-plum:sync-panel-state`（推送运行态只读快照）、`baby-plum:economy-earn`（上报硬币拾取或定时完成事件，由主进程校验并原子加币落盘）。
-  - 面板 → 主进程：`baby-plum:panel-get-state`（拉取最新只读状态快照，含 `panel_theme` 与 `economy`）、`baby-plum:panel-get-assets`（读取启动期已缓存在内存的皮肤/动画/心形/硬币图标资源包，零读盘）、`baby-plum:panel-command`（发送白名单控制指令：`skill:trigger` / `skin:set` / `scale:set` / `mute:set` / `panel:theme_change` / `care:checkin` / `care:supply` / `pomodoro:start` / `pomodoro:start-custom` / `pomodoro:cancel` / `flute:collapse` / `flute:summon` / `reset-position` / `hud:toggle` / `quit`）、`baby-plum:panel-hide`（隐藏面板）。
-  - 主进程 → 面板：`baby-plum:panel-state-update`（只读状态更新推送，含 `panel_theme`、`economy` 与操作反馈提示）。
-  - 主进程 → 主画布：`baby-plum:context-menu-action`（统一转发面板与托盘动作，经组合根转为事件总线消息）、`baby-plum:economy-updated`（推送主进程校验落盘后的最新只读 `economy` 快照与 `panel_theme`）。
+  - 主画布 → 主进程：`baby-plum:open-panel`（请求就近弹出/聚焦面板）、`baby-plum:sync-panel-state`（推送运行态只读快照）、`baby-plum:economy-earn`（上报硬币拾取或定时完成事件，由主进程校验并原子加币落盘）、`baby-plum:get-agent-quota`（拉取主进程 3-Agent 动态活跃额度只读快照，严禁包含任何凭据或 CSRF Token）。
+  - 面板 → 主进程：`baby-plum:panel-get-state`（拉取最新只读状态快照，含 `tearsEnabled` 与 `economy`）、`baby-plum:panel-get-assets`（读取启动期已缓存在内存的皮肤/动画/纸面 UI/心形/硬币/纸张音效资源包，零读盘）、`baby-plum:panel-command`（发送白名单控制指令：`skill:trigger` / `skin:set` / `scale:set` / `mute:set` / `tears:set` / `care:checkin` / `care:supply` / `pomodoro:start` / `pomodoro:start-custom` / `pomodoro:cancel` / `flute:collapse` / `flute:summon` / `reset-position` / `hud:toggle` / `quit`）、`baby-plum:panel-hide`（隐藏面板）。
+  - 主进程 → 面板：`baby-plum:panel-state-update`（只读状态更新推送，含 `tearsEnabled`、`economy` 与操作反馈提示）。
+  - 主进程 → 主画布：`baby-plum:context-menu-action`（统一转发面板与托盘动作，经组合根转为事件总线消息）、`baby-plum:economy-updated`（推送主进程校验落盘后的最新只读 `economy` 快照）、`baby-plum:play-ui-sfx`（通知播放纸张滑入/滑出等 UI 音效，受静音总开关控制）。
 
 **读写规则（由 `src/core/storage.js` 实现并受测试约束）**
 

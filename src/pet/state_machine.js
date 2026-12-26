@@ -34,6 +34,19 @@
   const DEFAULT_FPS = 30;
   const BOUNCE_SFX_INTERVAL_MS = 180;
 
+  const MICRO_EXPRESSION_IDS = Object.freeze([
+    'happy_giggle',
+    'squint_smile',
+    'sleepy_chill',
+    'shy_pout',
+    'peek_look',
+    'happy_tilt',
+  ]);
+  const MICRO_WAIT_MIN_MS = 2600;
+  const MICRO_WAIT_MAX_MS = 5600;
+  const MICRO_DURATION_MIN_MS = 900;
+  const MICRO_DURATION_MAX_MS = 1700;
+
   // .anm2 未注入时的权威原版帧数回退表（强制规避 Attack3 Root Delay=40 瑕疵，严格 30 帧）
   const FALLBACK_ANIM_TICKS = Object.freeze({
     Idle: 16,
@@ -487,6 +500,11 @@
       this._petVisible = true;
       this._extraLiftPx = 0;
 
+      // IDLE 待机随机微表情子层（0ms 可打断，不改变状态机状态与碰撞圆）
+      this._microExpression = null;
+      this._microCooldownMs =
+        MICRO_WAIT_MIN_MS + this._rand01() * (MICRO_WAIT_MAX_MS - MICRO_WAIT_MIN_MS);
+
       // 占位回退动画辅参数
       this._wingPhase = 0;
       this._limbPhase = 0;
@@ -579,6 +597,12 @@
       this._animTick = Math.max(0, Number.isFinite(startTick) ? startTick : 0);
     }
 
+    _clearMicroExpression() {
+      this._microExpression = null;
+      this._microCooldownMs =
+        MICRO_WAIT_MIN_MS + this._rand01() * (MICRO_WAIT_MAX_MS - MICRO_WAIT_MIN_MS);
+    }
+
     _clearSkillRuntime() {
       this._skillRuntime = null;
       this._introDescendActive = false;
@@ -586,6 +610,7 @@
       this._movingUp = false;
       this._petVisible = true;
       this._extraLiftPx = 0;
+      this._clearMicroExpression();
       this._setAnimation('Idle', 0);
     }
 
@@ -656,6 +681,13 @@
             this._triggerFeedback('pet:single_click', payload);
             this._startSlam(ts);
           }
+        }),
+
+        bus.on('pet:double_click', (payload) => {
+          if (!this.isPetInteractive()) return;
+          this._recordGesture('pet:double_click', payload);
+          // 0ms 打断待机微表情
+          this._clearMicroExpression();
         }),
 
         bus.on('pet:triple_click', (payload) => {
@@ -793,6 +825,9 @@
 
     _transition(nextState, timestamp) {
       if (this._state === nextState) return false;
+      if (nextState !== 'idle') {
+        this._clearMicroExpression();
+      }
       const from = this._state;
       this._state = nextState;
       this._eventBus.emit('pet:state_change', {
@@ -1322,6 +1357,35 @@
         const idleTicks = this._getAnimDurationTicks('Idle');
         this._animName = 'Idle';
         this._animTick = (this._animTick + tickDelta) % idleTicks;
+
+        // IDLE 随机微表情子层推进（仅纯粹 idle 态生效，0ms 可打断）
+        if (this._state === 'idle' && !this._quitting) {
+          if (this._microExpression) {
+            this._microExpression.elapsedMs += safeDtMs;
+            if (this._microExpression.elapsedMs >= this._microExpression.durationMs) {
+              this._clearMicroExpression();
+            }
+          } else {
+            this._microCooldownMs -= safeDtMs;
+            if (this._microCooldownMs <= 0) {
+              const idx = Math.min(
+                MICRO_EXPRESSION_IDS.length - 1,
+                Math.floor(this._rand01() * MICRO_EXPRESSION_IDS.length)
+              );
+              const durationMs =
+                MICRO_DURATION_MIN_MS +
+                this._rand01() * (MICRO_DURATION_MAX_MS - MICRO_DURATION_MIN_MS);
+              this._microExpression = {
+                id: MICRO_EXPRESSION_IDS[idx],
+                elapsedMs: 0,
+                durationMs,
+                flipX: this._rand01() < 0.5,
+              };
+            }
+          }
+        } else if (this._microExpression) {
+          this._clearMicroExpression();
+        }
         return;
       }
 
@@ -1731,6 +1795,16 @@
       return this._skills;
     }
 
+    getMicroExpression() {
+      if (!this._microExpression) return null;
+      return {
+        id: this._microExpression.id,
+        elapsedMs: this._microExpression.elapsedMs,
+        durationMs: this._microExpression.durationMs,
+        flipX: this._microExpression.flipX,
+      };
+    }
+
     getAnimationState() {
       return {
         name: this._animName,
@@ -1741,6 +1815,7 @@
         extraLiftPx: this._extraLiftPx,
         wingPhase: this._wingPhase,
         limbPhase: this._limbPhase,
+        microExpression: this.getMicroExpression(),
       };
     }
 
@@ -1824,5 +1899,6 @@
     normalizeEggConfig,
     FALLBACK_ANIM_TICKS,
     MAX_STEP_DT_MS,
+    MICRO_EXPRESSION_IDS,
   };
 });

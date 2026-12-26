@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -8,311 +8,309 @@
   </head>
   <body>
     <div class="panel-shell" role="dialog" aria-label="糖梅宝宝控制面板">
-      <!-- 顶部可拖拽标题栏 -->
-      <header class="panel-header">
-        <div class="header-left">
-          <div class="avatar-frame">
-            <canvas id="avatar-canvas" width="56" height="56" aria-label="当前皮肤动态头像"></canvas>
-          </div>
-          <div class="header-meta">
-            <div class="header-title-row">
-              <h1 id="panel-form-name" class="form-name">糖梅宝宝 Baby Plum</h1>
-              <span id="badge-level" class="level-pill">Lv.1 地下室小梅宝</span>
-            </div>
-            <div class="header-badges">
-              <span id="badge-state" class="status-badge badge-idle">待机中</span>
-              <span id="badge-luck" class="status-badge badge-luck">Luck +0</span>
-              <span id="badge-timer" class="status-badge badge-timer hidden">定时 00:00</span>
-            </div>
-          </div>
+      <!-- 原版暗角遮罩（menuoverlay.png，100% 穿透） -->
+      <div class="panel-vignette" aria-hidden="true"></div>
+
+      <!-- 顶部可拖拽窄条 -->
+      <header class="panel-topbar">
+        <div class="topbar-drag">
+          <span class="topbar-title">BABY PLUM · 糖梅宝宝控制面板</span>
+          <span id="badge-timer" class="status-tag tag-timer hidden">定时 00:00</span>
         </div>
-        <div class="header-right">
-          <div class="coin-pill" title="当前金币余额（桌面捡币 / 签到 / 定时完成均可获取）">
-            <canvas id="header-coin-canvas" width="18" height="18" aria-hidden="true"></canvas>
-            <span id="header-coin-value" class="coin-value">0¢</span>
-          </div>
-          <button id="btn-close-panel" class="close-btn" type="button" title="关闭面板 (Esc)" aria-label="关闭控制面板">
-            ×
-          </button>
-        </div>
+        <button id="btn-close-panel" class="close-btn" type="button" title="关闭面板 (Esc)" aria-label="关闭控制面板">
+          ×
+        </button>
       </header>
 
-      <!-- 6 个单行圆角胶囊 Tab -->
-      <nav class="tab-bar" role="tablist" aria-label="功能分区">
-        <button class="tab-pill active" data-tab="nurture" role="tab" aria-selected="true" type="button">养成</button>
-        <button class="tab-pill" data-tab="skins" role="tab" aria-selected="false" type="button">换肤</button>
-        <button class="tab-pill" data-tab="timer" role="tab" aria-selected="false" type="button">定时</button>
-        <button class="tab-pill" data-tab="shop" role="tab" aria-selected="false" type="button">商店</button>
-        <button class="tab-pill" data-tab="monitor" role="tab" aria-selected="false" type="button">监控</button>
-        <button class="tab-pill" data-tab="settings" role="tab" aria-selected="false" type="button">设置</button>
-      </nav>
-
-      <!-- Tab 内容区 -->
-      <main class="panel-body">
-        <!-- 1. 养成（含以撒金币养成中枢 + 快捷桌面互动） -->
-        <section id="tab-nurture" class="tab-pane active" role="tabpanel">
-          <!-- 状态与成长卡 -->
-          <div class="section-card nurture-status-card">
-            <div class="section-title-row">
-              <h2 class="section-title">糖梅养成状态</h2>
-              <span id="xp-text" class="mono-meta">Lv.1 · 0 / 50 XP</span>
-            </div>
-            <div class="xp-bar-track" aria-label="等级经验进度">
-              <div id="xp-bar-fill" class="xp-bar-fill" style="width: 0%"></div>
-            </div>
-            <div class="heart-stats-list">
-              <div class="heart-stat-row">
-                <span class="heart-stat-label">活力</span>
-                <canvas id="hearts-vitality" class="heart-canvas" width="96" height="18" aria-label="活力心形槽"></canvas>
-                <span id="val-vitality" class="heart-stat-num">80</span>
+      <!-- 宽屏双区主布局：左侧信息纸卡 + 4 实装 Tab；右侧撕边纸主舞台 -->
+      <div class="panel-workspace">
+        <!-- 左侧栏 -->
+        <aside class="panel-sidebar">
+          <div class="profile-paper">
+            <span class="paper-pin" aria-hidden="true"></span>
+            <div class="profile-top">
+              <div class="avatar-frame">
+                <canvas id="avatar-canvas" width="56" height="56" aria-label="当前皮肤动态头像"></canvas>
               </div>
-              <div class="heart-stat-row">
-                <span class="heart-stat-label">饱腹</span>
-                <canvas id="hearts-fullness" class="heart-canvas" width="96" height="18" aria-label="饱腹心形槽"></canvas>
-                <span id="val-fullness" class="heart-stat-num">80</span>
-              </div>
-              <div class="heart-stat-row">
-                <span class="heart-stat-label">心情</span>
-                <canvas id="hearts-mood" class="heart-canvas" width="96" height="18" aria-label="心情心形槽"></canvas>
-                <span id="val-mood" class="heart-stat-num">80</span>
+              <div class="profile-meta">
+                <h1 id="panel-form-name" class="form-name">糖梅宝宝</h1>
+                <div id="badge-level" class="level-tag">Lv.1 地下室小梅宝</div>
+                <div class="profile-badges">
+                  <span id="badge-state" class="status-tag tag-idle">待机中</span>
+                  <span id="badge-luck" class="status-tag tag-luck">LUCK +0</span>
+                </div>
               </div>
             </div>
-            <div class="nurture-footnote">
-              <span>离线温和保底 30 · 绝不扣金币不锁招式</span>
-              <span id="total-earned-text" class="mono-meta">累计获得 0¢</span>
+            <div class="coin-bar" title="当前金币余额">
+              <canvas id="header-coin-canvas" width="18" height="18" aria-hidden="true"></canvas>
+              <span id="header-coin-value" class="coin-value">0¢</span>
+              <span id="total-earned-text" class="coin-total">累计 0¢</span>
             </div>
           </div>
 
-          <!-- 每日签到 & 金币补给 -->
-          <div class="section-card">
-            <div class="section-title-row">
-              <h2 class="section-title">每日签到 &amp; 金币补给</h2>
-              <span id="checkin-streak-badge" class="section-hint">连签 0 天</span>
-            </div>
-            <div class="care-actions-row">
-              <button id="btn-daily-checkin" class="action-btn primary-soft checkin-btn" type="button">
-                <span class="btn-main">每日签到</span>
-                <span id="checkin-sub" class="btn-sub">领取今日硬币</span>
-              </button>
-              <div id="supply-grid" class="supply-grid"></div>
-            </div>
-            <div id="care-notice" class="care-notice hidden" role="status"></div>
-          </div>
-
-          <!-- 快捷桌面互动与招式 -->
-          <div class="section-card">
-            <div class="section-title-row">
-              <h2 class="section-title">桌面互动与招式</h2>
-              <span id="interact-hint" class="section-hint">待机时立即可放</span>
-            </div>
-            <div class="skill-grid">
-              <button class="action-btn skill-btn" data-skill="slam" type="button">
-                <span class="btn-main">大坐</span>
-                <span class="btn-sub">双环泪弹 + 掉铜币</span>
-              </button>
-              <button class="action-btn skill-btn" data-skill="spin" type="button">
-                <span class="btn-main">螺旋旋转</span>
-                <span class="btn-sub">滑移螺旋 + 掉铜币</span>
-              </button>
-              <button class="action-btn skill-btn" data-skill="bounce" type="button">
-                <span class="btn-main">台球反弹</span>
-                <span class="btn-sub">弹射 + 刷镍/银币</span>
-              </button>
-            </div>
-            <div class="control-row compact-top">
-              <button id="btn-flute-toggle" class="action-btn primary-soft" type="button">
-                放过它（和平收起）
-              </button>
-              <button id="btn-reset-pos" class="action-btn" type="button">
-                重置位置到屏幕中央
-              </button>
-            </div>
-            <div class="gesture-strip">
-              <span class="gesture-chip"><b>单击</b> 大坐/刹停</span>
-              <span class="gesture-chip"><b>三连击</b> 螺旋</span>
-              <span class="gesture-chip"><b>长按</b> 台球</span>
-              <span class="gesture-chip"><b>拖拽/甩飞</b> 移动/弹射</span>
-              <span class="gesture-chip"><b>点硬币</b> 优先拾取</span>
-            </div>
-          </div>
-        </section>
-
-        <!-- 2. 换肤 -->
-        <section id="tab-skins" class="tab-pane" role="tabpanel">
-          <div class="section-card">
-            <div class="section-title-row">
-              <h2 class="section-title">形态外观 &amp; 专属泪弹色系</h2>
-              <span class="section-hint">热切换不打断招式</span>
-            </div>
-            <div id="skin-grid" class="skin-grid"></div>
-          </div>
-
-          <div class="section-card">
-            <div class="section-title-row">
-              <h2 class="section-title">通用体型倍率</h2>
-              <span class="section-hint">4 套皮肤独立解耦同步</span>
-            </div>
-            <div id="scale-segment" class="scale-segment" role="radiogroup" aria-label="体型倍率">
-              <button class="scale-btn" data-scale="1" type="button">
-                <span class="scale-name">迷你</span>
-                <span class="scale-val">1x</span>
-              </button>
-              <button class="scale-btn" data-scale="1.5" type="button">
-                <span class="scale-name">小巧</span>
-                <span class="scale-val">1.5x</span>
-              </button>
-              <button class="scale-btn" data-scale="2" type="button">
-                <span class="scale-name">标准</span>
-                <span class="scale-val">2x</span>
-              </button>
-              <button class="scale-btn" data-scale="3" type="button">
-                <span class="scale-name">巨大</span>
-                <span class="scale-val">3x</span>
-              </button>
-            </div>
-          </div>
-        </section>
-
-        <!-- 3. 定时 -->
-        <section id="tab-timer" class="tab-pane" role="tabpanel">
-          <div class="section-card timer-hero-card">
-            <div class="timer-status-text" id="timer-status-label">未开启定时</div>
-            <div class="timer-display" id="timer-countdown">00:00</div>
-            <div id="timer-reward-banner" class="timer-reward-banner hidden"></div>
-            <div class="timer-preset-row">
-              <button class="action-btn timer-preset-btn" data-mode="test" type="button">
-                <span class="btn-main">10秒测试</span>
-                <span class="btn-sub">完成 +1¢</span>
-              </button>
-              <button class="action-btn timer-preset-btn" data-mode="25m" type="button">
-                <span class="btn-main">25分钟</span>
-                <span class="btn-sub">完成 +15¢</span>
-              </button>
-              <button class="action-btn timer-preset-btn" data-mode="45m" type="button">
-                <span class="btn-main">45分钟</span>
-                <span class="btn-sub">完成 +30¢</span>
-              </button>
-            </div>
-          </div>
-
-          <div class="section-card">
-            <div class="section-title-row">
-              <h2 class="section-title">自定义时长（1～180 分钟）</h2>
-              <span id="custom-reward-hint" class="section-hint">完成奖 +9¢</span>
-            </div>
-            <div class="custom-timer-row">
-              <input
-                id="custom-minutes-input"
-                class="custom-input"
-                type="number"
-                min="1"
-                max="180"
-                step="1"
-                value="15"
-                placeholder="输入 1~180"
-                aria-label="自定义分钟数"
-              />
-              <span class="input-unit">分钟</span>
-              <button id="btn-start-custom-timer" class="action-btn primary-soft" type="button">启动自定义</button>
-            </div>
-            <div id="custom-timer-error" class="form-error hidden" role="alert"></div>
-          </div>
-
-          <div class="section-card compact-card">
-            <button id="btn-cancel-timer" class="action-btn danger-soft full-width" type="button" disabled>
-              取消定时（中途取消不发币）
+          <!-- 仅保留 4 个实装 Tab，配 ► 三角指针 -->
+          <nav class="tab-nav" role="tablist" aria-label="功能分区">
+            <button class="tab-item active" data-tab="nurture" role="tab" aria-selected="true" type="button">
+              <span class="cursor-icon" aria-hidden="true"></span>
+              <span class="tab-label">养成与互动</span>
             </button>
-          </div>
-        </section>
-
-        <!-- 4. 商店（预留占位） -->
-        <section id="tab-shop" class="tab-pane" role="tabpanel">
-          <div class="placeholder-card">
-            <div class="placeholder-badge">V2 预告</div>
-            <h2 class="placeholder-title">以撒商店 &amp; 补货机弹幕组合</h2>
-            <p class="placeholder-desc">
-              以撒商店 &amp; 补货机弹幕组合（V2 敬请期待）
-            </p>
-            <p class="placeholder-note">
-              未来将支持原版硬币消费逛店、补货机重随、神秘礼物盲盒，以及追踪 / 弹跳 / 分裂 / 环绕等以撒风弹幕组合。
-            </p>
-          </div>
-        </section>
-
-        <!-- 5. 监控（预留占位） -->
-        <section id="tab-monitor" class="tab-pane" role="tabpanel">
-          <div class="placeholder-card">
-            <div class="placeholder-badge">M5.5 预告</div>
-            <h2 class="placeholder-title">双击 Agent 额度监控 &amp; Hook 提醒</h2>
-            <p class="placeholder-desc">
-              双击 Agent 额度监控 &amp; Hook 提醒（M5.5 敬请期待）
-            </p>
-            <p class="placeholder-note">
-              未来将支持双击糖梅宝宝查看纯穿透 Agent 额度气泡，以及 Codex / DeepSeek / Antigravity 本地状态提醒。
-            </p>
-          </div>
-        </section>
-
-        <!-- 6. 设置 -->
-        <section id="tab-settings" class="tab-pane" role="tabpanel">
-          <div class="section-card">
-            <div class="section-title-row">
-              <h2 class="section-title">面板视觉风格</h2>
-              <span class="section-hint">即时热切并写入 config.json</span>
-            </div>
-            <div class="theme-segment" role="radiogroup" aria-label="面板主题风格">
-              <button class="theme-btn" data-theme-choice="dark" type="button">
-                <span class="theme-name">现代暗色</span>
-                <span class="theme-sub">Dark Card</span>
-              </button>
-              <button class="theme-btn" data-theme-choice="isaac_will" type="button">
-                <span class="theme-name">以撒遗嘱手绘纸风</span>
-                <span class="theme-sub">Dear Diary Paper</span>
-              </button>
-            </div>
-          </div>
-
-          <div class="section-card">
-            <h2 class="section-title">音频与调试</h2>
-            <div class="setting-row">
-              <div class="setting-info">
-                <div class="setting-name">静音模式</div>
-                <div class="setting-desc">默认静音，与本地 config.json 及系统托盘双向同步</div>
-              </div>
-              <button id="toggle-mute" class="switch-btn" type="button" role="switch" aria-checked="true">
-                <span class="switch-thumb"></span>
-              </button>
-            </div>
-            <div class="setting-divider"></div>
-            <div class="setting-row">
-              <div class="setting-info">
-                <div class="setting-name">F9 调试透视 HUD</div>
-                <div class="setting-desc">显示碰撞圈、硬币圈、穿透状态、皮肤/体型与手势日志</div>
-              </div>
-              <button id="toggle-hud" class="switch-btn" type="button" role="switch" aria-checked="false">
-                <span class="switch-thumb"></span>
-              </button>
-            </div>
-          </div>
-
-          <div class="section-card">
-            <h2 class="section-title">关于与退出</h2>
-            <div class="about-row">
-              <span class="about-label">当前版本</span>
-              <span id="app-version" class="about-value">v0.1.0</span>
-            </div>
-            <div class="about-row">
-              <span class="about-label">快捷键提示</span>
-              <span class="about-value">F9 切换调试层 · Esc 关闭面板</span>
-            </div>
-            <button id="btn-safe-quit" class="action-btn danger-solid full-width quit-btn" type="button">
-              安全退出（挥手告别）
+            <button class="tab-item" data-tab="skins" role="tab" aria-selected="false" type="button">
+              <span class="cursor-icon" aria-hidden="true"></span>
+              <span class="tab-label">换肤与体型</span>
             </button>
+            <button class="tab-item" data-tab="timer" role="tab" aria-selected="false" type="button">
+              <span class="cursor-icon" aria-hidden="true"></span>
+              <span class="tab-label">专注定时</span>
+            </button>
+            <button class="tab-item" data-tab="settings" role="tab" aria-selected="false" type="button">
+              <span class="cursor-icon" aria-hidden="true"></span>
+              <span class="tab-label">系统设置</span>
+            </button>
+          </nav>
+
+          <div class="sidebar-hint">
+            <span>双击桌宠：活跃看板</span>
+            <span>右键桌宠：控制面板</span>
           </div>
-        </section>
-      </main>
+        </aside>
+
+        <!-- 右侧撕边纸主舞台 -->
+        <main class="panel-stage">
+          <div class="stage-shadow" aria-hidden="true"></div>
+          <span class="paper-pin pin-left" aria-hidden="true"></span>
+          <span class="paper-pin pin-right" aria-hidden="true"></span>
+          <div class="stage-paper">
+
+            <!-- 1. 养成与互动 -->
+            <section id="tab-nurture" class="tab-pane active" role="tabpanel">
+              <div class="paper-block">
+                <div class="block-head">
+                  <h2 class="block-title">糖梅养成状态</h2>
+                  <span id="xp-text" class="mono-meta">Lv.1 · 0 / 50 XP</span>
+                </div>
+                <div class="xp-track" aria-label="等级经验进度">
+                  <div id="xp-bar-fill" class="xp-fill" style="width: 0%"></div>
+                </div>
+                <div class="heart-stats">
+                  <div class="heart-row">
+                    <span class="heart-label">活力</span>
+                    <canvas id="hearts-vitality" class="heart-canvas" width="96" height="18" aria-label="活力心形槽"></canvas>
+                    <span id="val-vitality" class="heart-num">80</span>
+                  </div>
+                  <div class="heart-row">
+                    <span class="heart-label">饱腹</span>
+                    <canvas id="hearts-fullness" class="heart-canvas" width="96" height="18" aria-label="饱腹心形槽"></canvas>
+                    <span id="val-fullness" class="heart-num">80</span>
+                  </div>
+                  <div class="heart-row">
+                    <span class="heart-label">心情</span>
+                    <canvas id="hearts-mood" class="heart-canvas" width="96" height="18" aria-label="心情心形槽"></canvas>
+                    <span id="val-mood" class="heart-num">80</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="paper-block">
+                <div class="block-head">
+                  <h2 class="block-title">每日签到 &amp; 金币补给</h2>
+                  <span id="checkin-streak-badge" class="mono-meta">连签 0 天</span>
+                </div>
+                <div class="care-row">
+                  <button id="btn-daily-checkin" class="isaac-btn accent-btn checkin-btn" type="button">
+                    <span class="btn-main-line">
+                      <span id="checkin-mark" class="pixel-mark hidden" aria-hidden="true"></span>
+                      <span id="checkin-title" class="btn-main">每日签到</span>
+                    </span>
+                    <span id="checkin-sub" class="btn-sub">今日可领 +10¢</span>
+                  </button>
+                  <div id="supply-grid" class="supply-grid"></div>
+                </div>
+                <div id="care-notice" class="care-notice hidden" role="status"></div>
+              </div>
+
+              <div class="paper-block">
+                <div class="block-head">
+                  <h2 class="block-title">桌面互动与招式</h2>
+                  <span id="interact-hint" class="mono-meta">待机立即可放</span>
+                </div>
+                <div class="skill-grid">
+                  <button class="isaac-btn skill-btn" data-skill="slam" type="button">
+                    <span class="btn-main">大坐</span>
+                    <span class="btn-sub">双环泪弹 + 铜币</span>
+                  </button>
+                  <button class="isaac-btn skill-btn" data-skill="spin" type="button">
+                    <span class="btn-main">螺旋旋转</span>
+                    <span class="btn-sub">定向滑移 + 铜币</span>
+                  </button>
+                  <button class="isaac-btn skill-btn" data-skill="bounce" type="button">
+                    <span class="btn-main">台球反弹</span>
+                    <span class="btn-sub">弹射 + 镍/银币</span>
+                  </button>
+                </div>
+                <div class="control-row">
+                  <button id="btn-flute-toggle" class="isaac-btn accent-btn" type="button">
+                    放过它（和平收起）
+                  </button>
+                  <button id="btn-reset-pos" class="isaac-btn" type="button">
+                    重置位置到屏幕中央
+                  </button>
+                </div>
+                <div class="gesture-strip">
+                  <span class="gesture-tag"><b>单击</b> 大坐/刹停</span>
+                  <span class="gesture-tag"><b>双击</b> 小羊皮纸</span>
+                  <span class="gesture-tag"><b>三连击</b> 螺旋</span>
+                  <span class="gesture-tag"><b>长按/甩飞</b> 台球</span>
+                </div>
+              </div>
+            </section>
+
+            <!-- 2. 换肤与体型 -->
+            <section id="tab-skins" class="tab-pane" role="tabpanel">
+              <div class="paper-block">
+                <div class="block-head">
+                  <h2 class="block-title">形态外观 &amp; 专属泪弹色系</h2>
+                  <span class="mono-meta">热切换不中断招式</span>
+                </div>
+                <div id="skin-grid" class="skin-grid"></div>
+              </div>
+
+              <div class="paper-block">
+                <div class="block-head">
+                  <h2 class="block-title">通用体型倍率</h2>
+                  <span class="mono-meta">4 套皮肤独立解耦</span>
+                </div>
+                <div id="scale-segment" class="scale-segment" role="radiogroup" aria-label="体型倍率">
+                  <button class="isaac-btn scale-btn" data-scale="1" type="button">
+                    <span class="scale-name">迷你</span>
+                    <span class="scale-val">1x</span>
+                  </button>
+                  <button class="isaac-btn scale-btn" data-scale="1.5" type="button">
+                    <span class="scale-name">小巧</span>
+                    <span class="scale-val">1.5x</span>
+                  </button>
+                  <button class="isaac-btn scale-btn" data-scale="2" type="button">
+                    <span class="scale-name">标准</span>
+                    <span class="scale-val">2x</span>
+                  </button>
+                  <button class="isaac-btn scale-btn" data-scale="3" type="button">
+                    <span class="scale-name">巨大</span>
+                    <span class="scale-val">3x</span>
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            <!-- 3. 专注定时 -->
+            <section id="tab-timer" class="tab-pane" role="tabpanel">
+              <div class="paper-block timer-hero">
+                <div class="timer-status-text" id="timer-status-label">未开启定时</div>
+                <div class="timer-display" id="timer-countdown">00:00</div>
+                <div id="timer-reward-banner" class="care-notice hidden"></div>
+                <div class="timer-preset-row">
+                  <button class="isaac-btn timer-preset-btn" data-mode="test" type="button">
+                    <span class="btn-main">10秒测试</span>
+                    <span class="btn-sub">完成 +1¢</span>
+                  </button>
+                  <button class="isaac-btn timer-preset-btn" data-mode="25m" type="button">
+                    <span class="btn-main">25分钟</span>
+                    <span class="btn-sub">完成 +15¢</span>
+                  </button>
+                  <button class="isaac-btn timer-preset-btn" data-mode="45m" type="button">
+                    <span class="btn-main">45分钟</span>
+                    <span class="btn-sub">完成 +30¢</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="paper-block">
+                <div class="block-head">
+                  <h2 class="block-title">自定义时长（1～180 分钟）</h2>
+                  <span id="custom-reward-hint" class="mono-meta">完成奖 +9¢</span>
+                </div>
+                <div class="custom-timer-row">
+                  <input
+                    id="custom-minutes-input"
+                    class="custom-input"
+                    type="number"
+                    min="1"
+                    max="180"
+                    step="1"
+                    value="15"
+                    placeholder="1~180"
+                    aria-label="自定义分钟数"
+                  />
+                  <span class="input-unit">分钟</span>
+                  <button id="btn-start-custom-timer" class="isaac-btn accent-btn" type="button">启动自定义</button>
+                </div>
+                <div id="custom-timer-error" class="form-error hidden" role="alert"></div>
+              </div>
+
+              <div class="paper-block compact-block">
+                <button id="btn-cancel-timer" class="isaac-btn danger-btn full-width" type="button" disabled>
+                  取消定时
+                </button>
+              </div>
+            </section>
+
+            <!-- 4. 系统设置（极简无冗余注释，原版 ON/OFF 开关） -->
+            <section id="tab-settings" class="tab-pane" role="tabpanel">
+              <div class="paper-block">
+                <h2 class="block-title">系统开关</h2>
+                <div class="setting-row">
+                  <span class="setting-label">
+                    <span class="row-cursor" aria-hidden="true"></span>
+                    静音模式
+                  </span>
+                  <button id="toggle-mute" class="isaac-switch" type="button" role="switch" aria-checked="true" aria-label="静音模式">
+                    <span class="switch-sprite" aria-hidden="true"></span>
+                    <span class="switch-fallback">ON</span>
+                  </button>
+                </div>
+                <div class="setting-divider"></div>
+                <div class="setting-row">
+                  <span class="setting-label">
+                    <span class="row-cursor" aria-hidden="true"></span>
+                    泪弹特效
+                  </span>
+                  <button id="toggle-tears" class="isaac-switch" type="button" role="switch" aria-checked="true" aria-label="泪弹特效">
+                    <span class="switch-sprite" aria-hidden="true"></span>
+                    <span class="switch-fallback">ON</span>
+                  </button>
+                </div>
+                <div class="setting-divider"></div>
+                <div class="setting-row">
+                  <span class="setting-label">
+                    <span class="row-cursor" aria-hidden="true"></span>
+                    F9 调试 HUD
+                  </span>
+                  <button id="toggle-hud" class="isaac-switch" type="button" role="switch" aria-checked="false" aria-label="F9 调试 HUD">
+                    <span class="switch-sprite" aria-hidden="true"></span>
+                    <span class="switch-fallback">OFF</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="paper-block">
+                <h2 class="block-title">关于与退出</h2>
+                <div class="about-row">
+                  <span>版本</span>
+                  <span id="app-version" class="mono-meta">v0.1.0</span>
+                </div>
+                <div class="about-row">
+                  <span>快捷键</span>
+                  <span class="mono-meta">F9 调试 HUD · Esc 关闭</span>
+                </div>
+                <button id="btn-safe-quit" class="isaac-btn danger-solid full-width quit-btn" type="button">
+                  安全退出（挥手告别）
+                </button>
+              </div>
+            </section>
+          </div>
+        </main>
+      </div>
     </div>
 
+    <script src="./src/core/audio.js"></script>
     <script src="./src/core/economy.js"></script>
     <script src="./src/pet/sprite_loader.js"></script>
     <script src="./src/features/pomodoro.js"></script>

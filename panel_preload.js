@@ -29,7 +29,7 @@ const ALLOWED_COMMANDS = new Set([
   'skin:set',
   'scale:set',
   'mute:set',
-  'panel:theme_change',
+  'tears:set',
   'care:checkin',
   'care:supply',
   'pomodoro:start',

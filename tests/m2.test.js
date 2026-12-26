@@ -84,6 +84,7 @@ function createHarness(overrides = {}) {
     'pet:flick',
     'pet:long_press',
     'pet:single_click',
+    'pet:double_click',
     'pet:triple_click',
     'pet:state_change',
   ];
@@ -152,7 +153,7 @@ test('单击：位移 <= 5px 且 350ms 窗口内恰好 1 次点击触发 pet:sin
   assert.equal(h.scheduler.pendingCount(), 0);
 });
 
-test('三连击：350ms 窗口内第 3 次点击立即广播 pet:triple_click 且吞掉单击；2 次点击到期忽略', () => {
+test('三连击：350ms 窗口内第 3 次点击立即广播 pet:triple_click 且吞掉单击；2 次点击到期触发 pet:double_click', () => {
   const h = createHarness();
 
   for (let i = 0; i < 3; i += 1) {
@@ -167,11 +168,11 @@ test('三连击：350ms 窗口内第 3 次点击立即广播 pet:triple_click �
   assert.equal(h.events[0].name, 'pet:triple_click');
   assert.equal(h.events[0].payload.clickCount, 3);
 
-  // 继续推进时间，确认无多余 single_click
+  // 继续推进时间，确认无多余 single_click / double_click
   h.scheduler.advance(500);
   assert.equal(h.events.length, 1);
 
-  // 仅点击 2 次后等待窗口到期：按契约忽略（不发单击也不发三连击）
+  // 仅点击 2 次后等待窗口到期：触发 pet:double_click（用于唤出/收起小羊皮纸，不触发单击或三连击）
   for (let i = 0; i < 2; i += 1) {
     h.router.handlePointerDown({ x: 400, y: 300, button: 0, pointerId: 1 });
     h.scheduler.advance(30);
@@ -179,7 +180,9 @@ test('三连击：350ms 窗口内第 3 次点击立即广播 pet:triple_click �
     if (i === 0) h.scheduler.advance(100);
   }
   h.scheduler.advance(400);
-  assert.equal(h.events.length, 1);
+  assert.equal(h.events.length, 2);
+  assert.equal(h.events[1].name, 'pet:double_click');
+  assert.equal(h.events[1].payload.clickCount, 2);
 });
 
 test('长按：位移 <= 5px 按满 500ms 广播 pet:long_press，松手绝不误触单击或拖拽', () => {
@@ -193,14 +196,25 @@ test('长按：位移 <= 5px 按满 500ms 广播 pet:long_press，松手绝不�
   assert.equal(h.events.length, 1);
   assert.equal(h.events[0].name, 'pet:long_press');
   assert.ok(h.events[0].payload.durationMs >= 500);
+  // 长按触发瞬间手指尚未抬起，必须保持 CAPTURE 锁直到 pointerup，严禁提前恢复 THROUGH 漏点击到底层窗口
+  assert.equal(h.passThrough.isDragLocked(), true);
+  assert.equal(
+    h.passThrough.evaluate({ x: 100, y: 100, inside: true }, { x: 400, y: 300, hitRadius: 28 }),
+    'CAPTURE'
+  );
 
-  // 触发长按后继续移动再松手，不得转成拖拽或误触单击
+  // 触发长按后继续移动再松手，不得转成拖拽或误触单击，且松手后立刻释放穿透锁
   h.router.handlePointerMove({ x: 460, y: 300, pointerId: 1, buttons: 1 });
   h.router.handlePointerUp({ x: 460, y: 300, button: 0, pointerId: 1 });
   h.scheduler.advance(500);
 
   assert.equal(h.events.length, 1);
   assert.equal(h.stateMachine.getState(), 'idle');
+  assert.equal(h.passThrough.isDragLocked(), false);
+  assert.equal(
+    h.passThrough.evaluate({ x: 100, y: 100, inside: true }, { x: 400, y: 300, hitRadius: 28 }),
+    'THROUGH'
+  );
 });
 
 test('慢速拖拽：位移 > 5px 立即打断长按与待定单击，夹紧四边且松手不误触单击/甩飞', () => {

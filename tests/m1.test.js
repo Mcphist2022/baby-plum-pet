@@ -234,3 +234,136 @@ test('M1 静态安全边界检查：渲染层不引入 fs，preload 不暴露原
   assert.match(mainJs, /nodeIntegration:\s*false/);
   assert.match(mainJs, /sandbox:\s*true/);
 });
+
+test('ensureMainWindowToolWindowStyle 幂等位运算：加 TOOLWINDOW、去 APPWINDOW、保留其余标志位且无变化时不调用 SetWindowPos', () => {
+  const {
+    ensureMainWindowToolWindowStyle,
+    WIN32_GWL_EXSTYLE,
+    WIN32_WS_EX_TOOLWINDOW,
+    WIN32_WS_EX_APPWINDOW,
+    WIN32_SWP_FRAMECHANGED_FLAGS,
+  } = require('../main.js');
+
+  const WS_EX_TOPMOST = 0x00000008;
+  const WS_EX_TRANSPARENT = 0x00000020;
+  const WS_EX_LAYERED = 0x00080000;
+  const WS_EX_NOACTIVATE = 0x08000000;
+  const EXPECTED_SWP = 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020;
+
+  assert.equal(WIN32_GWL_EXSTYLE, -20);
+  assert.equal(WIN32_WS_EX_TOOLWINDOW, 0x00000080);
+  assert.equal(WIN32_WS_EX_APPWINDOW, 0x00040000);
+  assert.equal(WIN32_SWP_FRAMECHANGED_FLAGS, EXPECTED_SWP);
+
+  function createMockEnv(initialExStyle, handleBytes = 8) {
+    let currentExStyle = initialExStyle >>> 0;
+    const setLongCalls = [];
+    const setPosCalls = [];
+    const handleBuf = Buffer.alloc(handleBytes);
+    if (handleBytes === 8) {
+      handleBuf.writeBigUInt64LE(0x12345678n, 0);
+    } else {
+      handleBuf.writeUInt32LE(0x12345678, 0);
+    }
+    const win = {
+      isDestroyed: () => false,
+      getNativeWindowHandle: () => handleBuf,
+    };
+    const win32Api = {
+      getWindowLong(_hwnd, index) {
+        assert.equal(index, WIN32_GWL_EXSTYLE);
+        return currentExStyle;
+      },
+      setWindowLong(hwnd, index, nextVal) {
+        setLongCalls.push({ hwnd, index, nextVal });
+        currentExStyle = nextVal >>> 0;
+        return currentExStyle;
+      },
+      setWindowPos(hwnd, insertAfter, x, y, cx, cy, flags) {
+        setPosCalls.push({ hwnd, insertAfter, x, y, cx, cy, flags });
+        return true;
+      },
+    };
+    return {
+      win,
+      win32Api,
+      setLongCalls,
+      setPosCalls,
+      getCurrentExStyle: () => currentExStyle,
+    };
+  }
+
+  // 1) THROUGH 态（含 NOACTIVATE/TOPMOST/LAYERED/TRANSPARENT + APPWINDOW，缺 TOOLWINDOW）
+  const throughEnv = createMockEnv(
+    WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WIN32_WS_EX_APPWINDOW
+  );
+  assert.equal(
+    ensureMainWindowToolWindowStyle(throughEnv.win, { platform: 'win32', win32Api: throughEnv.win32Api }),
+    true
+  );
+  const expectedThrough =
+    (WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WIN32_WS_EX_TOOLWINDOW) >>> 0;
+  assert.equal(throughEnv.getCurrentExStyle(), expectedThrough);
+  assert.equal((throughEnv.getCurrentExStyle() & WIN32_WS_EX_TOOLWINDOW) !== 0, true);
+  assert.equal((throughEnv.getCurrentExStyle() & WIN32_WS_EX_APPWINDOW) === 0, true);
+  assert.equal((throughEnv.getCurrentExStyle() & WS_EX_NOACTIVATE) !== 0, true);
+  assert.equal((throughEnv.getCurrentExStyle() & WS_EX_TOPMOST) !== 0, true);
+  assert.equal((throughEnv.getCurrentExStyle() & WS_EX_LAYERED) !== 0, true);
+  assert.equal((throughEnv.getCurrentExStyle() & WS_EX_TRANSPARENT) !== 0, true);
+  assert.equal(throughEnv.setLongCalls.length, 1);
+  assert.equal(throughEnv.setPosCalls.length, 1);
+  assert.deepEqual(throughEnv.setPosCalls[0], {
+    hwnd: 0x12345678n,
+    insertAfter: 0,
+    x: 0,
+    y: 0,
+    cx: 0,
+    cy: 0,
+    flags: EXPECTED_SWP,
+  });
+
+  // 2) 再次调用严格幂等：不重复写样式、不重复触发 SetWindowPos
+  assert.equal(
+    ensureMainWindowToolWindowStyle(throughEnv.win, { platform: 'win32', win32Api: throughEnv.win32Api }),
+    false
+  );
+  assert.equal(throughEnv.setLongCalls.length, 1);
+  assert.equal(throughEnv.setPosCalls.length, 1);
+
+  // 3) CAPTURE 态（Electron 清除 LAYERED/TRANSPARENT，仅剩 NOACTIVATE/TOPMOST）：严禁回添 LAYERED/TRANSPARENT
+  const captureEnv = createMockEnv(WS_EX_NOACTIVATE | WS_EX_TOPMOST, 4);
+  assert.equal(
+    ensureMainWindowToolWindowStyle(captureEnv.win, { platform: 'win32', win32Api: captureEnv.win32Api }),
+    true
+  );
+  assert.equal(captureEnv.getCurrentExStyle(), (WS_EX_NOACTIVATE | WS_EX_TOPMOST | WIN32_WS_EX_TOOLWINDOW) >>> 0);
+  assert.equal((captureEnv.getCurrentExStyle() & WS_EX_LAYERED) === 0, true);
+  assert.equal((captureEnv.getCurrentExStyle() & WS_EX_TRANSPARENT) === 0, true);
+  assert.equal(captureEnv.setPosCalls.length, 1);
+  assert.equal(captureEnv.setPosCalls[0].hwnd, 0x12345678);
+
+  // 4) 仅有 APPWINDOW 残留（TOOLWINDOW 已置位）：必须清除 APPWINDOW
+  const appWinEnv = createMockEnv(WS_EX_NOACTIVATE | WS_EX_TOPMOST | WIN32_WS_EX_TOOLWINDOW | WIN32_WS_EX_APPWINDOW);
+  assert.equal(
+    ensureMainWindowToolWindowStyle(appWinEnv.win, { platform: 'win32', win32Api: appWinEnv.win32Api }),
+    true
+  );
+  assert.equal(appWinEnv.getCurrentExStyle(), (WS_EX_NOACTIVATE | WS_EX_TOPMOST | WIN32_WS_EX_TOOLWINDOW) >>> 0);
+  assert.equal(appWinEnv.setPosCalls.length, 1);
+
+  // 5) 非 Windows 平台与销毁窗口安全跳过
+  const macEnv = createMockEnv(WS_EX_NOACTIVATE | WS_EX_TOPMOST);
+  assert.equal(
+    ensureMainWindowToolWindowStyle(macEnv.win, { platform: 'darwin', win32Api: macEnv.win32Api }),
+    false
+  );
+  assert.equal(macEnv.setLongCalls.length, 0);
+  assert.equal(macEnv.setPosCalls.length, 0);
+
+  const destroyedWin = { isDestroyed: () => true, getNativeWindowHandle: () => Buffer.alloc(8) };
+  assert.equal(
+    ensureMainWindowToolWindowStyle(destroyedWin, { platform: 'win32', win32Api: macEnv.win32Api }),
+    false
+  );
+  assert.equal(macEnv.setPosCalls.length, 0);
+});

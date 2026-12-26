@@ -33,12 +33,18 @@ const {
   screen,
 } = require('electron');
 
+// 必须在 app.whenReady() 之前禁用硬件加速：彻底根治 Windows DWM MPO 硬件叠加层与
+// Chrome/Edge 硬件解码视频争抢 DirectComposition 平面导致的 B 站视频黑屏。
+if (app && typeof app.disableHardwareAcceleration === 'function') {
+  app.disableHardwareAcceleration();
+}
+
 const { Storage, DEFAULT_CONFIG, createFileAdapter } = require('./src/core/storage.js');
 const economyCore = require('./src/core/economy.js');
+const { AgentQuotaService } = require('./src/services/agent_quota.js');
 
 const VALID_SCALES = Object.freeze([1, 1.5, 2, 3]);
 const VALID_SKINS = Object.freeze(['classic', 'delirium', 'fruity', 'delirium_fruity']);
-const VALID_PANEL_THEMES = economyCore.VALID_PANEL_THEMES;
 
 const CHANNELS = Object.freeze({
   SET_IGNORE_MOUSE: 'baby-plum:set-ignore-mouse',
@@ -46,6 +52,8 @@ const CHANNELS = Object.freeze({
   GET_ASSET_BUNDLE: 'baby-plum:get-asset-bundle',
   GET_CONFIG: 'baby-plum:get-config',
   SAVE_CONFIG: 'baby-plum:save-config',
+  GET_AGENT_QUOTA: 'baby-plum:get-agent-quota',
+  PLAY_UI_SFX: 'baby-plum:play-ui-sfx',
   ECONOMY_EARN: 'baby-plum:economy-earn',
   ECONOMY_UPDATED: 'baby-plum:economy-updated',
   SHOW_CONTEXT_MENU: 'baby-plum:show-context-menu',
@@ -64,15 +72,37 @@ const CHANNELS = Object.freeze({
   TOGGLE_HUD: 'baby-plum:toggle-hud',
   FORCE_THROUGH: 'baby-plum:force-through',
   WATCHDOG_CURSOR: 'baby-plum:watchdog-cursor',
+  PARCHMENT_STATE: 'baby-plum:parchment-state',
+  PARCHMENT_CLOSE: 'baby-plum:parchment-close',
 });
 
-const PANEL_WIDTH = 540;
-const PANEL_HEIGHT = 580;
+const PANEL_WIDTH = 760;
+const PANEL_HEIGHT = 490;
 const PANEL_MARGIN_PX = 8;
 const PANEL_ANCHOR_GAP_PX = 56;
 const PANEL_BLUR_GUARD_MS = 220;
 
 const WATCHDOG_INTERVAL_MS = 100;
+const WATCHDOG_BUTTON_UP_TICKS = 2;
+const PARCHMENT_POLL_INTERVAL_MS = 50;
+const VK_LBUTTON = 0x01;
+const VK_RBUTTON = 0x02;
+const VK_ESCAPE = 0x1b;
+const WIN32_GWL_EXSTYLE = -20;
+const WIN32_WS_EX_TOOLWINDOW = 0x00000080;
+const WIN32_WS_EX_APPWINDOW = 0x00040000;
+const WIN32_SWP_NOSIZE = 0x0001;
+const WIN32_SWP_NOMOVE = 0x0002;
+const WIN32_SWP_NOZORDER = 0x0004;
+const WIN32_SWP_NOACTIVATE = 0x0010;
+const WIN32_SWP_FRAMECHANGED = 0x0020;
+const WIN32_SWP_FRAMECHANGED_FLAGS =
+  WIN32_SWP_NOSIZE |
+  WIN32_SWP_NOMOVE |
+  WIN32_SWP_NOZORDER |
+  WIN32_SWP_NOACTIVATE |
+  WIN32_SWP_FRAMECHANGED;
+const PARCHMENT_HIT_TOLERANCE_PX = 4;
 const HARD_QUIT_MAX_MS = 2200;
 const DEFAULT_SFX_SLOTS = Object.freeze([
   'slam',
@@ -84,14 +114,39 @@ const DEFAULT_SFX_SLOTS = Object.freeze([
   'penny_drop',
   'penny_pickup',
 ]);
+const UI_SFX_SLOTS = Object.freeze([
+  'paper_in',
+  'paper_out',
+  'menu_note_appear',
+  'menu_note_hide',
+  'book_page_turn',
+  'menu_scroll',
+  'character_select_left',
+  'character_select_right',
+  'beep',
+]);
+
+const agentQuotaService = new AgentQuotaService();
 
 let mainWindow = null;
 let panelWindow = null;
 let tray = null;
 let watchdogTimer = null;
+let parchmentPollTimer = null;
 let quitFallbackTimer = null;
 let currentIgnoreMouse = true;
+let currentIgnoreForward = true;
 let isDraggingActive = false;
+let lastPetPressAt = 0;
+let watchdogButtonUpTicks = 0;
+let isParchmentVisible = false;
+let parchmentPetTarget = null;
+let parchmentPrevLeftDown = false;
+let parchmentPrevRightDown = false;
+let parchmentPrevEscDown = false;
+let win32User32 = undefined;
+let win32GetAsyncKeyState = undefined;
+let win32WindowStyleApi = undefined;
 let isContextMenuOpen = false;
 let isPanelOpen = false;
 let panelShownAt = 0;
@@ -158,13 +213,14 @@ function getRelativeWorkArea() {
  * 存在的音频一次性读入内存转为 base64，缺失项为 null 触发渲染层静默跳过。
  */
 function scanSfxBundleOnce(skillsConfig) {
-  const slots =
+  const baseSlots =
     skillsConfig &&
     skillsConfig.sfx &&
     Array.isArray(skillsConfig.sfx.slots) &&
     skillsConfig.sfx.slots.length > 0
       ? skillsConfig.sfx.slots.filter((s) => typeof s === 'string' && s.length > 0)
       : DEFAULT_SFX_SLOTS;
+  const slots = Array.from(new Set([...baseSlots, ...UI_SFX_SLOTS]));
 
   const sfx = {};
   for (let i = 0; i < slots.length; i += 1) {
@@ -173,6 +229,7 @@ function scanSfxBundleOnce(skillsConfig) {
       `assets/sfx/${slot}.wav`,
       `assets/raw/sfx/${slot}.wav`,
       `assets/raw/shop/sfx/${slot}.wav`,
+      `assets/raw/ui_theme/main_menu/sfx/${slot}.wav`,
     ];
     let resolved = null;
 
@@ -280,6 +337,14 @@ function loadAssetBundleOnce() {
       coinDime: relativeUrlIfExists('assets/raw/coins/pickup_002_coinsilver.png'),
       uiHearts: relativeUrlIfExists('assets/raw/ui_theme/hearts/ui_hearts.png'),
       hudPickups: relativeUrlIfExists('assets/raw/ui_theme/paper/hudpickups.png'),
+      uiEmptyScreen: relativeUrlIfExists('assets/raw/ui_theme/main_menu/emptyscreen.png'),
+      uiMenuOverlay: relativeUrlIfExists('assets/raw/ui_theme/main_menu/menuoverlay.png'),
+      uiMenuShadow: relativeUrlIfExists('assets/raw/ui_theme/main_menu/menushadow.png'),
+      uiOptionsMenu: relativeUrlIfExists('assets/raw/ui_theme/main_menu/optionsmenu.png'),
+      uiChallengeCustom: relativeUrlIfExists('assets/raw/ui_theme/main_menu/challengemenucustom.png'),
+      uiPromptRebirth: relativeUrlIfExists('assets/raw/ui_theme/main_menu/prompt_rebirthdata.png'),
+      uiCharacterMenuBg: relativeUrlIfExists('assets/raw/ui_theme/main_menu/charactermenubg.png'),
+      uiSeedWidget: relativeUrlIfExists('assets/raw/ui_theme/main_menu/seedwidget.png'),
     },
     sfx: scanSfxBundleOnce(skills),
     workArea: getRelativeWorkArea(),
@@ -331,8 +396,8 @@ function getCoinValuesConfig() {
 function sanitizeBusinessConfig(cfg) {
   const safeScale = cfg && VALID_SCALES.includes(cfg.scale) ? cfg.scale : 2;
   const safeMuted = cfg && typeof cfg.muted === 'boolean' ? cfg.muted : true;
+  const safeTearsEnabled = cfg && typeof cfg.tears_enabled === 'boolean' ? cfg.tears_enabled : true;
   const safeSkin = cfg && typeof cfg.skin === 'string' && VALID_SKINS.includes(cfg.skin) ? cfg.skin : 'classic';
-  const safePanelTheme = economyCore.normalizePanelTheme(cfg && cfg.panel_theme);
   const safeEconomy = economyCore.sanitizeEconomyState(cfg && cfg.economy, getEconomyConfig());
   let safePosition = null;
   if (
@@ -353,9 +418,9 @@ function sanitizeBusinessConfig(cfg) {
     schema_version: 1,
     scale: safeScale,
     muted: safeMuted,
+    tears_enabled: safeTearsEnabled,
     position: safePosition,
     skin: safeSkin,
-    panel_theme: safePanelTheme,
     economy: safeEconomy,
   };
 }
@@ -407,11 +472,11 @@ function saveUserConfigPatch(patch) {
     if (typeof patch.muted === 'boolean') {
       safePatch.muted = patch.muted;
     }
+    if (typeof patch.tears_enabled === 'boolean') {
+      safePatch.tears_enabled = patch.tears_enabled;
+    }
     if (typeof patch.skin === 'string' && VALID_SKINS.includes(patch.skin)) {
       safePatch.skin = patch.skin;
-    }
-    if (typeof patch.panel_theme === 'string' && VALID_PANEL_THEMES.includes(patch.panel_theme)) {
-      safePatch.panel_theme = patch.panel_theme;
     }
     if (patch.position === null) {
       safePatch.position = null;
@@ -473,7 +538,6 @@ function broadcastEconomyAndPanel(meta = {}) {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send(CHANNELS.ECONOMY_UPDATED, {
       economy: economyView,
-      panel_theme: cfg.panel_theme,
       reason: meta.reason || '',
       deltaCoins: Number.isFinite(meta.deltaCoins) ? meta.deltaCoins : 0,
       message: meta.message || '',
@@ -561,15 +625,6 @@ function handleCareSupplyInMain(supplyId) {
     reason: res.reason,
     deltaCoins: res.ok ? -(res.spentCoins || 0) : 0,
     message: res.message,
-  });
-}
-
-function handlePanelThemeChangeInMain(theme) {
-  const safeTheme = economyCore.normalizePanelTheme(theme);
-  saveUserConfigPatch({ panel_theme: safeTheme });
-  broadcastEconomyAndPanel({
-    ok: true,
-    reason: 'panel_theme',
   });
 }
 
@@ -874,6 +929,223 @@ function getSkinTrayIcon(skinId) {
   return cachedSkinIcons.get(skinId) || getBabyPlumAppIconOnce();
 }
 
+// ======================== Win32 纯只读物理按键状态检测与主窗口 ToolWindow 样式守护（koffi） ========================
+
+function getWin32User32() {
+  if (win32User32 !== undefined) return win32User32;
+  if (process.platform !== 'win32') {
+    win32User32 = null;
+    return null;
+  }
+  try {
+    const koffi = require('koffi');
+    win32User32 = koffi.load('user32.dll');
+  } catch (error) {
+    console.warn('[main] 加载 user32.dll 失败，将安全降级:', error);
+    win32User32 = null;
+  }
+  return win32User32;
+}
+
+function getWin32AsyncKeyState() {
+  if (win32GetAsyncKeyState !== undefined) return win32GetAsyncKeyState;
+  const user32 = getWin32User32();
+  if (!user32) {
+    win32GetAsyncKeyState = null;
+    return null;
+  }
+  try {
+    win32GetAsyncKeyState = user32.func('short __stdcall GetAsyncKeyState(int vKey)');
+  } catch (error) {
+    console.warn('[main] 加载 user32.dll!GetAsyncKeyState 失败，将安全降级:', error);
+    win32GetAsyncKeyState = null;
+  }
+  return win32GetAsyncKeyState;
+}
+
+function getWin32WindowStyleApi() {
+  if (win32WindowStyleApi !== undefined) return win32WindowStyleApi;
+  const user32 = getWin32User32();
+  if (!user32) {
+    win32WindowStyleApi = null;
+    return null;
+  }
+  try {
+    let getWindowLong;
+    let setWindowLong;
+    try {
+      getWindowLong = user32.func('intptr_t __stdcall GetWindowLongPtrW(uintptr_t hWnd, int nIndex)');
+      setWindowLong = user32.func(
+        'intptr_t __stdcall SetWindowLongPtrW(uintptr_t hWnd, int nIndex, intptr_t dwNewLong)'
+      );
+    } catch (_ptrErr) {
+      getWindowLong = user32.func('uint32 __stdcall GetWindowLongW(uintptr_t hWnd, int nIndex)');
+      setWindowLong = user32.func(
+        'uint32 __stdcall SetWindowLongW(uintptr_t hWnd, int nIndex, uint32 dwNewLong)'
+      );
+    }
+    const setWindowPos = user32.func(
+      'bool __stdcall SetWindowPos(uintptr_t hWnd, uintptr_t hWndInsertAfter, int X, int Y, int cx, int cy, uint32 uFlags)'
+    );
+    win32WindowStyleApi = { getWindowLong, setWindowLong, setWindowPos };
+  } catch (error) {
+    console.warn('[main] 加载 user32.dll 窗口样式 API 失败，将安全降级:', error);
+    win32WindowStyleApi = null;
+  }
+  return win32WindowStyleApi;
+}
+
+function readNativeWindowHandle(win) {
+  if (!win || typeof win.getNativeWindowHandle !== 'function') return null;
+  if (typeof win.isDestroyed === 'function' && win.isDestroyed()) return null;
+  const handleBuf = win.getNativeWindowHandle();
+  if (!Buffer.isBuffer(handleBuf) || handleBuf.length < 4) return null;
+  const hwnd = handleBuf.length >= 8 ? handleBuf.readBigUInt64LE(0) : handleBuf.readUInt32LE(0);
+  if (hwnd === 0 || hwnd === 0n) return null;
+  return hwnd;
+}
+
+/**
+ * 仅 Windows 生效：确保主宠物窗口始终带有 WS_EX_TOOLWINDOW 且不含 WS_EX_APPWINDOW，
+ * 避免全屏尺寸主窗口在进入捕获态清除 WS_EX_TRANSPARENT/WS_EX_LAYERED 时触发底层浏览器遮挡暂停。
+ * 严格保留 WS_EX_LAYERED / WS_EX_TRANSPARENT / WS_EX_NOACTIVATE / WS_EX_TOPMOST 等其余标志位；
+ * 标志位已正确时零 SetWindowPos 开销直接返回。
+ */
+function ensureMainWindowToolWindowStyle(win, deps = null) {
+  const platform = deps && typeof deps.platform === 'string' ? deps.platform : process.platform;
+  if (platform !== 'win32') return false;
+
+  const hwnd = readNativeWindowHandle(win);
+  if (hwnd === null) return false;
+
+  const api = deps && deps.win32Api ? deps.win32Api : getWin32WindowStyleApi();
+  if (!api) return false;
+
+  try {
+    const rawExStyle = api.getWindowLong(hwnd, WIN32_GWL_EXSTYLE);
+    const exStyle = Number(BigInt.asUintN(32, BigInt(rawExStyle)));
+    if (
+      (exStyle & WIN32_WS_EX_TOOLWINDOW) !== 0 &&
+      (exStyle & WIN32_WS_EX_APPWINDOW) === 0
+    ) {
+      return false;
+    }
+
+    const nextExStyle = ((exStyle | WIN32_WS_EX_TOOLWINDOW) & ~WIN32_WS_EX_APPWINDOW) >>> 0;
+    api.setWindowLong(hwnd, WIN32_GWL_EXSTYLE, nextExStyle);
+    api.setWindowPos(hwnd, 0, 0, 0, 0, 0, WIN32_SWP_FRAMECHANGED_FLAGS);
+    return true;
+  } catch (error) {
+    console.warn('[main] 设置主窗口 WS_EX_TOOLWINDOW 样式失败，将安全降级:', error);
+    return false;
+  }
+}
+
+function readWin32KeyState(vKey) {
+  const fn = getWin32AsyncKeyState();
+  if (!fn) return 0;
+  try {
+    return fn(vKey) & 0xffff;
+  } catch (_error) {
+    return 0;
+  }
+}
+
+function isWin32KeyDown(vKey) {
+  return (readWin32KeyState(vKey) & 0x8000) !== 0;
+}
+
+function isPointInsideParchmentPet(relX, relY) {
+  if (!parchmentPetTarget) return false;
+  const { x, y, hitRadius } = parchmentPetTarget;
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(hitRadius) || hitRadius <= 0) {
+    return false;
+  }
+  return Math.hypot(relX - x, relY - y) <= hitRadius + PARCHMENT_HIT_TOLERANCE_PX;
+}
+
+function stopParchmentOutsideClickMonitor() {
+  if (parchmentPollTimer !== null) {
+    clearInterval(parchmentPollTimer);
+    parchmentPollTimer = null;
+  }
+  parchmentPrevLeftDown = false;
+  parchmentPrevRightDown = false;
+  parchmentPrevEscDown = false;
+}
+
+function notifyParchmentClose(reason) {
+  isParchmentVisible = false;
+  stopParchmentOutsideClickMonitor();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(CHANNELS.PARCHMENT_CLOSE, {
+      reason,
+      timestamp: Date.now(),
+    });
+  }
+}
+
+function startParchmentOutsideClickMonitor() {
+  if (parchmentPollTimer !== null) return;
+  if (!isParchmentVisible || isQuitting || !mainWindow || mainWindow.isDestroyed()) return;
+  if (!getWin32AsyncKeyState()) return;
+
+  // 采样一次以清掉展开前遗留的 0x0001 历史按压位，并记录当前按键态防止误触发
+  parchmentPrevLeftDown = (readWin32KeyState(VK_LBUTTON) & 0x8000) !== 0;
+  parchmentPrevRightDown = (readWin32KeyState(VK_RBUTTON) & 0x8000) !== 0;
+  parchmentPrevEscDown = (readWin32KeyState(VK_ESCAPE) & 0x8000) !== 0;
+
+  parchmentPollTimer = setInterval(() => {
+    if (!isParchmentVisible || isQuitting || !mainWindow || mainWindow.isDestroyed()) {
+      stopParchmentOutsideClickMonitor();
+      return;
+    }
+
+    const leftState = readWin32KeyState(VK_LBUTTON);
+    const rightState = readWin32KeyState(VK_RBUTTON);
+    const escState = readWin32KeyState(VK_ESCAPE);
+
+    const leftDown = (leftState & 0x8000) !== 0;
+    const rightDown = (rightState & 0x8000) !== 0;
+    const escDown = (escState & 0x8000) !== 0;
+
+    // 同时捕获当前按下边沿（0x8000）与轮询间隔内的极短轻点（0x0001）
+    const leftPressedEdge =
+      (!parchmentPrevLeftDown && leftDown) || (!parchmentPrevLeftDown && (leftState & 0x0001) !== 0);
+    const rightPressedEdge =
+      (!parchmentPrevRightDown && rightDown) || (!parchmentPrevRightDown && (rightState & 0x0001) !== 0);
+    const escPressedEdge =
+      (!parchmentPrevEscDown && escDown) || (!parchmentPrevEscDown && (escState & 0x0001) !== 0);
+
+    parchmentPrevLeftDown = leftDown;
+    parchmentPrevRightDown = rightDown;
+    parchmentPrevEscDown = escDown;
+
+    if (escPressedEdge) {
+      notifyParchmentClose('escape');
+      return;
+    }
+
+    if (leftPressedEdge || rightPressedEdge) {
+      // 若本次物理按下已由主画布接管（例如拖拽、单击大坐、双击或长按桌宠），严禁误判为外部点击关闭羊皮纸
+      if (isDraggingActive || Date.now() - lastPetPressAt < PARCHMENT_POLL_INTERVAL_MS * 2) {
+        return;
+      }
+      try {
+        const cursor = screen.getCursorScreenPoint();
+        const bounds = mainWindow.getBounds();
+        const relX = cursor.x - bounds.x;
+        const relY = cursor.y - bounds.y;
+        if (!isPointInsideParchmentPet(relX, relY)) {
+          notifyParchmentClose('outside-click');
+        }
+      } catch (_error) {
+        /* 单次坐标采样失败时忽略，下轮继续 */
+      }
+    }
+  }, PARCHMENT_POLL_INTERVAL_MS);
+}
+
 // ======================== 穿透状态与防锁死看门狗 ========================
 
 function stopCaptureWatchdog() {
@@ -881,6 +1153,7 @@ function stopCaptureWatchdog() {
     clearInterval(watchdogTimer);
     watchdogTimer = null;
   }
+  watchdogButtonUpTicks = 0;
 }
 
 function startCaptureWatchdog() {
@@ -898,6 +1171,27 @@ function startCaptureWatchdog() {
     if (isContextMenuOpen || isPanelOpen) return;
 
     try {
+      // 全局按下态保护：仅当 Win32 物理左右键连续 2 轮均为抬起态时，才判定 pointerup 遗漏并强制解穿透，
+      // 严禁在正常长按/拖拽手指尚未松开期间提前恢复 THROUGH。
+      if (isDraggingActive) {
+        if (getWin32AsyncKeyState()) {
+          const anyPhysicalButtonDown = isWin32KeyDown(VK_LBUTTON) || isWin32KeyDown(VK_RBUTTON);
+          if (anyPhysicalButtonDown) {
+            watchdogButtonUpTicks = 0;
+          } else {
+            watchdogButtonUpTicks += 1;
+            if (watchdogButtonUpTicks >= WATCHDOG_BUTTON_UP_TICKS) {
+              watchdogButtonUpTicks = 0;
+              applyIgnoreMouseEvents(true, true, {
+                dragging: false,
+                notifyRendererReason: 'watchdog-button-released',
+              });
+            }
+          }
+        }
+        return;
+      }
+
       const cursor = screen.getCursorScreenPoint();
       const bounds = mainWindow.getBounds();
       const outsideWindow =
@@ -907,17 +1201,12 @@ function startCaptureWatchdog() {
         cursor.y >= bounds.y + bounds.height;
 
       if (outsideWindow) {
-        if (!isDraggingActive || !mainWindow.isFocused()) {
-          applyIgnoreMouseEvents(true, true, {
-            force: true,
-            dragging: false,
-            notifyRendererReason: 'cursor-outside',
-          });
-        }
+        applyIgnoreMouseEvents(true, true, {
+          dragging: false,
+          notifyRendererReason: 'cursor-outside',
+        });
         return;
       }
-
-      if (isDraggingActive) return;
 
       mainWindow.webContents.send(CHANNELS.WATCHDOG_CURSOR, {
         x: cursor.x - bounds.x,
@@ -925,7 +1214,6 @@ function startCaptureWatchdog() {
       });
     } catch (_error) {
       applyIgnoreMouseEvents(true, true, {
-        force: true,
         dragging: false,
         notifyRendererReason: 'watchdog-error',
       });
@@ -937,18 +1225,37 @@ function applyIgnoreMouseEvents(ignore, forward = true, meta = {}) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
 
   const nextIgnore = Boolean(ignore);
-  const { force = false, notifyRendererReason = '', dragging = false } = meta;
+  const nextForward = Boolean(forward);
+  const { forceNative = false, notifyRendererReason = '', dragging = false } = meta;
 
   isDraggingActive = nextIgnore ? false : Boolean(dragging);
+  if (isDraggingActive) {
+    lastPetPressAt = Date.now();
+  } else {
+    watchdogButtonUpTicks = 0;
+  }
 
-  if (!force && nextIgnore === currentIgnoreMouse) return;
-  currentIgnoreMouse = nextIgnore;
+  // 严格按实际原生状态变化去重，避免高频或冗余 setIgnoreMouseEvents 调用引发 Win32/DWM 抖动
+  const nativeChanged =
+    forceNative ||
+    nextIgnore !== currentIgnoreMouse ||
+    (nextIgnore && nextForward !== currentIgnoreForward);
 
-  if (nextIgnore) {
-    mainWindow.setIgnoreMouseEvents(true, { forward: Boolean(forward) });
+  if (nativeChanged) {
+    currentIgnoreMouse = nextIgnore;
+    currentIgnoreForward = nextForward;
+    if (nextIgnore) {
+      mainWindow.setIgnoreMouseEvents(true, { forward: nextForward });
+      ensureMainWindowToolWindowStyle(mainWindow);
+      stopCaptureWatchdog();
+    } else {
+      mainWindow.setIgnoreMouseEvents(false);
+      ensureMainWindowToolWindowStyle(mainWindow);
+      startCaptureWatchdog();
+    }
+  } else if (nextIgnore) {
     stopCaptureWatchdog();
   } else {
-    mainWindow.setIgnoreMouseEvents(false);
     startCaptureWatchdog();
   }
 
@@ -966,7 +1273,7 @@ function buildDefaultPanelState() {
     effectiveSkin: cfg.skin,
     scale: cfg.scale,
     muted: cfg.muted,
-    panelTheme: cfg.panel_theme,
+    tearsEnabled: cfg.tears_enabled !== false,
     economy: economyCore.buildEconomyView(cfg.economy, Date.now(), getEconomyConfig()),
     careNotice: latestCareNotice,
     hudVisible: false,
@@ -995,7 +1302,10 @@ function getPanelStateSnapshot() {
   }
   const cfg = latestConfigCache || loadUserConfig();
   return Object.assign({}, latestPanelState, {
-    panelTheme: cfg.panel_theme,
+    tearsEnabled:
+      typeof latestPanelState.tearsEnabled === 'boolean'
+        ? latestPanelState.tearsEnabled
+        : cfg.tears_enabled !== false,
     economy: economyCore.buildEconomyView(cfg.economy, Date.now(), getEconomyConfig()),
     careNotice: latestCareNotice,
     version: APP_VERSION,
@@ -1117,6 +1427,7 @@ function openPanelWindow(anchorInDisplay = null) {
   const win = createPanelWindow();
   if (!win || win.isDestroyed()) return;
 
+  const wasAlreadyOpen = isPanelOpen && win.isVisible();
   const effectiveAnchor =
     anchorInDisplay && Number.isFinite(anchorInDisplay.x) && Number.isFinite(anchorInDisplay.y)
       ? anchorInDisplay
@@ -1144,6 +1455,10 @@ function openPanelWindow(anchorInDisplay = null) {
   if (typeof win.moveTop === 'function') {
     win.moveTop();
   }
+
+  if (!wasAlreadyOpen && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(CHANNELS.PLAY_UI_SFX, { name: 'paper_in', timestamp: Date.now() });
+  }
 }
 
 function hidePanelWindow(reason = 'panel-hide') {
@@ -1160,6 +1475,9 @@ function hidePanelWindow(reason = 'panel-hide') {
       dragging: false,
       notifyRendererReason: reason,
     });
+    if (mainWindow && !mainWindow.isDestroyed() && reason !== 'app-quit' && reason !== 'panel-quit') {
+      mainWindow.webContents.send(CHANNELS.PLAY_UI_SFX, { name: 'paper_out', timestamp: Date.now() });
+    }
   }
 }
 
@@ -1329,6 +1647,17 @@ function syncWindowToPrimaryDisplay() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
 
   const { bounds } = screen.getPrimaryDisplay();
+  const cur = mainWindow.getBounds();
+  if (
+    cur.x === bounds.x &&
+    cur.y === bounds.y &&
+    cur.width === bounds.width &&
+    cur.height === bounds.height
+  ) {
+    ensureMainWindowToolWindowStyle(mainWindow);
+    return;
+  }
+
   try {
     mainWindow.setResizable(true);
     mainWindow.setMovable(true);
@@ -1345,6 +1674,7 @@ function syncWindowToPrimaryDisplay() {
     if (!mainWindow.isDestroyed()) {
       mainWindow.setResizable(false);
       mainWindow.setMovable(false);
+      ensureMainWindowToolWindowStyle(mainWindow);
     }
   }
 }
@@ -1362,6 +1692,7 @@ function createMainWindow() {
     transparent: true,
     backgroundColor: '#00000000',
     alwaysOnTop: true,
+    focusable: false,
     skipTaskbar: true,
     resizable: false,
     movable: false,
@@ -1384,6 +1715,7 @@ function createMainWindow() {
     event.preventDefault();
   });
 
+  // 仅在窗口初始化时设定一次顶层合成级别，运行期绝不反复重设 setAlwaysOnTop 引发 DWM 重排
   win.setAlwaysOnTop(true, 'screen-saver');
   try {
     win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
@@ -1392,19 +1724,23 @@ function createMainWindow() {
   }
 
   currentIgnoreMouse = true;
+  currentIgnoreForward = true;
   win.setIgnoreMouseEvents(true, { forward: true });
+  ensureMainWindowToolWindowStyle(win);
 
   win.once('ready-to-show', () => {
     if (isQuitting || win.isDestroyed()) return;
     syncWindowToPrimaryDisplay();
-    win.setAlwaysOnTop(true, 'screen-saver');
-    win.setIgnoreMouseEvents(true, { forward: true });
+    if (!currentIgnoreMouse) {
+      applyIgnoreMouseEvents(true, true, { dragging: false });
+    }
+    ensureMainWindowToolWindowStyle(win);
     win.showInactive();
+    ensureMainWindowToolWindowStyle(win);
   });
 
   win.on('blur', () => {
     applyIgnoreMouseEvents(true, true, {
-      force: true,
       dragging: false,
       notifyRendererReason: 'window-blur',
     });
@@ -1412,6 +1748,8 @@ function createMainWindow() {
 
   win.on('closed', () => {
     stopCaptureWatchdog();
+    stopParchmentOutsideClickMonitor();
+    isParchmentVisible = false;
     mainWindow = null;
   });
 
@@ -1462,8 +1800,41 @@ function registerIpcHandlers() {
   ipcMain.handle(CHANNELS.GET_ASSET_BUNDLE, () => loadAssetBundleOnce());
   ipcMain.handle(CHANNELS.GET_CONFIG, () => loadUserConfig());
   ipcMain.handle(CHANNELS.SAVE_CONFIG, (_event, patch) => saveUserConfigPatch(patch));
+  ipcMain.handle(CHANNELS.GET_AGENT_QUOTA, (_event, options) => {
+    const force = Boolean(options && typeof options === 'object' && options.force);
+    return agentQuotaService.getActiveAgents({ force }).catch(() => ({
+      agents: [],
+      updatedAt: Date.now(),
+    }));
+  });
   ipcMain.on(CHANNELS.ECONOMY_EARN, (_event, payload) => {
     handleEconomyEarnInMain(payload);
+  });
+
+  // 小羊皮纸显隐与宠物命中区同步：仅展开期间启用 50ms 纯只读外部点击/Esc 轮询，关闭立即停表
+  ipcMain.on(CHANNELS.PARCHMENT_STATE, (_event, payload) => {
+    if (!payload || typeof payload !== 'object') return;
+    if (
+      payload.pet &&
+      typeof payload.pet === 'object' &&
+      Number.isFinite(payload.pet.x) &&
+      Number.isFinite(payload.pet.y) &&
+      Number.isFinite(payload.pet.hitRadius) &&
+      payload.pet.hitRadius > 0
+    ) {
+      parchmentPetTarget = {
+        x: payload.pet.x,
+        y: payload.pet.y,
+        hitRadius: payload.pet.hitRadius,
+      };
+    }
+    const nextVisible = Boolean(payload.visible);
+    isParchmentVisible = nextVisible;
+    if (nextVisible) {
+      startParchmentOutsideClickMonitor();
+    } else {
+      stopParchmentOutsideClickMonitor();
+    }
   });
 
   // 独立控制面板 IPC 通道
@@ -1483,10 +1854,6 @@ function registerIpcHandlers() {
 
   ipcMain.on(CHANNELS.PANEL_COMMAND, (_event, payload) => {
     if (!payload || typeof payload !== 'object' || typeof payload.action !== 'string') return;
-    if (payload.action === 'panel:theme_change') {
-      handlePanelThemeChangeInMain(payload.value);
-      return;
-    }
     if (payload.action === 'care:checkin') {
       handleCareCheckinInMain();
       return;
@@ -1563,6 +1930,8 @@ function handleDisplayMetricsChanged() {
 
 function cleanupResources() {
   stopCaptureWatchdog();
+  stopParchmentOutsideClickMonitor();
+  isParchmentVisible = false;
   if (quitFallbackTimer !== null) {
     clearTimeout(quitFallbackTimer);
     quitFallbackTimer = null;
@@ -1629,52 +1998,63 @@ function quitCleanly() {
 
 // ======================== 应用生命周期 ========================
 
-const gotSingleInstanceLock = app.requestSingleInstanceLock();
-if (!gotSingleInstanceLock) {
-  app.quit();
-} else {
-  app.on('second-instance', () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.setAlwaysOnTop(true, 'screen-saver');
-      mainWindow.showInactive();
-    }
-  });
-
-  app.whenReady().then(() => {
-    loadUserConfig();
-    loadSkillsConfigOnce();
-    loadSkinsConfigOnce();
-    loadAssetBundleOnce();
-    preloadSkinTrayIconsOnce();
-    registerIpcHandlers();
-    createMainWindow();
-    createPanelWindow();
-    createTray();
-    registerGlobalHotkeys();
-
-    screen.on('display-metrics-changed', handleDisplayMetricsChanged);
-    displayListenerAttached = true;
-  });
-
-  app.on('before-quit', () => {
-    isQuitting = true;
-    cleanupResources();
-  });
-
-  app.on('will-quit', () => {
-    cleanupResources();
-  });
-
-  app.on('window-all-closed', () => {
-    cleanupResources();
+if (app && typeof app.requestSingleInstanceLock === 'function') {
+  const gotSingleInstanceLock = app.requestSingleInstanceLock();
+  if (!gotSingleInstanceLock) {
     app.quit();
-  });
+  } else {
+    app.on('second-instance', () => {
+      if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+        ensureMainWindowToolWindowStyle(mainWindow);
+        mainWindow.showInactive();
+        ensureMainWindowToolWindowStyle(mainWindow);
+      }
+    });
 
-  process.on('SIGINT', () => {
-    quitCleanly();
-  });
+    app.whenReady().then(() => {
+      loadUserConfig();
+      loadSkillsConfigOnce();
+      loadSkinsConfigOnce();
+      loadAssetBundleOnce();
+      preloadSkinTrayIconsOnce();
+      registerIpcHandlers();
+      createMainWindow();
+      createPanelWindow();
+      createTray();
+      registerGlobalHotkeys();
 
-  process.on('SIGTERM', () => {
-    quitCleanly();
-  });
+      screen.on('display-metrics-changed', handleDisplayMetricsChanged);
+      displayListenerAttached = true;
+    });
+
+    app.on('before-quit', () => {
+      isQuitting = true;
+      cleanupResources();
+    });
+
+    app.on('will-quit', () => {
+      cleanupResources();
+    });
+
+    app.on('window-all-closed', () => {
+      cleanupResources();
+      app.quit();
+    });
+
+    process.on('SIGINT', () => {
+      quitCleanly();
+    });
+
+    process.on('SIGTERM', () => {
+      quitCleanly();
+    });
+  }
 }
+
+module.exports = {
+  ensureMainWindowToolWindowStyle,
+  WIN32_GWL_EXSTYLE,
+  WIN32_WS_EX_TOOLWINDOW,
+  WIN32_WS_EX_APPWINDOW,
+  WIN32_SWP_FRAMECHANGED_FLAGS,
+};
