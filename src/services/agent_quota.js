@@ -35,6 +35,11 @@ const DSH_MAX_WALLETS = 16;
 const DSH_CURRENCY_RE = /^[A-Za-z]{2,8}$/;
 const DSH_BALANCE_STR_RE = /^\d+(?:\.\d{1,6})?$/;
 const DSH_STATUS_RE = /^[a-z0-9_-]{1,32}$/i;
+const DSH_LOOPBACK_ORIGIN_RE = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/;
+
+function isAllowedLoopbackOrigin(origin) {
+  return typeof origin === 'string' && DSH_LOOPBACK_ORIGIN_RE.test(origin);
+}
 
 function clampPercent(val) {
   if (typeof val !== 'number' || !Number.isFinite(val)) return null;
@@ -963,18 +968,31 @@ class AgentQuotaService {
 }
 
 /**
- * 创建轻量级本地回环接收服务：严格仅绑定 127.0.0.1，仅接受 POST /api/v1/quota/deepseek-harness，
+ * 创建轻量级本地回环接收服务：严格仅绑定 127.0.0.1，仅接受 POST / OPTIONS /api/v1/quota/deepseek-harness，
+ * 严格校验本地回环 Origin 白名单（仅放行 127.0.0.1/localhost 或无 Origin 的本地请求），
  * 限制请求体 <= 16KB，白名单校验后更新内存与快照，非法请求返回 HTTP 400 且静默忽略。
  */
 function createDshLoopbackServer(options = {}) {
   const { quotaService, httpMod = http } = options;
   const server = httpMod.createServer((req, res) => {
-    const sendJson = (code, payload) => {
+    const rawOrigin = req.headers && typeof req.headers.origin === 'string' ? req.headers.origin : '';
+    const hasOrigin = rawOrigin.length > 0;
+    const originAllowed = hasOrigin && isAllowedLoopbackOrigin(rawOrigin);
+
+    const sendJson = (code, payload, extraHeaders = null) => {
       if (res.writableEnded) return;
-      res.writeHead(code, {
+      const headers = {
         'Content-Type': 'application/json; charset=utf-8',
         'Cache-Control': 'no-store',
-      });
+      };
+      if (originAllowed) {
+        headers['Access-Control-Allow-Origin'] = rawOrigin;
+        headers.Vary = 'Origin';
+      }
+      if (extraHeaders && typeof extraHeaders === 'object') {
+        Object.assign(headers, extraHeaders);
+      }
+      res.writeHead(code, headers);
       res.end(JSON.stringify(payload));
     };
 
@@ -991,8 +1009,34 @@ function createDshLoopbackServer(options = {}) {
       return;
     }
 
+    if (req.method === 'OPTIONS') {
+      if (hasOrigin && !originAllowed) {
+        sendJson(403, { ok: false });
+        return;
+      }
+      const preflightHeaders = {
+        'Access-Control-Allow-Methods': 'POST, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type',
+        'Access-Control-Max-Age': '600',
+        'Cache-Control': 'no-store',
+      };
+      if (originAllowed) {
+        preflightHeaders['Access-Control-Allow-Origin'] = rawOrigin;
+        preflightHeaders.Vary = 'Origin';
+      }
+      res.writeHead(204, preflightHeaders);
+      res.end();
+      return;
+    }
+
     if (req.method !== 'POST') {
       sendJson(405, { ok: false });
+      return;
+    }
+
+    if (hasOrigin && !originAllowed) {
+      sendJson(403, { ok: false });
+      req.resume();
       return;
     }
 
@@ -1065,6 +1109,8 @@ module.exports = {
   DSH_PUSH_PATH,
   DSH_MAX_BODY_BYTES,
   DSH_RECENT_WINDOW_MS,
+  DSH_LOOPBACK_ORIGIN_RE,
+  isAllowedLoopbackOrigin,
   formatResetCountdown,
   parseAntigravityQuotaResponse,
   extractCodexRateLimitsFromText,
