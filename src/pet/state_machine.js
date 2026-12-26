@@ -512,6 +512,7 @@
         getGroundOffsetY = () => 0,
         getViewportBounds = () => ({ width: 1280, height: 720, margin: 38 }),
         getTearTheme = () => 'red',
+        tearMods = null,
         onPositionChange = null,
         onSpawnBullet = null,
         onSpawnStain = null,
@@ -547,6 +548,7 @@
           ? getViewportBounds
           : () => ({ width: 1280, height: 720, margin: 38 });
       this._getTearTheme = typeof getTearTheme === 'function' ? getTearTheme : () => 'red';
+      this._tearMods = this._normalizeTearMods(tearMods);
       this._onPositionChange = typeof onPositionChange === 'function' ? onPositionChange : null;
       this._onSpawnBullet = typeof onSpawnBullet === 'function' ? onSpawnBullet : null;
       this._onSpawnStain = typeof onSpawnStain === 'function' ? onSpawnStain : null;
@@ -586,6 +588,38 @@
       this._unsubscribers = [];
 
       this._bindEvents();
+    }
+
+    _normalizeTearMods(raw) {
+      if (!raw || typeof raw !== 'object') {
+        return {
+          spoonBender: false,
+          rubberCement: false,
+          parasite: false,
+          fruitCake: false,
+          soyMilk: false,
+        };
+      }
+      return {
+        spoonBender: Boolean(raw.spoonBender),
+        rubberCement: Boolean(raw.rubberCement),
+        parasite: Boolean(raw.parasite),
+        fruitCake: Boolean(raw.fruitCake),
+        soyMilk: Boolean(raw.soyMilk),
+      };
+    }
+
+    setTearMods(mods) {
+      this._tearMods = this._normalizeTearMods(mods);
+      return Object.assign({}, this._tearMods);
+    }
+
+    getTearMods() {
+      return Object.assign({}, this._tearMods);
+    }
+
+    isSoyMilkActive() {
+      return Boolean(this._tearMods && this._tearMods.soyMilk);
     }
 
     _rand01() {
@@ -1002,6 +1036,15 @@
         durationTicks,
         shootFrame,
         shotFired: false,
+        soyStreamActive: false,
+        soyElapsedMs: 0,
+        soyCarryMs: 0,
+        soyDurationMs: 480,
+        soyIntervalMs: 24,
+        soyTargetCount: 52,
+        soyEmittedCount: 0,
+        soyPulseIndex: 0,
+        soyBaseAngle: 0,
       };
       this._facingFlipX = false;
       this._setAnimation(animName, 0);
@@ -1092,7 +1135,10 @@
       const glideStartFrame = Math.min(durationTicks - 1, cfg.glide_start_frame);
       const glideEndFrame = Math.min(durationTicks, Math.max(glideStartFrame + 1, cfg.glide_end_frame));
 
-      const bulletCount = Math.max(12, Math.min(14, cfg.bullet_count));
+      const baseBulletCount = Math.max(12, Math.min(14, cfg.bullet_count));
+      const bulletCount = this.isSoyMilkActive()
+        ? Math.min(42, Math.max(36, Math.round(baseBulletCount * 3)))
+        : baseBulletCount;
       const emitStepMs = bulletCount > 1 ? cfg.emit_duration_ms / (bulletCount - 1) : cfg.emit_duration_ms;
 
       this._introDescendActive = false;
@@ -1274,6 +1320,14 @@
         explodeFrame,
         burstFired: false,
         explodeFired: false,
+        soyEggStreamActive: false,
+        soyEggElapsedMs: 0,
+        soyEggCarryMs: 0,
+        soyEggDurationMs: 320,
+        soyEggIntervalMs: 20,
+        soyEggTargetCount: Math.max(36, Math.round(this._egg.burst_bullet_count * 2.4)),
+        soyEggEmittedCount: 0,
+        soyEggPulseIndex: 0,
         respawnElapsedMs: 0,
         respawnDelayMs: this._egg.revive_delay_ms,
         reviveDurationTicks: this._getAnimDurationTicks('Descend'),
@@ -1285,7 +1339,51 @@
 
     // ======================== 弹幕、血泊与烟雾发射 ========================
 
-    _emitSlamImpact(timestamp) {
+    _emitSlamSoyPulse(runtime, timestamp) {
+      if (!this._onSpawnBullet) return;
+      const cfg = this._skills.slam;
+      const ground = this._safeGroundPoint();
+      const colorTheme = this._getTearTheme();
+      const remaining = runtime.soyTargetCount - runtime.soyEmittedCount;
+      if (remaining <= 0) return;
+
+      const desired = runtime.soyPulseIndex % 2 === 0 ? 3 : 2;
+      const emitNow = Math.min(remaining, desired);
+      const ringCount = cfg.rings.length;
+
+      for (let i = 0; i < emitNow; i += 1) {
+        const ring = cfg.rings[(runtime.soyEmittedCount + i) % ringCount];
+        const jitterRad = ((this._rand01() * 2 - 1) * 10 * Math.PI) / 180;
+        const theta =
+          runtime.soyBaseAngle +
+          (i * Math.PI * 2) / emitNow +
+          runtime.soyPulseIndex * 0.43 +
+          jitterRad;
+        this._onSpawnBullet({
+          type: 'tear',
+          x: ground.x,
+          y: ground.y,
+          vx: Math.cos(theta) * ring.speed_px_s,
+          vy: Math.sin(theta) * ring.speed_px_s,
+          z: ring.launch_z_px,
+          vz: ring.vz_px_s,
+          gravity: ring.gravity_px_s2,
+          angularVelRad: 0,
+          angularDecay: 0,
+          radius: cfg.bullet_radius_px,
+          tearAnim: cfg.tear_anim,
+          color: ring.color,
+          colorTheme,
+          source: 'slam',
+          timestamp,
+        });
+      }
+
+      runtime.soyEmittedCount += emitNow;
+      runtime.soyPulseIndex += 1;
+    }
+
+    _emitSlamImpact(timestamp, runtime = null) {
       const cfg = this._skills.slam;
       const ground = this._safeGroundPoint();
       const colorTheme = this._getTearTheme();
@@ -1315,6 +1413,18 @@
 
       if (!this._onSpawnBullet) return;
 
+      // #330 豆奶：命中瞬间启动约 480ms 的超高速连发环形喷射（约 52 颗小泪，替代单帧 22 颗大泪）
+      if (this.isSoyMilkActive() && runtime) {
+        runtime.soyStreamActive = true;
+        runtime.soyElapsedMs = 0;
+        runtime.soyCarryMs = 0;
+        runtime.soyEmittedCount = 0;
+        runtime.soyPulseIndex = 0;
+        runtime.soyBaseAngle = this._rand01() * Math.PI * 2;
+        this._emitSlamSoyPulse(runtime, timestamp);
+        return;
+      }
+
       for (let rIdx = 0; rIdx < cfg.rings.length; rIdx += 1) {
         const ring = cfg.rings[rIdx];
         const angleOffset = rIdx % 2 === 1 ? Math.PI / ring.count : 0;
@@ -1342,7 +1452,45 @@
       }
     }
 
-    _emitEggDeathBurst(timestamp) {
+    _emitEggSoyPulse(runtime, timestamp) {
+      if (!this._onSpawnBullet) return;
+      const remaining = runtime.soyEggTargetCount - runtime.soyEggEmittedCount;
+      if (remaining <= 0) return;
+
+      const ground = this._safeGroundPoint();
+      const colorTheme = this._getTearTheme();
+      const emitNow = Math.min(remaining, runtime.soyEggPulseIndex % 2 === 0 ? 3 : 2);
+      for (let i = 0; i < emitNow; i += 1) {
+        const theta =
+          (i * Math.PI * 2) / emitNow +
+          runtime.soyEggPulseIndex * 0.51 +
+          ((this._rand01() * 2 - 1) * 10 * Math.PI) / 180;
+        const speedScale = (runtime.soyEggEmittedCount + i) % 2 === 0 ? 1 : 0.76;
+        const speed = this._egg.burst_speed_px_s * speedScale;
+        this._onSpawnBullet({
+          type: 'tear',
+          x: ground.x,
+          y: ground.y,
+          vx: Math.cos(theta) * speed,
+          vy: Math.sin(theta) * speed,
+          z: 24,
+          vz: i % 2 === 0 ? 78 : 42,
+          gravity: 190,
+          angularVelRad: 0,
+          angularDecay: 0,
+          radius: this._egg.burst_radius_px,
+          tearAnim: this._egg.burst_tear_anim,
+          color: '#df1f38',
+          colorTheme,
+          source: 'egg',
+          timestamp,
+        });
+      }
+      runtime.soyEggEmittedCount += emitNow;
+      runtime.soyEggPulseIndex += 1;
+    }
+
+    _emitEggDeathBurst(timestamp, runtime = null) {
       const ground = this._safeGroundPoint();
       const colorTheme = this._getTearTheme();
 
@@ -1358,6 +1506,17 @@
       }
 
       if (!this._onSpawnBullet) return;
+
+      if (this.isSoyMilkActive() && runtime) {
+        runtime.soyEggStreamActive = true;
+        runtime.soyEggElapsedMs = 0;
+        runtime.soyEggCarryMs = 0;
+        runtime.soyEggEmittedCount = 0;
+        runtime.soyEggPulseIndex = 0;
+        this._emitEggSoyPulse(runtime, timestamp);
+        return;
+      }
+
       const count = this._egg.burst_bullet_count;
       for (let i = 0; i < count; i += 1) {
         const theta = (i * Math.PI * 2) / count;
@@ -1516,7 +1675,7 @@
       if (runtime.kind === 'happy') {
         this._updateHappy(runtime, safeDtMs, tickDelta, now);
       } else if (runtime.kind === 'slam') {
-        this._updateSlam(runtime, tickDelta, now);
+        this._updateSlam(runtime, safeDtMs, tickDelta, now);
       } else if (runtime.kind === 'spin') {
         this._updateSpin(runtime, safeDtMs, tickDelta, now);
       } else if (runtime.kind === 'bounce') {
@@ -1541,14 +1700,28 @@
       }
     }
 
-    _updateSlam(runtime, tickDelta, now) {
+    _updateSlam(runtime, dtMs, tickDelta, now) {
       const prevTick = this._animTick;
       const nextTick = prevTick + tickDelta;
       this._animTick = nextTick;
 
       if (!runtime.shotFired && nextTick >= runtime.shootFrame) {
         runtime.shotFired = true;
-        this._emitSlamImpact(now);
+        this._emitSlamImpact(now, runtime);
+      } else if (runtime.soyStreamActive) {
+        runtime.soyElapsedMs += dtMs;
+        runtime.soyCarryMs += dtMs;
+        while (
+          runtime.soyCarryMs >= runtime.soyIntervalMs &&
+          runtime.soyEmittedCount < runtime.soyTargetCount &&
+          runtime.soyElapsedMs <= runtime.soyDurationMs + runtime.soyIntervalMs
+        ) {
+          runtime.soyCarryMs -= runtime.soyIntervalMs;
+          this._emitSlamSoyPulse(runtime, now);
+        }
+        if (runtime.soyElapsedMs >= runtime.soyDurationMs || runtime.soyEmittedCount >= runtime.soyTargetCount) {
+          runtime.soyStreamActive = false;
+        }
       }
 
       if (nextTick >= runtime.durationTicks) {
@@ -1666,8 +1839,12 @@
         this._onPositionChange({ x: runtime.x, y: runtime.y });
       }
 
-      while (runtime.sprayCarryMs >= cfg.spray_interval_ms && runtime.flightElapsedMs < runtime.durationMs) {
-        runtime.sprayCarryMs -= cfg.spray_interval_ms;
+      const sprayIntervalMs = this.isSoyMilkActive()
+        ? Math.max(16, Math.min(18, Math.round(cfg.spray_interval_ms / 3)))
+        : cfg.spray_interval_ms;
+
+      while (runtime.sprayCarryMs >= sprayIntervalMs && runtime.flightElapsedMs < runtime.durationMs) {
+        runtime.sprayCarryMs -= sprayIntervalMs;
         this._emitBounceSpray(runtime.x, runtime.y, runtime.vx, runtime.vy, now);
       }
       if (bounced && runtime.flightElapsedMs < runtime.durationMs) {
@@ -1723,7 +1900,9 @@
 
         if (!runtime.launched && nextTick >= runtime.shootFrame) {
           runtime.launched = true;
-          runtime.sprayCarryMs = cfg.spray_interval_ms;
+          runtime.sprayCarryMs = this.isSoyMilkActive()
+            ? Math.max(16, Math.min(18, Math.round(cfg.spray_interval_ms / 3)))
+            : cfg.spray_interval_ms;
           runtime.sfxCarryMs = 0;
           this._emitAudio('bounce', now);
         }
@@ -1829,10 +2008,27 @@
         const nextTick = this._animTick + tickDelta;
         this._animTick = nextTick;
 
-        // Death Trigger EventId=1, AtFrame=10：密集环形红泪弹炸开 + 脚下血泊
+        // Death Trigger EventId=1, AtFrame=10：密集环形红泪弹炸开 + 脚下血泊（豆奶态切换高频连发）
         if (!runtime.burstFired && nextTick >= runtime.burstFrame) {
           runtime.burstFired = true;
-          this._emitEggDeathBurst(now);
+          this._emitEggDeathBurst(now, runtime);
+        } else if (runtime.soyEggStreamActive) {
+          runtime.soyEggElapsedMs += dtMs;
+          runtime.soyEggCarryMs += dtMs;
+          while (
+            runtime.soyEggCarryMs >= runtime.soyEggIntervalMs &&
+            runtime.soyEggEmittedCount < runtime.soyEggTargetCount &&
+            runtime.soyEggElapsedMs <= runtime.soyEggDurationMs + runtime.soyEggIntervalMs
+          ) {
+            runtime.soyEggCarryMs -= runtime.soyEggIntervalMs;
+            this._emitEggSoyPulse(runtime, now);
+          }
+          if (
+            runtime.soyEggElapsedMs >= runtime.soyEggDurationMs ||
+            runtime.soyEggEmittedCount >= runtime.soyEggTargetCount
+          ) {
+            runtime.soyEggStreamActive = false;
+          }
         }
 
         // Death Trigger EventId=0, AtFrame=51：defeat 音效 + 像素烟雾粒子 + 隐藏本体

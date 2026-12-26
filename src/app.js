@@ -53,6 +53,35 @@
     new Set(['panel-open', 'panel-guard', 'context-menu-guard', 'flute-collapse', 'app-quit', 'panel-quit'])
   );
 
+  function normalizeIntegerIdList(rawIds) {
+    if (!Array.isArray(rawIds) || rawIds.length === 0) return [];
+    const seen = new Set();
+    const out = [];
+    for (let i = 0; i < rawIds.length; i += 1) {
+      const id = typeof rawIds[i] === 'number' ? rawIds[i] : Number(rawIds[i]);
+      if (!Number.isSafeInteger(id) || id <= 0 || seen.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+    }
+    return out;
+  }
+
+  /**
+   * 计算当前主宠物窗激活的 5 件核心泪弹修饰集（id ∈ collected && id ∉ disabled）。
+   */
+  function computeActiveTearMods(collectedItemIds, disabledInteractiveIds) {
+    const collected = new Set(normalizeIntegerIdList(collectedItemIds));
+    const disabled = new Set(normalizeIntegerIdList(disabledInteractiveIds));
+    const has = (id) => collected.has(id) && !disabled.has(id);
+    return {
+      spoonBender: has(3),
+      rubberCement: has(221),
+      parasite: has(104),
+      fruitCake: has(418),
+      soyMilk: has(330),
+    };
+  }
+
   /**
    * 左键按下命中糖梅宝宝的即时微压反馈控制器：
    *   - pressDown(): 立即提供轻微弹性压扁形变（scaleX=1.06, scaleY=0.92），消除按下到出招的视觉空窗；
@@ -940,6 +969,17 @@
         ? Object.assign({}, userConfig.economy)
         : { coins: 0, keys: 0, has_deep_pockets: false, xp: 0, level: 1, vitality: 80, fullness: 80, mood: 80, luck: 0 };
 
+    let collectedItemIds = normalizeIntegerIdList(
+      userConfig && userConfig.basement && userConfig.basement.collected_item_ids
+    );
+    let disabledInteractiveIds = normalizeIntegerIdList(
+      userConfig && userConfig.disabled_interactive_ids
+    );
+    let activeTearMods = computeActiveTearMods(collectedItemIds, disabledInteractiveIds);
+    if (typeof bulletPool.setTearMods === 'function') {
+      bulletPool.setTearMods(activeTearMods);
+    }
+
     function getEffectiveLuck() {
       if (ns.economy && typeof ns.economy.computeEffectiveLuck === 'function') {
         return ns.economy.computeEffectiveLuck(economySnapshot);
@@ -1058,6 +1098,7 @@
         margin: metrics.clampMargin,
       }),
       getTearTheme: () => getActiveTearTheme(),
+      tearMods: activeTearMods,
       onPositionChange: (pos) => {
         if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) return;
         anchor = clampAnchor(pos, viewport.width, viewport.height, metrics.clampMargin);
@@ -1109,6 +1150,17 @@
 
     // 首次启动播放一次原版 Descend 降落登场
     stateMachine.playIntroDescend();
+
+    function syncActiveTearMods() {
+      activeTearMods = computeActiveTearMods(collectedItemIds, disabledInteractiveIds);
+      if (typeof stateMachine.setTearMods === 'function') {
+        stateMachine.setTearMods(activeTearMods);
+      }
+      if (typeof bulletPool.setTearMods === 'function') {
+        bulletPool.setTearMods(activeTearMods);
+      }
+    }
+    syncActiveTearMods();
 
     function getActiveFluteTarget() {
       return fluteMode.getFluteTarget(viewport, workArea);
@@ -1785,6 +1837,7 @@
             tears_enabled: tearsEnabled,
             coin_drop_enabled: coinDropEnabled,
             skin: configuredSkin,
+            disabled_interactive_ids: disabledInteractiveIds.slice(),
             position: { x: Math.round(anchor.x), y: Math.round(anchor.y) },
           },
           true
@@ -1874,8 +1927,23 @@
             if (payload.economy && typeof payload.economy === 'object') {
               economySnapshot = Object.assign({}, payload.economy);
             }
+            let modsDirty = false;
+            if (payload.basement && typeof payload.basement === 'object' && Array.isArray(payload.basement.collected_item_ids)) {
+              collectedItemIds = normalizeIntegerIdList(payload.basement.collected_item_ids);
+              modsDirty = true;
+            }
+            if (Array.isArray(payload.disabled_interactive_ids)) {
+              disabledInteractiveIds = normalizeIntegerIdList(payload.disabled_interactive_ids);
+              modsDirty = true;
+            }
+            if (modsDirty) {
+              syncActiveTearMods();
+            }
             eventBus.emit('economy:updated', {
               economy: economySnapshot,
+              basement: payload.basement && typeof payload.basement === 'object' ? payload.basement : null,
+              disabled_interactive_ids: disabledInteractiveIds.slice(),
+              activeTearMods: Object.assign({}, activeTearMods),
               reason: payload.reason || '',
               deltaCoins: payload.deltaCoins || 0,
               message: payload.message || '',
@@ -1969,8 +2037,10 @@
       stateMachine.update(safeDtMs, now);
       const pressScale = pressFeedback.update(dtSec);
 
-      // 2. 推进固定对象池泪弹、水花、烟雾、3 秒血泊淡出与桌面硬币池
-      bulletPool.update(safeDtMs, viewport);
+      // 2. 推进固定对象池泪弹、水花、烟雾、3 秒血泊淡出与桌面硬币池（CAPTURE / THROUGH 态均传入最新有限光标坐标供弯勺追踪）
+      const cursorPos =
+        Number.isFinite(mouse.x) && Number.isFinite(mouse.y) ? { x: mouse.x, y: mouse.y } : null;
+      bulletPool.update(safeDtMs, viewport, cursorPos);
       if (coinPool) {
         coinPool.update(safeDtMs, now);
       }
@@ -2155,7 +2225,7 @@
 
     window.addEventListener('beforeunload', destroy);
 
-    // 暴露轻量只读状态查询（便于端到端核验静置计时与喂食随机展示闭环）
+    // 暴露轻量只读状态查询（便于端到端核验静置计时、喂食随机展示与 5 件泪弹联动闭环）
     ns.petInspect = {
       getState: () => stateMachine.getState(),
       getStateLabel: () => stateMachine.getStateLabel(),
@@ -2164,6 +2234,15 @@
       getAnimationState: () => stateMachine.getAnimationState(),
       getIdleActionCooldownMs: () => stateMachine.getIdleActionCooldownMs(),
       getIdleActionsConfig: () => stateMachine.getIdleActionsConfig(),
+      getCollectedItemIds: () => collectedItemIds.slice(),
+      getDisabledInteractiveIds: () => disabledInteractiveIds.slice(),
+      getActiveTearMods: () => Object.assign({}, activeTearMods),
+      getBulletStats: () => ({
+        activeBullets: bulletPool.getActiveBulletCount(),
+        maxBullets: bulletPool.getMaxBullets(),
+        recycledBullets: bulletPool.getRecycledBulletCount(),
+        activeSplashes: bulletPool.getActiveSplashCount(),
+      }),
     };
 
     return {
@@ -2200,6 +2279,7 @@
     isPointInCircle,
     computeOrbitPosition,
     clampAnchor,
+    computeActiveTearMods,
     PassThroughController,
     PressFeedbackController,
     PRESS_SQUASH_SCALE_X,

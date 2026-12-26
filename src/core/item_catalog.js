@@ -42,8 +42,10 @@
     width: 32,
     height: 32,
   });
-  // 独立特殊道具池（商店槽 0 专属，便于后续版本持续追加编号）
-  const SPECIAL_ITEM_POOL = Object.freeze([416, 3, 221, 104, 418]);
+  // 独立特殊道具池（商店槽 0 专属，含深口袋 + 5 件核心泪弹交互道具）
+  const SPECIAL_ITEM_POOL = Object.freeze([416, 3, 221, 104, 418, 330]);
+  // 5 件核心泪弹交互道具 ID（供图鉴「兼容」栏、开关持久化与主窗泪弹引擎共用统一真相源）
+  const INTERACTIVE_TEAR_ITEM_IDS = Object.freeze([3, 221, 104, 418, 330]);
   const FEATURED_COMPATIBLE_WHITELIST = SPECIAL_ITEM_POOL;
   const CATALOG_RELATIVE_PATH = 'assets/raw/items/items_catalog.json';
 
@@ -196,6 +198,25 @@
       atlas_row: 6,
       atlas_x: 832,
       atlas_y: 192,
+      width: 32,
+      height: 32,
+      local_path: null,
+    }),
+    Object.freeze({
+      id: 330,
+      type: 'passive',
+      quality: 2,
+      name_en: 'Soy Milk',
+      name_zh: '豆奶',
+      description_en: 'DMG down + tears way up',
+      description_zh: '伤害大幅下降，射速极速上升',
+      interactive_tier: 'planned_interactive',
+      synergy_tag: 'rapid',
+      core_special: false,
+      atlas_col: 6,
+      atlas_row: 10,
+      atlas_x: 192,
+      atlas_y: 320,
       width: 32,
       height: 32,
       local_path: null,
@@ -562,6 +583,7 @@
     EXCLUDED_POOL_ITEM_IDS,
     DEFAULT_MYSTERY_GIFT_SPRITE_META,
     SPECIAL_ITEM_POOL,
+    INTERACTIVE_TEAR_ITEM_IDS,
     FEATURED_COMPATIBLE_WHITELIST,
     CATALOG_RELATIVE_PATH,
     FALLBACK_ITEMS,

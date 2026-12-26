@@ -78,6 +78,7 @@ const CHANNELS = Object.freeze({
   GET_BMFONT_BYTES: 'baby-plum:get-bmfont-bytes',
   GET_CONFIG: 'baby-plum:get-config',
   SAVE_CONFIG: 'baby-plum:save-config',
+  SET_INTERACTIVE_ITEM_ENABLED: 'baby-plum:set-interactive-item-enabled',
   GET_AGENT_QUOTA: 'baby-plum:get-agent-quota',
   PLAY_UI_SFX: 'baby-plum:play-ui-sfx',
   ECONOMY_EARN: 'baby-plum:economy-earn',
@@ -579,6 +580,23 @@ function getCoinValuesConfig() {
   };
 }
 
+const VALID_INTERACTIVE_TEAR_ID_SET = new Set(itemCatalogCore.INTERACTIVE_TEAR_ITEM_IDS);
+
+function sanitizeDisabledInteractiveIds(rawIds) {
+  if (!Array.isArray(rawIds) || rawIds.length === 0) return [];
+  const seen = new Set();
+  const out = [];
+  for (let i = 0; i < rawIds.length; i += 1) {
+    const id = typeof rawIds[i] === 'number' ? rawIds[i] : Number(rawIds[i]);
+    if (!Number.isSafeInteger(id) || !VALID_INTERACTIVE_TEAR_ID_SET.has(id)) continue;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  out.sort((a, b) => a - b);
+  return out;
+}
+
 function sanitizeBusinessConfig(cfg) {
   const safeScale = cfg && VALID_SCALES.includes(cfg.scale) ? cfg.scale : 2;
   const safeMuted = cfg && typeof cfg.muted === 'boolean' ? cfg.muted : false;
@@ -586,6 +604,7 @@ function sanitizeBusinessConfig(cfg) {
   const safeTearsEnabled = cfg && typeof cfg.tears_enabled === 'boolean' ? cfg.tears_enabled : true;
   const safeCoinDropEnabled = cfg && typeof cfg.coin_drop_enabled === 'boolean' ? cfg.coin_drop_enabled : true;
   const safeSkin = cfg && typeof cfg.skin === 'string' && VALID_SKINS.includes(cfg.skin) ? cfg.skin : 'classic';
+  const safeDisabledInteractiveIds = sanitizeDisabledInteractiveIds(cfg && cfg.disabled_interactive_ids);
   const safeBasement = basementCore.sanitizeBasementState(cfg && cfg.basement);
   const safeEconomy = economyCore.syncDeepPockets(
     cfg && cfg.economy,
@@ -616,6 +635,7 @@ function sanitizeBusinessConfig(cfg) {
     coin_drop_enabled: safeCoinDropEnabled,
     position: safePosition,
     skin: safeSkin,
+    disabled_interactive_ids: safeDisabledInteractiveIds,
     economy: safeEconomy,
     basement: safeBasement,
   };
@@ -693,6 +713,9 @@ function saveUserConfigPatch(patch) {
     if (typeof patch.skin === 'string' && VALID_SKINS.includes(patch.skin)) {
       safePatch.skin = patch.skin;
     }
+    if (Array.isArray(patch.disabled_interactive_ids)) {
+      safePatch.disabled_interactive_ids = sanitizeDisabledInteractiveIds(patch.disabled_interactive_ids);
+    }
     if (patch.position === null) {
       safePatch.position = null;
     } else if (
@@ -720,6 +743,7 @@ function saveUserConfigPatch(patch) {
       latestPanelState.coinDropEnabled = saved.coin_drop_enabled;
       latestPanelState.scale = saved.scale;
       latestPanelState.skin = saved.skin;
+      latestPanelState.disabled_interactive_ids = saved.disabled_interactive_ids.slice();
       pushPanelStateToWindow();
     }
     return saved;
@@ -795,6 +819,9 @@ function broadcastEconomyAndPanel(meta = {}) {
     mainWindow.webContents.send(CHANNELS.ECONOMY_UPDATED, {
       economy: economyView,
       basement: basementView,
+      disabled_interactive_ids: Array.isArray(cfg.disabled_interactive_ids)
+        ? cfg.disabled_interactive_ids.slice()
+        : [],
       reason: meta.reason || '',
       deltaCoins: Number.isFinite(meta.deltaCoins) ? meta.deltaCoins : 0,
       message: meta.message || '',
@@ -803,6 +830,101 @@ function broadcastEconomyAndPanel(meta = {}) {
   }
 
   pushPanelStateToWindow();
+}
+
+/**
+ * 纯逻辑：校验并计算交互道具启用/禁用开关变更后的 disabled_interactive_ids。
+ * @param {object} cfg
+ * @param {number} rawItemId
+ * @param {boolean} enabled
+ */
+function toggleInteractiveItemEnabled(cfg, rawItemId, enabled) {
+  const safeCfg = sanitizeBusinessConfig(cfg);
+  const currentDisabled = safeCfg.disabled_interactive_ids.slice();
+  const itemId = typeof rawItemId === 'number' ? rawItemId : Number(rawItemId);
+  if (!Number.isSafeInteger(itemId) || !VALID_INTERACTIVE_TEAR_ID_SET.has(itemId)) {
+    return {
+      ok: false,
+      reason: 'invalid_interactive_item',
+      itemId: Number.isSafeInteger(itemId) ? itemId : null,
+      disabled_interactive_ids: currentDisabled,
+    };
+  }
+
+  const collectedIds =
+    safeCfg.basement && Array.isArray(safeCfg.basement.collected_item_ids)
+      ? safeCfg.basement.collected_item_ids
+      : [];
+  if (!collectedIds.includes(itemId)) {
+    return {
+      ok: false,
+      reason: 'item_not_collected',
+      itemId,
+      disabled_interactive_ids: currentDisabled,
+    };
+  }
+
+  const nextSet = new Set(currentDisabled);
+  const nextEnabled = Boolean(enabled);
+  if (nextEnabled) {
+    nextSet.delete(itemId);
+  } else {
+    nextSet.add(itemId);
+  }
+  const nextDisabled = sanitizeDisabledInteractiveIds(Array.from(nextSet));
+  return {
+    ok: true,
+    reason: nextEnabled ? 'interactive_item_enabled' : 'interactive_item_disabled',
+    itemId,
+    enabled: nextEnabled,
+    disabled_interactive_ids: nextDisabled,
+  };
+}
+
+function handleSetInteractiveItemEnabledInMain(payloadOrItemId, enabledArg) {
+  let rawItemId = payloadOrItemId;
+  let enabled = enabledArg;
+  if (payloadOrItemId && typeof payloadOrItemId === 'object') {
+    rawItemId = payloadOrItemId.itemId;
+    enabled = payloadOrItemId.enabled;
+  }
+
+  const cfg = latestConfigCache || loadUserConfig();
+  const toggleRes = toggleInteractiveItemEnabled(cfg, rawItemId, enabled);
+  if (!toggleRes.ok) {
+    return toggleRes;
+  }
+
+  const storage = ensureConfigStorage();
+  try {
+    const saved = sanitizeBusinessConfig(
+      storage.update({ disabled_interactive_ids: toggleRes.disabled_interactive_ids })
+    );
+    latestConfigCache = saved;
+    if (latestPanelState) {
+      latestPanelState.disabled_interactive_ids = saved.disabled_interactive_ids.slice();
+    }
+    broadcastEconomyAndPanel({
+      ok: true,
+      reason: toggleRes.reason,
+      skipCareNotice: true,
+    });
+    return {
+      ok: true,
+      reason: toggleRes.reason,
+      itemId: toggleRes.itemId,
+      enabled: toggleRes.enabled,
+      disabled_interactive_ids: saved.disabled_interactive_ids.slice(),
+    };
+  } catch (error) {
+    console.error('[main] 写入 disabled_interactive_ids 失败:', error);
+    return {
+      ok: false,
+      reason: 'persist_failed',
+      itemId: toggleRes.itemId,
+      disabled_interactive_ids: cfg.disabled_interactive_ids.slice(),
+    };
+  }
 }
 
 function handleEconomyEarnInMain(payload) {
@@ -2350,6 +2472,9 @@ function buildDefaultPanelState() {
     sfxVolume: cfg.sfx_volume,
     tearsEnabled: cfg.tears_enabled !== false,
     coinDropEnabled: cfg.coin_drop_enabled !== false,
+    disabled_interactive_ids: Array.isArray(cfg.disabled_interactive_ids)
+      ? cfg.disabled_interactive_ids.slice()
+      : [],
     economy: economyCore.buildEconomyView(cfg.economy, nowMs, getEconomyConfig()),
     basement: getBasementViewSnapshot(nowMs),
     careNotice: latestCareNotice,
@@ -2392,6 +2517,9 @@ function getPanelStateSnapshot() {
       typeof latestPanelState.coinDropEnabled === 'boolean'
         ? latestPanelState.coinDropEnabled
         : cfg.coin_drop_enabled !== false,
+    disabled_interactive_ids: Array.isArray(cfg.disabled_interactive_ids)
+      ? cfg.disabled_interactive_ids.slice()
+      : [],
     economy: economyCore.buildEconomyView(cfg.economy, nowMs, getEconomyConfig()),
     basement: getBasementViewSnapshot(nowMs),
     careNotice: latestCareNotice,
@@ -2974,6 +3102,9 @@ function registerIpcHandlers() {
   ipcMain.handle(CHANNELS.GET_BMFONT_BYTES, () => loadBmFontBytesOnce());
   ipcMain.handle(CHANNELS.GET_CONFIG, () => loadUserConfig());
   ipcMain.handle(CHANNELS.SAVE_CONFIG, (_event, patch) => saveUserConfigPatch(patch));
+  ipcMain.handle(CHANNELS.SET_INTERACTIVE_ITEM_ENABLED, (_event, payloadOrItemId, enabledArg) =>
+    handleSetInteractiveItemEnabledInMain(payloadOrItemId, enabledArg)
+  );
   ipcMain.handle(CHANNELS.GET_AGENT_QUOTA, (_event, options) => {
     const force = Boolean(options && typeof options === 'object' && options.force);
     return agentQuotaService.getActiveAgents({ force }).catch(() => ({
@@ -3399,6 +3530,9 @@ module.exports = {
   THROUGH_POLL_INTERVAL_MS,
   configureIsolatedUserDataPath,
   bootstrapSingleInstance,
+  sanitizeDisabledInteractiveIds,
+  sanitizeBusinessConfig,
+  toggleInteractiveItemEnabled,
   isPanelOrDevToolsFocused,
   handlePanelBlurEvent,
   reconcilePanelOpenState,

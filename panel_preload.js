@@ -23,6 +23,7 @@ const PANEL_CHANNELS = Object.freeze({
   PANEL_STATE_UPDATE: 'baby-plum:panel-state-update',
   PANEL_COMMAND: 'baby-plum:panel-command',
   PANEL_HIDE: 'baby-plum:panel-hide',
+  SET_INTERACTIVE_ITEM_ENABLED: 'baby-plum:set-interactive-item-enabled',
   BASEMENT_GET_STATE: 'baby-plum:basement-get-state',
   BASEMENT_GET_CATALOG_META: 'baby-plum:basement-get-catalog-meta',
   BASEMENT_OPEN_SHOP: 'baby-plum:basement-open-shop',
@@ -102,6 +103,17 @@ const babyPlumPanelApi = Object.freeze({
 
   onStateUpdate(callback) {
     return subscribe(PANEL_CHANNELS.PANEL_STATE_UPDATE, callback);
+  },
+
+  setInteractiveItemEnabled(itemId, enabled) {
+    const numericId = Number(itemId);
+    if (!Number.isSafeInteger(numericId) || numericId <= 0) {
+      return Promise.resolve({ ok: false, reason: 'invalid_item_id' });
+    }
+    return ipcRenderer.invoke(PANEL_CHANNELS.SET_INTERACTIVE_ITEM_ENABLED, {
+      itemId: numericId,
+      enabled: Boolean(enabled),
+    });
   },
 
   getBasementState() {

@@ -29,6 +29,7 @@ const CHANNELS = Object.freeze({
   GET_BMFONT_BYTES: 'baby-plum:get-bmfont-bytes',
   GET_CONFIG: 'baby-plum:get-config',
   SAVE_CONFIG: 'baby-plum:save-config',
+  SET_INTERACTIVE_ITEM_ENABLED: 'baby-plum:set-interactive-item-enabled',
   GET_AGENT_QUOTA: 'baby-plum:get-agent-quota',
   PLAY_UI_SFX: 'baby-plum:play-ui-sfx',
   ECONOMY_EARN: 'baby-plum:economy-earn',
@@ -176,6 +177,11 @@ const babyPlumApi = Object.freeze({
     if (typeof patch.skin === 'string' && VALID_SKINS.includes(patch.skin)) {
       safePatch.skin = patch.skin;
     }
+    if (Array.isArray(patch.disabled_interactive_ids)) {
+      safePatch.disabled_interactive_ids = patch.disabled_interactive_ids
+        .map((id) => Number(id))
+        .filter((id) => Number.isSafeInteger(id) && id > 0);
+    }
     if (patch.position === null) {
       safePatch.position = null;
     } else if (
@@ -190,6 +196,22 @@ const babyPlumApi = Object.freeze({
       };
     }
     return ipcRenderer.invoke(CHANNELS.SAVE_CONFIG, safePatch);
+  },
+
+  /**
+   * 权威切换单件交互道具的启用/禁用状态（主进程校验已收集、落盘并广播双窗）。
+   * @param {number} itemId
+   * @param {boolean} enabled
+   */
+  setInteractiveItemEnabled(itemId, enabled) {
+    const numericId = Number(itemId);
+    if (!Number.isSafeInteger(numericId) || numericId <= 0) {
+      return Promise.resolve({ ok: false, reason: 'invalid_item_id' });
+    }
+    return ipcRenderer.invoke(CHANNELS.SET_INTERACTIVE_ITEM_ENABLED, {
+      itemId: numericId,
+      enabled: Boolean(enabled),
+    });
   },
 
   /**

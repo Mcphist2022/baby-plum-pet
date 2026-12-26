@@ -32,6 +32,36 @@
 
   const MAX_STEP_DT_MS = 50;
   const VALID_COLOR_THEMES = Object.freeze(['red', 'white', 'purple']);
+  const DEFAULT_HOMING_TURN_RATE_RAD = 4.2;
+  const SPOON_BENDER_TINT = '#9b4dca';
+  const SOY_MILK_TINT = '#f5f2e6';
+  const FRUIT_CAKE_COLORS = Object.freeze([
+    '#ff4d8d',
+    '#33d6ff',
+    '#ffd23f',
+    '#70e000',
+    '#b05cff',
+    '#ff7b29',
+  ]);
+  const FRUIT_CAKE_EFFECTS = Object.freeze(['homing', 'bounce', 'split', 'scale', 'speed']);
+  const DEFAULT_TEAR_MODS = Object.freeze({
+    spoonBender: false,
+    rubberCement: false,
+    parasite: false,
+    fruitCake: false,
+    soyMilk: false,
+  });
+
+  function normalizeTearMods(raw) {
+    if (!raw || typeof raw !== 'object') return DEFAULT_TEAR_MODS;
+    return Object.freeze({
+      spoonBender: Boolean(raw.spoonBender),
+      rubberCement: Boolean(raw.rubberCement),
+      parasite: Boolean(raw.parasite),
+      fruitCake: Boolean(raw.fruitCake),
+      soyMilk: Boolean(raw.soyMilk),
+    });
+  }
 
   function normalizeColorTheme(theme) {
     return typeof theme === 'string' && VALID_COLOR_THEMES.includes(theme) ? theme : 'red';
@@ -140,6 +170,13 @@
       source: '',
       ageMs: 0,
       maxLifetimeMs: DEFAULT_BULLET_POOL_CONFIG.max_lifetime_ms,
+      homing: false,
+      homingTurnRateRad: DEFAULT_HOMING_TURN_RATE_RAD,
+      bouncesLeft: 0,
+      splitOnDestroy: false,
+      isSplitChild: false,
+      tintColor: null,
+      visualScale: 1,
     };
   }
 
@@ -216,15 +253,31 @@
     slot.source = '';
     slot.ageMs = 0;
     slot.maxLifetimeMs = DEFAULT_BULLET_POOL_CONFIG.max_lifetime_ms;
+    slot.homing = false;
+    slot.homingTurnRateRad = DEFAULT_HOMING_TURN_RATE_RAD;
+    slot.bouncesLeft = 0;
+    slot.splitOnDestroy = false;
+    slot.isSplitChild = false;
+    slot.tintColor = null;
+    slot.visualScale = 1;
   }
 
   class BulletPool {
     constructor(options = {}) {
-      const { eventBus = null, config = null, now = defaultNow } = options;
+      const {
+        eventBus = null,
+        config = null,
+        now = defaultNow,
+        rng = null,
+        random = Math.random,
+        tearMods = null,
+      } = options;
 
       this._eventBus = eventBus && typeof eventBus.emit === 'function' ? eventBus : null;
       this._config = normalizeBulletPoolConfig(config);
       this._now = typeof now === 'function' ? now : defaultNow;
+      this._random = typeof rng === 'function' ? rng : typeof random === 'function' ? random : Math.random;
+      this._tearMods = normalizeTearMods(tearMods);
 
       this._maxBullets = this._config.max_bullets;
       this._maxStains = this._config.max_stains;
@@ -266,6 +319,21 @@
 
     getConfig() {
       return this._config;
+    }
+
+    setTearMods(mods) {
+      this._tearMods = normalizeTearMods(mods);
+      return this._tearMods;
+    }
+
+    getTearMods() {
+      return this._tearMods;
+    }
+
+    _rand01() {
+      const v = this._random();
+      if (!Number.isFinite(v)) return 0.5;
+      return Math.min(0.999999, Math.max(0, v));
     }
 
     getMaxBullets() {
@@ -407,23 +475,112 @@
       // 彻底重置全部槽位字段，严禁任何旧字段脏污染
       resetBulletSlot(targetSlot);
 
+      const isSplitChild = Boolean(spec.isSplitChild);
+      let vx = spec.vx;
+      let vy = spec.vy;
+      let z =
+        typeof spec.z === 'number' && Number.isFinite(spec.z) && spec.z >= 0
+          ? spec.z
+          : this._config.default_height_px;
+      let vz = typeof spec.vz === 'number' && Number.isFinite(spec.vz) ? spec.vz : 0;
+      let gravity =
+        typeof spec.gravity === 'number' && Number.isFinite(spec.gravity) && spec.gravity >= 0
+          ? spec.gravity
+          : this._config.default_gravity_px_s2;
+      let radius = positiveNumber(spec.radius, this._config.bullet_radius_px);
+      let maxLifetimeMs = positiveNumber(spec.maxLifetimeMs, this._config.max_lifetime_ms);
+      let homing = Boolean(spec.homing);
+      const homingTurnRateRad = positiveNumber(spec.homingTurnRateRad, DEFAULT_HOMING_TURN_RATE_RAD);
+      let bouncesLeft =
+        typeof spec.bouncesLeft === 'number' && Number.isSafeInteger(spec.bouncesLeft) && spec.bouncesLeft > 0
+          ? spec.bouncesLeft
+          : 0;
+      let splitOnDestroy = !isSplitChild && Boolean(spec.splitOnDestroy);
+      let tintColor =
+        typeof spec.tintColor === 'string' && spec.tintColor.trim().length > 0 ? spec.tintColor.trim() : null;
+      let visualScale = positiveNumber(spec.visualScale, 1);
+
+      // 主泪弹自动叠加当前激活的 5 件交互泪弹修饰器（子泪弹 / skipTearMods 不重复触发）
+      if (!isSplitChild && !spec.skipTearMods) {
+        const mods = this._tearMods;
+        if (mods.spoonBender) {
+          homing = true;
+          if (!tintColor) tintColor = SPOON_BENDER_TINT;
+        }
+        if (mods.rubberCement) {
+          bouncesLeft = Math.max(bouncesLeft, 3);
+        }
+        if (mods.parasite) {
+          splitOnDestroy = true;
+        }
+        if (mods.soyMilk) {
+          radius = Math.max(3, Math.round(radius * 0.56 * 10) / 10);
+          visualScale *= 0.62;
+          const scatterRad = ((this._rand01() * 2 - 1) * 6 * Math.PI) / 180;
+          const cosS = Math.cos(scatterRad);
+          const sinS = Math.sin(scatterRad);
+          const nextVx = (vx * cosS - vy * sinS) * 1.15;
+          const nextVy = (vx * sinS + vy * cosS) * 1.15;
+          vx = nextVx;
+          vy = nextVy;
+          if (!tintColor) tintColor = SOY_MILK_TINT;
+        }
+        if (mods.fruitCake) {
+          const colorIdx = Math.min(
+            FRUIT_CAKE_COLORS.length - 1,
+            Math.floor(this._rand01() * FRUIT_CAKE_COLORS.length)
+          );
+          tintColor = FRUIT_CAKE_COLORS[colorIdx];
+
+          const effectCount = this._rand01() < 0.5 ? 1 : 2;
+          const firstIdx = Math.min(
+            FRUIT_CAKE_EFFECTS.length - 1,
+            Math.floor(this._rand01() * FRUIT_CAKE_EFFECTS.length)
+          );
+          const pickedIndices = [firstIdx];
+          if (effectCount === 2) {
+            const offset = 1 + Math.floor(this._rand01() * (FRUIT_CAKE_EFFECTS.length - 1));
+            pickedIndices.push((firstIdx + offset) % FRUIT_CAKE_EFFECTS.length);
+          }
+
+          for (let eIdx = 0; eIdx < pickedIndices.length; eIdx += 1) {
+            const eff = FRUIT_CAKE_EFFECTS[pickedIndices[eIdx]];
+            if (eff === 'homing') {
+              homing = true;
+            } else if (eff === 'bounce') {
+              bouncesLeft = Math.max(bouncesLeft, 2);
+            } else if (eff === 'split') {
+              splitOnDestroy = true;
+            } else if (eff === 'scale') {
+              const scaleFactor = this._rand01() < 0.5 ? 0.75 : 1.28;
+              visualScale *= scaleFactor;
+            } else if (eff === 'speed') {
+              vx *= 1.25;
+              vy *= 1.25;
+            }
+          }
+        }
+      }
+
+      // 橡胶胶水 / 弹墙泪弹反重力截杀：压低重力为 0 并保证足够寿命，确保真实飞抵四边完成弹跳
+      if (bouncesLeft > 0) {
+        gravity = 0;
+        vz = 0;
+        z = Math.max(18, z);
+        maxLifetimeMs = Math.max(maxLifetimeMs, 4500);
+      }
+
       this._bulletSeq += 1;
       targetSlot.active = true;
       targetSlot.seq = this._bulletSeq;
       targetSlot.type = typeof spec.type === 'string' && spec.type.length > 0 ? spec.type : 'tear';
       targetSlot.x = spec.x;
       targetSlot.y = spec.y;
-      targetSlot.vx = spec.vx;
-      targetSlot.vy = spec.vy;
-      targetSlot.z =
-        typeof spec.z === 'number' && Number.isFinite(spec.z) && spec.z >= 0
-          ? spec.z
-          : this._config.default_height_px;
-      targetSlot.vz = typeof spec.vz === 'number' && Number.isFinite(spec.vz) ? spec.vz : 0;
-      targetSlot.gravity =
-        typeof spec.gravity === 'number' && Number.isFinite(spec.gravity) && spec.gravity >= 0
-          ? spec.gravity
-          : this._config.default_gravity_px_s2;
+      targetSlot.vx = vx;
+      targetSlot.vy = vy;
+      targetSlot.z = z;
+      targetSlot.vz = vz;
+      targetSlot.gravity = gravity;
       targetSlot.angularVelRad =
         typeof spec.angularVelRad === 'number' && Number.isFinite(spec.angularVelRad)
           ? spec.angularVelRad
@@ -432,13 +589,20 @@
         typeof spec.angularDecay === 'number' && Number.isFinite(spec.angularDecay) && spec.angularDecay >= 0
           ? spec.angularDecay
           : 0;
-      targetSlot.radius = positiveNumber(spec.radius, this._config.bullet_radius_px);
+      targetSlot.radius = radius;
       targetSlot.tearAnim = typeof spec.tearAnim === 'string' ? spec.tearAnim : '';
       targetSlot.color = typeof spec.color === 'string' && spec.color.length > 0 ? spec.color : '#df1f38';
       targetSlot.colorTheme = normalizeColorTheme(spec.colorTheme);
       targetSlot.source = typeof spec.source === 'string' ? spec.source : '';
       targetSlot.ageMs = 0;
-      targetSlot.maxLifetimeMs = positiveNumber(spec.maxLifetimeMs, this._config.max_lifetime_ms);
+      targetSlot.maxLifetimeMs = maxLifetimeMs;
+      targetSlot.homing = homing;
+      targetSlot.homingTurnRateRad = homingTurnRateRad;
+      targetSlot.bouncesLeft = bouncesLeft;
+      targetSlot.splitOnDestroy = splitOnDestroy;
+      targetSlot.isSplitChild = isSplitChild;
+      targetSlot.tintColor = tintColor;
+      targetSlot.visualScale = visualScale;
 
       if (!reusedOldest) {
         this._activeBulletCount += 1;
@@ -560,7 +724,66 @@
       return targetSlot;
     }
 
-    update(dtMs, viewport = null) {
+    _emitSplitChildren(splitDesc) {
+      if (!splitDesc) return;
+      const baseSpeed = Math.hypot(splitDesc.vx, splitDesc.vy);
+      const baseAngle = baseSpeed > 1e-3 ? Math.atan2(splitDesc.vy, splitDesc.vx) : 0;
+      const childSpeed = baseSpeed > 1e-3 ? baseSpeed * 0.78 : 150;
+      const childRadius = Math.max(3, Math.round(splitDesc.radius * 0.72 * 10) / 10);
+      const childVisualScale = Math.max(0.25, splitDesc.visualScale * 0.72);
+      const childBounces = splitDesc.childBounces > 0 ? 1 : 0;
+      const childGravity = childBounces > 0 ? 0 : Math.max(120, splitDesc.gravity || this._config.default_gravity_px_s2);
+      const childVz = childBounces > 0 ? 0 : 42;
+      const childZ = childBounces > 0 ? Math.max(18, splitDesc.z) : Math.max(12, splitDesc.z || 16);
+      const nx = splitDesc.nx || 0;
+      const ny = splitDesc.ny || 0;
+
+      const offsets = [Math.PI / 2, -Math.PI / 2];
+      for (let k = 0; k < 2; k += 1) {
+        const angle = baseAngle + offsets[k];
+        let cvx = Math.cos(angle) * childSpeed;
+        let cvy = Math.sin(angle) * childSpeed;
+
+        // 撞墙分裂确保法向分量朝向屏幕内侧，防止子泪弹出生即贴边秒死
+        if (nx !== 0 && cvx * nx < childSpeed * 0.25) {
+          cvx = nx * Math.max(Math.abs(cvx), childSpeed * 0.35);
+        }
+        if (ny !== 0 && cvy * ny < childSpeed * 0.25) {
+          cvy = ny * Math.max(Math.abs(cvy), childSpeed * 0.35);
+        }
+        const len = Math.hypot(cvx, cvy);
+        if (len > 1e-6) {
+          cvx = (cvx / len) * childSpeed;
+          cvy = (cvy / len) * childSpeed;
+        }
+
+        this.spawnBullet({
+          type: 'tear',
+          x: splitDesc.x,
+          y: splitDesc.y,
+          vx: cvx,
+          vy: cvy,
+          z: childZ,
+          vz: childVz,
+          gravity: childGravity,
+          radius: childRadius,
+          visualScale: childVisualScale,
+          tearAnim: splitDesc.tearAnim,
+          color: splitDesc.color,
+          colorTheme: splitDesc.colorTheme,
+          tintColor: splitDesc.tintColor,
+          homing: splitDesc.homing,
+          homingTurnRateRad: splitDesc.homingTurnRateRad,
+          bouncesLeft: childBounces,
+          splitOnDestroy: false,
+          isSplitChild: true,
+          skipTearMods: true,
+          source: splitDesc.source ? `${splitDesc.source}:split` : 'split',
+        });
+      }
+    }
+
+    update(dtMs, viewport = null, cursorPos = null) {
       if (!Number.isFinite(dtMs) || dtMs <= 0) return;
 
       const safeDtMs = Math.min(MAX_STEP_DT_MS, dtMs);
@@ -571,6 +794,12 @@
         viewport.width > 0 &&
         Number.isFinite(viewport.height) &&
         viewport.height > 0;
+      const hasCursor = Boolean(
+        cursorPos &&
+          typeof cursorPos === 'object' &&
+          Number.isFinite(cursorPos.x) &&
+          Number.isFinite(cursorPos.y)
+      );
 
       // 1. 先推进既有水花（确保本帧新落地/撞边产生的水花完整从第 0 帧 progress=0 渲染）
       if (this._activeSplashCount > 0) {
@@ -589,7 +818,8 @@
         }
       }
 
-      // 2. 更新活跃泪弹（水平位移 + 伪 2.5D 重力下坠落地水花 + 撞屏边水花回收 + 超时回收）
+      // 2. 更新活跃泪弹（弯勺追踪转向 + 水平位移 + 伪 2.5D 重力落地分裂/水花 + 橡胶弹墙/寄生虫分裂 + 超时回收）
+      const pendingSplits = [];
       if (this._activeBulletCount > 0) {
         for (let i = 0; i < this._maxBullets; i += 1) {
           const b = this._bullets[i];
@@ -608,6 +838,26 @@
             }
           }
 
+          // #3 弯勺魔术：平滑弧线追踪当前光标（保持速度标量不变，严禁除零 NaN）
+          if (b.homing && hasCursor) {
+            const speed = Math.hypot(b.vx, b.vy);
+            const dx = cursorPos.x - b.x;
+            const dy = cursorPos.y - (b.y - b.z);
+            const dist = Math.hypot(dx, dy);
+            if (speed > 1e-6 && dist > 1e-3 && Number.isFinite(speed) && Number.isFinite(dist)) {
+              const curAngle = Math.atan2(b.vy, b.vx);
+              const targetAngle = Math.atan2(dy, dx);
+              let diff = targetAngle - curAngle;
+              while (diff > Math.PI) diff -= Math.PI * 2;
+              while (diff < -Math.PI) diff += Math.PI * 2;
+              const maxTurn = Math.max(0, b.homingTurnRateRad) * dtSec;
+              const stepAngle = Math.max(-maxTurn, Math.min(maxTurn, diff));
+              const nextAngle = curAngle + stepAngle;
+              b.vx = Math.cos(nextAngle) * speed;
+              b.vy = Math.sin(nextAngle) * speed;
+            }
+          }
+
           b.x += b.vx * dtSec;
           b.y += b.vy * dtSec;
           b.ageMs += safeDtMs;
@@ -620,27 +870,141 @@
               const landX = b.x;
               const landY = b.y;
               const landRadius = b.radius;
-              const landColor = b.color;
+              const landColor = b.tintColor || b.color;
               const landTheme = b.colorTheme;
+              const inView =
+                !hasBounds || (landX >= 0 && landX <= viewport.width && landY >= 0 && landY <= viewport.height);
+
+              if (b.splitOnDestroy && !b.isSplitChild && inView) {
+                pendingSplits.push({
+                  x: landX,
+                  y: landY,
+                  z: 16,
+                  vx: b.vx,
+                  vy: b.vy,
+                  nx: 0,
+                  ny: 0,
+                  radius: b.radius,
+                  visualScale: b.visualScale,
+                  tearAnim: b.tearAnim,
+                  color: b.color,
+                  colorTheme: b.colorTheme,
+                  tintColor: b.tintColor,
+                  homing: b.homing,
+                  homingTurnRateRad: b.homingTurnRateRad,
+                  childBounces: b.bouncesLeft > 0 ? 1 : 0,
+                  gravity: b.gravity,
+                  source: b.source,
+                });
+              }
+
               resetBulletSlot(b);
               this._activeBulletCount -= 1;
 
-              if (!hasBounds || (landX >= 0 && landX <= viewport.width && landY >= 0 && landY <= viewport.height)) {
+              if (inView) {
                 this.spawnSplash({ x: landX, y: landY, radius: landRadius, color: landColor, colorTheme: landTheme });
               }
               continue;
             }
           }
 
-          // 撞击屏幕边界回收并在边缘落点触发水花
+          // 撞击屏幕四边判定（橡胶胶水弹墙 + 寄生虫首次撞墙分裂 + 普通回收水花）
           if (hasBounds) {
-            const hitWall = b.x <= 0 || b.x >= viewport.width || b.y - b.z <= 0 || b.y >= viewport.height;
+            const hitLeft = b.x <= 0;
+            const hitRight = b.x >= viewport.width;
+            const hitTop = b.y - b.z <= 0;
+            const hitBottom = b.y >= viewport.height;
+            const hitWall = hitLeft || hitRight || hitTop || hitBottom;
+
             if (hitWall) {
+              const origVx = b.vx;
+              const origVy = b.vy;
+              const nx = (hitLeft ? 1 : 0) + (hitRight ? -1 : 0);
+              const ny = (hitTop ? 1 : 0) + (hitBottom ? -1 : 0);
+              const clampedX = hitLeft
+                ? 2
+                : hitRight
+                ? Math.max(2, viewport.width - 2)
+                : Math.min(viewport.width - 2, Math.max(2, b.x));
+              const minTopY = Math.min(viewport.height - 2, Math.max(2, b.z + 2));
+              const clampedY = hitTop
+                ? minTopY
+                : hitBottom
+                ? Math.max(minTopY, viewport.height - 2)
+                : Math.min(viewport.height - 2, Math.max(minTopY, b.y));
               const sx = Math.min(viewport.width - 4, Math.max(4, b.x));
               const sy = Math.min(viewport.height - 4, Math.max(4, b.y - b.z));
+
+              if (b.bouncesLeft > 0) {
+                const bouncesBefore = b.bouncesLeft;
+                if (hitLeft) b.vx = Math.abs(b.vx) || 40;
+                if (hitRight) b.vx = -(Math.abs(b.vx) || 40);
+                if (hitTop) b.vy = Math.abs(b.vy) || 40;
+                if (hitBottom) b.vy = -(Math.abs(b.vy) || 40);
+                b.x = clampedX;
+                b.y = clampedY;
+                b.bouncesLeft -= 1;
+
+                this.spawnSplash({
+                  x: sx,
+                  y: sy,
+                  radius: Math.max(4, b.radius * 0.72),
+                  color: b.tintColor || b.color,
+                  colorTheme: b.colorTheme,
+                });
+
+                if (b.splitOnDestroy && !b.isSplitChild) {
+                  b.splitOnDestroy = false;
+                  pendingSplits.push({
+                    x: clampedX,
+                    y: clampedY,
+                    z: Math.max(18, b.z),
+                    vx: origVx,
+                    vy: origVy,
+                    nx,
+                    ny,
+                    radius: b.radius,
+                    visualScale: b.visualScale,
+                    tearAnim: b.tearAnim,
+                    color: b.color,
+                    colorTheme: b.colorTheme,
+                    tintColor: b.tintColor,
+                    homing: b.homing,
+                    homingTurnRateRad: b.homingTurnRateRad,
+                    childBounces: bouncesBefore > 0 ? 1 : 0,
+                    gravity: b.gravity,
+                    source: b.source,
+                  });
+                }
+                continue;
+              }
+
               const sr = b.radius;
-              const sc = b.color;
+              const sc = b.tintColor || b.color;
               const st = b.colorTheme;
+              if (b.splitOnDestroy && !b.isSplitChild) {
+                pendingSplits.push({
+                  x: clampedX,
+                  y: clampedY,
+                  z: Math.max(12, b.z),
+                  vx: origVx,
+                  vy: origVy,
+                  nx,
+                  ny,
+                  radius: b.radius,
+                  visualScale: b.visualScale,
+                  tearAnim: b.tearAnim,
+                  color: b.color,
+                  colorTheme: b.colorTheme,
+                  tintColor: b.tintColor,
+                  homing: b.homing,
+                  homingTurnRateRad: b.homingTurnRateRad,
+                  childBounces: 0,
+                  gravity: b.gravity,
+                  source: b.source,
+                });
+              }
+
               resetBulletSlot(b);
               this._activeBulletCount -= 1;
               this.spawnSplash({ x: sx, y: sy, radius: sr, color: sc, colorTheme: st });
@@ -653,6 +1017,11 @@
             this._activeBulletCount -= 1;
           }
         }
+      }
+
+      // 统一在遍历结束后生成寄生虫子泪弹，严禁遍历途中复用槽位覆盖当前更新项
+      for (let sIdx = 0; sIdx < pendingSplits.length; sIdx += 1) {
+        this._emitSplitChildren(pendingSplits[sIdx]);
       }
 
       // 3. 更新地面红血泊 3000ms 线性淡出
@@ -729,7 +1098,13 @@
   return {
     BulletPool,
     DEFAULT_BULLET_POOL_CONFIG,
+    DEFAULT_HOMING_TURN_RATE_RAD,
+    DEFAULT_TEAR_MODS,
+    SPOON_BENDER_TINT,
+    SOY_MILK_TINT,
+    FRUIT_CAKE_COLORS,
     normalizeBulletPoolConfig,
+    normalizeTearMods,
     normalizeColorTheme,
     VALID_COLOR_THEMES,
     MAX_STEP_DT_MS,

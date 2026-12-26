@@ -102,6 +102,113 @@
     return Number.isFinite(scale) && scale >= 0.5 ? scale : 2;
   }
 
+  function parseHexRgb(color) {
+    if (typeof color !== 'string') return null;
+    const raw = color.trim();
+    if (!/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(raw)) return null;
+    const hex = raw.length === 4 ? raw[1] + raw[1] + raw[2] + raw[2] + raw[3] + raw[3] : raw.slice(1);
+    return {
+      r: parseInt(hex.slice(0, 2), 16),
+      g: parseInt(hex.slice(2, 4), 16),
+      b: parseInt(hex.slice(4, 6), 16),
+    };
+  }
+
+  function clampByte(n) {
+    return Math.min(255, Math.max(0, Math.round(n)));
+  }
+
+  function rgbToHex(r, g, b) {
+    const to2 = (v) => clampByte(v).toString(16).padStart(2, '0');
+    return `#${to2(r)}${to2(g)}${to2(b)}`;
+  }
+
+  function mixHex(color, targetR, targetG, targetB, ratio) {
+    const rgb = parseHexRgb(color);
+    if (!rgb) return color;
+    const t = Math.min(1, Math.max(0, ratio));
+    return rgbToHex(
+      rgb.r * (1 - t) + targetR * t,
+      rgb.g * (1 - t) + targetG * t,
+      rgb.b * (1 - t) + targetB * t
+    );
+  }
+
+  /**
+   * 离屏按颜色对单帧原版泪弹图块染色（保持像素透明度轮廓、暗色描边与高光层次），结果按帧与颜色缓存复用。
+   */
+  function bakeTintedTearTile(sourceSheet, tf, tintColor, createCanvasFn) {
+    const rgb = parseHexRgb(tintColor);
+    if (!rgb || !sourceSheet || !tf || tf.width <= 0 || tf.height <= 0) return null;
+
+    let offscreen = null;
+    if (typeof createCanvasFn === 'function') {
+      offscreen = createCanvasFn(tf.width, tf.height);
+    } else if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+      offscreen = document.createElement('canvas');
+      offscreen.width = tf.width;
+      offscreen.height = tf.height;
+    }
+    if (!offscreen || typeof offscreen.getContext !== 'function') return null;
+
+    const octx = offscreen.getContext('2d');
+    if (!octx || typeof octx.drawImage !== 'function') return null;
+
+    try {
+      octx.imageSmoothingEnabled = false;
+      octx.clearRect(0, 0, tf.width, tf.height);
+      octx.drawImage(sourceSheet, tf.xCrop, tf.yCrop, tf.width, tf.height, 0, 0, tf.width, tf.height);
+
+      if (typeof octx.getImageData === 'function' && typeof octx.putImageData === 'function') {
+        const imgData = octx.getImageData(0, 0, tf.width, tf.height);
+        const data = imgData.data;
+        const tr = rgb.r;
+        const tg = rgb.g;
+        const tb = rgb.b;
+
+        for (let i = 0; i < data.length; i += 4) {
+          const a = data[i + 3];
+          if (a === 0) continue;
+
+          const r = data[i];
+          const g = data[i + 1];
+          const b = data[i + 2];
+          const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+          const maxCh = Math.max(r, g, b);
+          const minCh = Math.min(r, g, b);
+
+          if (lum < 56) {
+            // 保留清晰深色像素描边
+            data[i] = clampByte(tr * 0.16);
+            data[i + 1] = clampByte(tg * 0.16);
+            data[i + 2] = clampByte(tb * 0.16);
+          } else if (lum >= 220 && maxCh - minCh < 60) {
+            // 保留高光层次（偏白闪点）
+            data[i] = clampByte(255 * 0.78 + tr * 0.22);
+            data[i + 1] = clampByte(255 * 0.78 + tg * 0.22);
+            data[i + 2] = clampByte(255 * 0.78 + tb * 0.22);
+          } else {
+            // 按原像素明暗映射到目标色明暗层次
+            const shade = Math.min(1.16, Math.max(0.55, 0.52 + (lum / 255) * 0.72));
+            data[i] = clampByte(tr * shade);
+            data[i + 1] = clampByte(tg * shade);
+            data[i + 2] = clampByte(tb * shade);
+          }
+        }
+        octx.putImageData(imgData, 0, 0);
+      } else {
+        octx.globalCompositeOperation = 'source-atop';
+        octx.fillStyle = tintColor;
+        octx.fillRect(0, 0, tf.width, tf.height);
+        octx.globalCompositeOperation = 'source-over';
+      }
+
+      return offscreen;
+    } catch (_error) {
+      return null;
+    }
+  }
+
   /**
    * 纯几何定位：把双击小羊皮纸定位在糖梅宝宝身旁，自动避开屏幕四边与任务栏（workArea）。
    */
@@ -237,19 +344,26 @@
     const cx = logicalSize / 2;
     const cy = logicalSize / 2;
 
+    const baseColor = typeof color === 'string' && color.length > 0 ? color : '#e31b34';
+    const isCustomHex = Boolean(parseHexRgb(baseColor));
+    const darkShadow = isCustomHex ? mixHex(baseColor, 10, 6, 14, 0.52) : '#8c0818';
+    const brightCore = isCustomHex ? mixHex(baseColor, 255, 255, 255, 0.24) : '#ff3d56';
+    const deepEdge = isCustomHex ? mixHex(baseColor, 10, 6, 14, 0.34) : '#ab0d21';
+    const rimEdge = isCustomHex ? mixHex(baseColor, 8, 4, 12, 0.48) : '#820716';
+
     // 1. 纯黑实心粗描边
     octx.fillStyle = '#080002';
     octx.beginPath();
     octx.arc(cx, cy, radius + outlineWidth * 0.85, 0, Math.PI * 2);
     octx.fill();
 
-    // 2. 深暗红下缘阴影底
-    octx.fillStyle = '#8c0818';
+    // 2. 下缘阴影底
+    octx.fillStyle = darkShadow;
     octx.beginPath();
     octx.arc(cx, cy, radius, 0, Math.PI * 2);
     octx.fill();
 
-    // 3. 鲜亮通透樱桃红液滴主体
+    // 3. 饱满通透液滴主体
     const grad = octx.createRadialGradient(
       cx - radius * 0.26,
       cy - radius * 0.28,
@@ -258,10 +372,10 @@
       cy,
       radius * 0.96
     );
-    grad.addColorStop(0, '#ff3d56');
-    grad.addColorStop(0.5, color || '#e31b34');
-    grad.addColorStop(0.86, '#ab0d21');
-    grad.addColorStop(1, '#820716');
+    grad.addColorStop(0, brightCore);
+    grad.addColorStop(0.5, baseColor);
+    grad.addColorStop(0.86, deepEdge);
+    grad.addColorStop(1, rimEdge);
 
     octx.fillStyle = grad;
     octx.beginPath();
@@ -312,6 +426,11 @@
 
       this._tearCache = new Map();
       this._tearCacheDpr = 0;
+      this._tintedTearCache = new Map();
+      this._sheetIds = new WeakMap();
+      this._nextSheetId = 1;
+      this._createOffscreenCanvas =
+        typeof options.createOffscreenCanvas === 'function' ? options.createOffscreenCanvas : null;
 
       const initWidth = Number.isFinite(options.logicalWidth) ? options.logicalWidth : 1;
       const initHeight = Number.isFinite(options.logicalHeight) ? options.logicalHeight : 1;
@@ -366,6 +485,26 @@
       cached = bakeGlossyTearSprite(qRadius, safeColor, this.dpr);
       if (cached) this._tearCache.set(key, cached);
       return cached;
+    }
+
+    _getTintedTearTile(sheet, tf, tintColor) {
+      if (!sheet || !tf || typeof tintColor !== 'string' || tintColor.length === 0) return null;
+      let sheetId = this._sheetIds.get(sheet);
+      if (!sheetId) {
+        sheetId = this._nextSheetId;
+        this._nextSheetId += 1;
+        this._sheetIds.set(sheet, sheetId);
+      }
+      const key = `${sheetId}|${tf.xCrop},${tf.yCrop},${tf.width},${tf.height}|${tintColor}`;
+      if (this._tintedTearCache.has(key)) {
+        return this._tintedTearCache.get(key);
+      }
+      if (this._tintedTearCache.size >= 128) {
+        this._tintedTearCache.clear();
+      }
+      const baked = bakeTintedTearTile(sheet, tf, tintColor, this._createOffscreenCanvas);
+      this._tintedTearCache.set(key, baked);
+      return baked;
     }
 
     _drawSnappedCell(originX, originY, col, row, cellW, cellH, color) {
@@ -512,9 +651,12 @@
         if (!b || !b.active || !Number.isFinite(b.x) || !Number.isFinite(b.y)) continue;
 
         const r = Number.isFinite(b.radius) && b.radius > 0 ? b.radius : 12.5;
+        const visualScale = Number.isFinite(b.visualScale) && b.visualScale > 0 ? b.visualScale : 1;
         const z = Number.isFinite(b.z) && b.z > 0 ? b.z : 0;
         const heightScale = Math.max(0.55, 1 - z / 110);
-        this._drawGroundShadow(b.x, b.y + 1, r * 0.85 * heightScale, r * 0.38 * heightScale, 0.25, assets);
+        const rx = Math.max(2.5, r * visualScale * 0.85 * heightScale);
+        const ry = Math.max(1.2, r * visualScale * 0.38 * heightScale);
+        this._drawGroundShadow(b.x, b.y + 1, rx, ry, 0.25, assets);
       }
     }
 
@@ -547,7 +689,7 @@
     }
 
     /**
-     * 层 3A：泪弹本体（(x, y - z)；按实体 colorTheme 绑定 red / white / purple 启动期离屏图集，缺图自动回退原版红或离屏兜底）。
+     * 层 3A：泪弹本体（(x, y - z)；支持 b.tintColor 离屏缓存着色与 b.visualScale 缩放；缺图自动回退高光圆球兜底）。
      */
     _drawBullets(bullets, petScale, assets) {
       if (!Array.isArray(bullets) || bullets.length === 0) return;
@@ -564,9 +706,12 @@
         if (!b || !b.active || !Number.isFinite(b.x) || !Number.isFinite(b.y)) continue;
 
         const r = Number.isFinite(b.radius) && b.radius > 0 ? b.radius : 12.5;
+        const visualScale = Number.isFinite(b.visualScale) && b.visualScale > 0 ? b.visualScale : 1;
         const z = Number.isFinite(b.z) && b.z > 0 ? b.z : 0;
         const drawCenterY = b.y - z;
         const theme = typeof b.colorTheme === 'string' ? b.colorTheme : 'red';
+        const tintColor =
+          typeof b.tintColor === 'string' && b.tintColor.trim().length > 0 ? b.tintColor.trim() : null;
         const tearName = b.tearAnim || (r <= 9.5 ? 'RegularTear3' : r >= 15 ? 'RegularTear9' : 'RegularTear7');
 
         let chosenSheet = null;
@@ -599,20 +744,32 @@
           const tf = findFirstFrame(chosenAnm2, tearName, 0);
           if (tf && tf.visible) {
             ctx.imageSmoothingEnabled = false;
-            const drawW = tf.width * scale;
-            const drawH = tf.height * scale;
-            const drawX = Math.round((b.x + (tf.xPosition - tf.xPivot) * scale) * dpr) / dpr;
-            const drawY = Math.round((drawCenterY + (tf.yPosition - tf.yPivot) * scale) * dpr) / dpr;
-            ctx.drawImage(chosenSheet, tf.xCrop, tf.yCrop, tf.width, tf.height, drawX, drawY, drawW, drawH);
-            continue;
+            const effScale = scale * visualScale;
+            const drawW = tf.width * effScale;
+            const drawH = tf.height * effScale;
+            const drawX = Math.round((b.x + (tf.xPosition - tf.xPivot) * effScale) * dpr) / dpr;
+            const drawY = Math.round((drawCenterY + (tf.yPosition - tf.yPivot) * effScale) * dpr) / dpr;
+
+            if (tintColor) {
+              const tintedTile = this._getTintedTearTile(chosenSheet, tf, tintColor);
+              if (tintedTile) {
+                ctx.drawImage(tintedTile, 0, 0, tf.width, tf.height, drawX, drawY, drawW, drawH);
+                continue;
+              }
+            } else {
+              ctx.drawImage(chosenSheet, tf.xCrop, tf.yCrop, tf.width, tf.height, drawX, drawY, drawW, drawH);
+              continue;
+            }
           }
         }
 
-        // 高还原离屏泪弹兜底（按主题色着色）
+        // 高还原离屏泪弹兜底（支持独立 tintColor 与 visualScale 缩放）
+        const drawR = Math.max(3.2, r * visualScale);
         const palette = resolveFallbackThemeColors(theme);
         const bodyColor =
-          theme === 'red' && typeof b.color === 'string' && b.color.length > 0 ? b.color : palette.tear;
-        const sprite = theme === 'red' ? this._getFallbackTearSprite(r, bodyColor) : null;
+          tintColor ||
+          (theme === 'red' && typeof b.color === 'string' && b.color.length > 0 ? b.color : palette.tear);
+        const sprite = tintColor || theme === 'red' ? this._getFallbackTearSprite(drawR, bodyColor) : null;
         if (sprite && canDraw) {
           const drawX = Math.round((b.x - sprite.halfSize) * dpr) / dpr;
           const drawY = Math.round((drawCenterY - sprite.halfSize) * dpr) / dpr;
@@ -620,17 +777,17 @@
         } else {
           ctx.fillStyle = palette.outline;
           ctx.beginPath();
-          ctx.arc(b.x, drawCenterY, r + 2.2, 0, Math.PI * 2);
+          ctx.arc(b.x, drawCenterY, drawR + 2.2, 0, Math.PI * 2);
           ctx.fill();
 
           ctx.fillStyle = bodyColor;
           ctx.beginPath();
-          ctx.arc(b.x, drawCenterY, r, 0, Math.PI * 2);
+          ctx.arc(b.x, drawCenterY, drawR, 0, Math.PI * 2);
           ctx.fill();
 
           ctx.fillStyle = '#ffffff';
           ctx.beginPath();
-          ctx.arc(b.x - r * 0.34, drawCenterY - r * 0.34, Math.max(1.6, r * 0.25), 0, Math.PI * 2);
+          ctx.arc(b.x - drawR * 0.34, drawCenterY - drawR * 0.34, Math.max(1.4, drawR * 0.25), 0, Math.PI * 2);
           ctx.fill();
         }
       }

@@ -74,6 +74,7 @@
     coin_drop_enabled: true,
     position: null,
     skin: 'classic',
+    disabled_interactive_ids: Object.freeze([]),
     economy: DEFAULT_ECONOMY,
     basement: DEFAULT_BASEMENT,
   });
@@ -147,7 +148,7 @@
 
     if (typeof raw === 'string') {
       try {
-        source = JSON.parse(raw);
+        source = JSON.parse(raw.replace(/^\uFEFF/, ''));
       } catch (_error) {
         source = null;
       }

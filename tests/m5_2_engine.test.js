@@ -135,11 +135,12 @@ test('M5.2-A2 720 可收集道具目录加载（剔除 #515 神秘礼物）、�
   // #416 深口袋本身为 collectible_only，强制并入兼容特色池后共 62 件（剔除 #515 后）
   assert.equal(featuredIds.length, 62);
 
-  // 精确核验独立特殊池 SPECIAL_ITEM_POOL 与普通池 NORMAL_ITEM_POOL 彻底分离（720 - 5 = 715）
-  assert.deepEqual([...itemCatalogCore.SPECIAL_ITEM_POOL], [416, 3, 221, 104, 418]);
-  assert.deepEqual([...itemCatalogCore.FEATURED_COMPATIBLE_WHITELIST], [416, 3, 221, 104, 418]);
-  assert.equal(realCatalog.specialItemIds.length, 5);
-  assert.equal(realCatalog.normalItemIds.length, 715);
+  // 精确核验独立特殊池 SPECIAL_ITEM_POOL（6 件，含 #330 豆奶）与普通池 NORMAL_ITEM_POOL 彻底分离（720 - 6 = 714）
+  assert.deepEqual([...itemCatalogCore.SPECIAL_ITEM_POOL], [416, 3, 221, 104, 418, 330]);
+  assert.deepEqual([...itemCatalogCore.INTERACTIVE_TEAR_ITEM_IDS], [3, 221, 104, 418, 330]);
+  assert.deepEqual([...itemCatalogCore.FEATURED_COMPATIBLE_WHITELIST], [416, 3, 221, 104, 418, 330]);
+  assert.equal(realCatalog.specialItemIds.length, 6);
+  assert.equal(realCatalog.normalItemIds.length, 714);
   for (const sid of itemCatalogCore.SPECIAL_ITEM_POOL) {
     assert.equal(realCatalog.specialItemSet.has(sid), true);
     assert.equal(realCatalog.normalItemSet.has(sid), false, `special #${sid} must NOT appear in NORMAL_ITEM_POOL`);
@@ -201,26 +202,26 @@ test('M5.2-A2 720 可收集道具目录加载（剔除 #515 神秘礼物）、�
   assert.equal(summary.mysteryGiftSprite.atlas_x, 992);
   assert.equal(summary.mysteryGiftSprite.atlas_y, 480);
   assert.equal(summary.featuredCompatibleCount, 62);
-  assert.equal(summary.whitelistItems.length, 5);
+  assert.equal(summary.whitelistItems.length, 6);
   assert.deepEqual(
     summary.whitelistItems.map((it) => it.id),
-    [416, 3, 221, 104, 418]
+    [416, 3, 221, 104, 418, 330]
   );
 
-  // 2. 零 raw 安全降级（缺失目录 / 损坏 JSON 均零报错回退 >= 8 条兜底目录，且同步包含 5 件核心白名单与神秘礼物坐标）
+  // 2. 零 raw 安全降级（缺失目录 / 损坏 JSON 均零报错回退 >= 8 条兜底目录，且同步包含 6 件核心白名单与神秘礼物坐标）
   const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'baby-plum-no-raw-'));
   try {
     const fallback1 = itemCatalogCore.loadItemCatalog(emptyDir);
     assert.equal(fallback1.source, 'fallback');
     assert.ok(fallback1.totalCount >= 8);
-    assert.equal(fallback1.specialItemIds.length, 5);
-    assert.equal(fallback1.normalItemIds.length, fallback1.totalCount - 5);
+    assert.equal(fallback1.specialItemIds.length, 6);
+    assert.equal(fallback1.normalItemIds.length, fallback1.totalCount - 6);
     assert.equal(itemCatalogCore.getItemById(fallback1, 515), null);
     const fbGift = itemCatalogCore.getMysteryGiftSpriteMeta(fallback1);
     assert.equal(fbGift.id, 515);
     assert.equal(fbGift.atlas_x, 992);
     assert.equal(fbGift.atlas_y, 480);
-    for (const reqId of [416, 3, 221, 104, 418]) {
+    for (const reqId of [416, 3, 221, 104, 418, 330]) {
       assert.ok(itemCatalogCore.getItemById(fallback1, reqId), `fallback missing #${reqId}`);
       assert.equal(fallback1.normalItemSet.has(reqId), false);
     }

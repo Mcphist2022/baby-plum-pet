@@ -34,6 +34,7 @@ test('DEFAULT_CONFIG 与 data/config.default.json 一致，且 schema_version �
     coin_drop_enabled: true,
     position: null,
     skin: 'classic',
+    disabled_interactive_ids: [],
     economy: DEFAULT_ECONOMY,
     basement: DEFAULT_BASEMENT,
   });
@@ -67,6 +68,7 @@ test('save 强制写入 schema_version: 1、补齐默认值并丢弃未知字段
     coin_drop_enabled: true,
     position: { x: 120, y: 240 },
     skin: 'classic',
+    disabled_interactive_ids: [],
     economy: DEFAULT_ECONOMY,
     basement: DEFAULT_BASEMENT,
   });
@@ -99,6 +101,7 @@ test('读取部分配置时合并默认值，类型错误回退默认值，schem
     coin_drop_enabled: true,
     position: { x: 10, y: 20 },
     skin: 'classic',
+    disabled_interactive_ids: [],
     economy: DEFAULT_ECONOMY,
     basement: DEFAULT_BASEMENT,
   });
@@ -115,6 +118,7 @@ test('读取部分配置时合并默认值，类型错误回退默认值，schem
     coin_drop_enabled: true,
     position: null,
     skin: 'classic',
+    disabled_interactive_ids: [],
     economy: DEFAULT_ECONOMY,
     basement: DEFAULT_BASEMENT,
   });
@@ -132,6 +136,7 @@ test('读取部分配置时合并默认值，类型错误回退默认值，schem
     coin_drop_enabled: true,
     position: null,
     skin: 'classic',
+    disabled_interactive_ids: [],
     economy: DEFAULT_ECONOMY,
     basement: DEFAULT_BASEMENT,
   });
@@ -163,6 +168,7 @@ test('update 保留未修改字段并持久化，非法补丁字段不破坏已�
     coin_drop_enabled: true,
     position: { x: 1, y: 2 },
     skin: 'classic',
+    disabled_interactive_ids: [],
     economy: DEFAULT_ECONOMY,
     basement: DEFAULT_BASEMENT,
   });
@@ -196,6 +202,7 @@ test('update 在损坏配置上可用、强制 schema_version: 1、支持 positi
     coin_drop_enabled: true,
     position: { x: 10, y: 20 },
     skin: 'classic',
+    disabled_interactive_ids: [],
     economy: DEFAULT_ECONOMY,
     basement: DEFAULT_BASEMENT,
   });
@@ -228,6 +235,7 @@ test('update 与 normalizeConfig 对 Schema 外键及危险键做纵深防御', 
     coin_drop_enabled: true,
     position: null,
     skin: 'classic',
+    disabled_interactive_ids: [],
     economy: DEFAULT_ECONOMY,
     basement: DEFAULT_BASEMENT,
   });
@@ -355,6 +363,7 @@ test('localStorage 风格适配器按前缀读写并支持完整存取', () => {
     coin_drop_enabled: true,
     position: { x: 50, y: 60 },
     skin: 'classic',
+    disabled_interactive_ids: [],
     economy: DEFAULT_ECONOMY,
     basement: DEFAULT_BASEMENT,
   });
