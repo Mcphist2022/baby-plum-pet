@@ -296,6 +296,7 @@ body {
 }
 
 .tab-item {
+  position: relative;
   border: none;
   background: transparent;
   padding: 0 4px 0 2px;
@@ -306,6 +307,20 @@ body {
   cursor: pointer;
   text-align: left;
   transition: transform 90ms ease;
+}
+
+.settings-update-dot {
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+  margin-left: 3px;
+  margin-top: 0;
+  align-self: center;
+  background-color: #d62828;
+  border: 1px solid #2b2420;
+  box-shadow: 1px 1px 0 rgba(43, 36, 32, 0.25);
+  display: inline-block;
+  pointer-events: none;
 }
 
 .tab-item:nth-of-type(1) {
@@ -835,7 +850,7 @@ html.no-paper-sprites .stage-sheet {
 
 /* ==================== 4. 系统设置（原版选项纸面：浓淡对比 开/关 + Adjustor1 竖杠） ==================== */
 .settings-list {
-  gap: 4px;
+  gap: 2px;
   padding: 2px 2px 2px 1px;
 }
 
@@ -873,6 +888,12 @@ html.no-paper-sprites .stage-sheet {
   transform: scale(0.96);
 }
 
+.update-action-btn:disabled {
+  opacity: 0.58;
+  cursor: default;
+  transform: none;
+}
+
 .adjustor-wrap {
   display: inline-flex;
   align-items: center;
@@ -898,7 +919,7 @@ html.no-paper-sprites .stage-sheet {
 }
 
 .settings-footer {
-  margin-top: 3px;
+  margin-top: 1px;
   display: flex;
   align-items: center;
   justify-content: space-between;

@@ -31,8 +31,10 @@ const {
   globalShortcut,
   ipcMain,
   nativeImage,
+  net,
   powerMonitor,
   screen,
+  shell,
 } = require('electron');
 
 // 保持 GPU 硬件加速开启（60 FPS + 低 CPU），配合 WS_EX_TOOLWINDOW + focusable:false
@@ -76,6 +78,7 @@ const {
   DSH_DEFAULT_PORT,
   createDshLoopbackServer,
 } = require('./src/services/agent_quota.js');
+const { UpdateService, DEFAULT_RELEASE_URL } = require('./src/services/updater.js');
 
 const VALID_SCALES = Object.freeze([1, 1.5, 2, 3]);
 const VALID_SKINS = Object.freeze(['classic', 'delirium', 'fruity', 'delirium_fruity']);
@@ -126,6 +129,9 @@ const CHANNELS = Object.freeze({
   BASEMENT_TRIGGER_DICE: 'baby-plum:basement-trigger-dice',
   BASEMENT_CLOSE_DICE: 'baby-plum:basement-close-dice',
   BASEMENT_QUERY_COLLECTION: 'baby-plum:basement-query-collection',
+  UPDATE_GET_STATE: 'baby-plum:update-get-state',
+  UPDATE_CHECK: 'baby-plum:update-check',
+  UPDATE_ACTION: 'baby-plum:update-action',
 });
 
 const PANEL_WIDTH = 496;
@@ -256,6 +262,8 @@ let configStorage = null;
 let latestConfigCache = null;
 let latestPanelState = null;
 let latestCareNotice = null;
+let updateService = null;
+let unsubscribeUpdateService = null;
 
 function readPackageVersion() {
   try {
@@ -2675,6 +2683,45 @@ function handlePowerResume() {
 
 // ======================== 独立多标签暗色控制面板（方案 A） ========================
 
+function getDefaultUpdateState() {
+  return {
+    status: 'idle',
+    currentVersion: APP_VERSION,
+    latestVersion: null,
+    hasUpdate: false,
+    percent: 0,
+    releaseUrl: DEFAULT_RELEASE_URL,
+    canAutoInstall: false,
+    errorCode: null,
+  };
+}
+
+function ensureUpdateService() {
+  if (updateService) return updateService;
+  updateService = new UpdateService({
+    currentVersion: APP_VERSION,
+    app,
+    net,
+    shell,
+    resourcesPath:
+      typeof process.resourcesPath === 'string' && process.resourcesPath.length > 0
+        ? process.resourcesPath
+        : null,
+    env: process.env,
+  });
+  unsubscribeUpdateService = updateService.onStateChange(() => {
+    if (!isQuitting) {
+      pushPanelStateToWindow();
+    }
+  });
+  return updateService;
+}
+
+function getUpdateStateSnapshot() {
+  if (updateService) return updateService.getState();
+  return getDefaultUpdateState();
+}
+
 function buildDefaultPanelState() {
   const cfg = latestConfigCache || loadUserConfig();
   const nowMs = Date.now();
@@ -2692,6 +2739,7 @@ function buildDefaultPanelState() {
     economy: economyCore.buildEconomyView(cfg.economy, nowMs, getEconomyConfig()),
     basement: getBasementViewSnapshot(nowMs),
     careNotice: latestCareNotice,
+    updateState: getUpdateStateSnapshot(),
     hudVisible: false,
     petState: 'idle',
     stateLabel: 'IDLE',
@@ -2737,6 +2785,7 @@ function getPanelStateSnapshot() {
     economy: economyCore.buildEconomyView(cfg.economy, nowMs, getEconomyConfig()),
     basement: getBasementViewSnapshot(nowMs),
     careNotice: latestCareNotice,
+    updateState: getUpdateStateSnapshot(),
     version: APP_VERSION,
   });
 }
@@ -3095,49 +3144,208 @@ function popupNativeContextMenu(descriptor, deps = null) {
   }
 }
 
-function rebuildTrayMenu(spared = isTraySpared, muted = isTrayMuted) {
-  isTraySpared = Boolean(spared);
-  isTrayMuted = Boolean(muted);
-  if (!tray || tray.isDestroyed()) return;
+function resolveUserRawAssetsDir(deps = null) {
+  const env = deps && deps.env ? deps.env : process.env;
+  const appApi = deps && 'app' in deps ? deps.app : app;
+  const rootDir = deps && typeof deps.appRootDir === 'string' ? deps.appRootDir : __dirname;
+
+  if (env && typeof env.BABY_PLUM_DATA_DIR === 'string' && env.BABY_PLUM_DATA_DIR.trim().length > 0) {
+    return path.join(path.resolve(env.BABY_PLUM_DATA_DIR.trim()), 'assets', 'raw');
+  }
+  if (appApi && typeof appApi.getPath === 'function') {
+    try {
+      const userDataDir = appApi.getPath('userData');
+      if (typeof userDataDir === 'string' && userDataDir.trim().length > 0) {
+        return path.join(path.resolve(userDataDir.trim()), 'assets', 'raw');
+      }
+    } catch (_error) {
+      /* 回退应用目录 */
+    }
+  }
+  return path.join(rootDir, 'assets', 'raw');
+}
+
+function openExternalRawAssetsDir(deps = null) {
+  const fsApi = deps && deps.fs ? deps.fs : fs;
+  const shellApi = deps && 'shell' in deps ? deps.shell : shell;
+  const rawDir = resolveUserRawAssetsDir(deps);
+  try {
+    fsApi.mkdirSync(rawDir, { recursive: true });
+  } catch (error) {
+    console.warn('[main] 创建外置素材目录失败:', error);
+    return { ok: false, dir: rawDir, reason: 'mkdir_failed' };
+  }
+  if (!shellApi || typeof shellApi.openPath !== 'function') {
+    return { ok: false, dir: rawDir, reason: 'shell_unavailable' };
+  }
+  try {
+    const res = shellApi.openPath(rawDir);
+    if (res && typeof res.catch === 'function') {
+      res.catch((err) => console.warn('[main] 打开外置素材目录失败:', err));
+    }
+    return { ok: true, dir: rawDir };
+  } catch (error) {
+    console.warn('[main] 打开外置素材目录失败:', error);
+    return { ok: false, dir: rawDir, reason: 'open_failed' };
+  }
+}
+
+function createDesktopShortcut(deps = null) {
+  const platform = deps && typeof deps.platform === 'string' ? deps.platform : process.platform;
+  if (platform !== 'win32') {
+    return { ok: false, reason: 'non_windows' };
+  }
+  const appApi = deps && 'app' in deps ? deps.app : app;
+  const shellApi = deps && 'shell' in deps ? deps.shell : shell;
+  const fsApi = deps && deps.fs ? deps.fs : fs;
+  const rootDir = deps && typeof deps.appRootDir === 'string' ? deps.appRootDir : __dirname;
+  const execPath = deps && typeof deps.execPath === 'string' ? deps.execPath : process.execPath;
+  const resourcesPath =
+    deps && 'resourcesPath' in deps
+      ? deps.resourcesPath
+      : typeof process.resourcesPath === 'string' && process.resourcesPath.length > 0
+      ? process.resourcesPath
+      : null;
+
+  if (!shellApi || typeof shellApi.writeShortcutLink !== 'function') {
+    return { ok: false, reason: 'unsupported' };
+  }
+  if (!appApi || typeof appApi.getPath !== 'function') {
+    return { ok: false, reason: 'no_desktop_dir' };
+  }
+
+  let desktopDir;
+  try {
+    desktopDir = appApi.getPath('desktop');
+  } catch (_error) {
+    desktopDir = '';
+  }
+  if (typeof desktopDir !== 'string' || desktopDir.trim().length === 0) {
+    return { ok: false, reason: 'no_desktop_dir' };
+  }
+
+  const isPackaged = Boolean(appApi.isPackaged);
+  const shortcutPath = path.join(desktopDir, '糖梅宝宝桌宠.lnk');
+
+  const iconCandidates = [path.join(rootDir, 'build', 'icon.ico')];
+  if (typeof resourcesPath === 'string' && resourcesPath.trim().length > 0) {
+    iconCandidates.push(path.join(resourcesPath, 'icon.ico'));
+  }
+  let iconPath = execPath;
+  for (let i = 0; i < iconCandidates.length; i += 1) {
+    try {
+      if (fsApi.existsSync(iconCandidates[i]) && fsApi.statSync(iconCandidates[i]).isFile()) {
+        iconPath = iconCandidates[i];
+        break;
+      }
+    } catch (_error) {
+      /* 忽略单次图标探测异常 */
+    }
+  }
+
+  const options = {
+    target: execPath,
+    cwd: isPackaged ? path.dirname(execPath) : rootDir,
+    description: '糖梅宝宝桌宠',
+    icon: iconPath,
+    iconIndex: 0,
+  };
+  if (!isPackaged) {
+    options.args = `"${rootDir}"`;
+  }
+
+  try {
+    const ok = Boolean(shellApi.writeShortcutLink(shortcutPath, 'replace', options));
+    return { ok, shortcutPath, options };
+  } catch (error) {
+    console.warn('[main] 创建桌面快捷方式失败:', error);
+    return { ok: false, shortcutPath, reason: 'write_failed' };
+  }
+}
+
+function buildTrayMenuTemplate(options = {}) {
+  const spared = Boolean(options.spared);
+  const muted = Boolean(options.muted);
+  const platform = typeof options.platform === 'string' ? options.platform : process.platform;
+  const onOpenPanel = typeof options.onOpenPanel === 'function' ? options.onOpenPanel : () => openPanelWindow(null);
+  const onSummon = typeof options.onSummon === 'function' ? options.onSummon : () => sendContextAction('flute:summon', null);
+  const onResetPosition =
+    typeof options.onResetPosition === 'function'
+      ? options.onResetPosition
+      : () => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send(CHANNELS.RESET_POSITION, { timestamp: Date.now() });
+          }
+        };
+  const onMuteToggle =
+    typeof options.onMuteToggle === 'function'
+      ? options.onMuteToggle
+      : (checked) => sendContextAction('mute:set', Boolean(checked));
+  const onOpenRawDir =
+    typeof options.onOpenRawDir === 'function' ? options.onOpenRawDir : () => openExternalRawAssetsDir();
+  const onCreateShortcut =
+    typeof options.onCreateShortcut === 'function' ? options.onCreateShortcut : () => createDesktopShortcut();
+  const onQuit = typeof options.onQuit === 'function' ? options.onQuit : () => quitCleanly();
 
   const items = [
     {
       label: '打开控制面板',
-      click: () => openPanelWindow(null),
+      click: () => onOpenPanel(),
     },
   ];
 
-  if (isTraySpared) {
+  if (spared) {
     items.push({
       label: '吹响溜溜笛（召回）',
-      click: () => sendContextAction('flute:summon', null),
+      click: () => onSummon(),
     });
   }
 
   items.push(
     {
       label: '重置位置到屏幕中央',
-      click: () => {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send(CHANNELS.RESET_POSITION, { timestamp: Date.now() });
-        }
-      },
+      click: () => onResetPosition(),
     },
     {
       label: '静音',
       type: 'checkbox',
-      checked: isTrayMuted,
-      click: (item) => sendContextAction('mute:set', Boolean(item.checked)),
+      checked: muted,
+      click: (item) => onMuteToggle(Boolean(item && item.checked)),
     },
     { type: 'separator' },
     {
-      label: '退出',
-      click: () => {
-        quitCleanly();
-      },
+      label: '打开素材目录',
+      click: () => onOpenRawDir(),
     }
   );
 
+  if (platform === 'win32') {
+    items.push({
+      label: '创建桌面快捷方式',
+      click: () => onCreateShortcut(),
+    });
+  }
+
+  items.push(
+    { type: 'separator' },
+    {
+      label: '退出',
+      click: () => onQuit(),
+    }
+  );
+
+  return items;
+}
+
+function rebuildTrayMenu(spared = isTraySpared, muted = isTrayMuted) {
+  isTraySpared = Boolean(spared);
+  isTrayMuted = Boolean(muted);
+  if (!tray || tray.isDestroyed()) return;
+
+  const items = buildTrayMenuTemplate({
+    spared: isTraySpared,
+    muted: isTrayMuted,
+  });
   tray.setContextMenu(Menu.buildFromTemplate(items));
 }
 
@@ -3495,6 +3703,11 @@ function registerIpcHandlers() {
   ipcMain.handle(CHANNELS.PANEL_GET_STATE, () => getPanelStateSnapshot());
   ipcMain.handle(CHANNELS.PANEL_GET_ASSETS, () => loadAssetBundleOnce());
 
+  // 双引擎版本更新 IPC 通道
+  ipcMain.handle(CHANNELS.UPDATE_GET_STATE, () => getUpdateStateSnapshot());
+  ipcMain.handle(CHANNELS.UPDATE_CHECK, () => ensureUpdateService().checkForUpdates({ silent: false }));
+  ipcMain.handle(CHANNELS.UPDATE_ACTION, () => ensureUpdateService().triggerUpdateAction());
+
   ipcMain.on(CHANNELS.PANEL_COMMAND, (_event, payload) => {
     handlePanelCommandPayload(payload, {
       handleCareCheckin: handleCareCheckinInMain,
@@ -3571,6 +3784,22 @@ function cleanupResources() {
   stopParchmentOutsideClickMonitor();
   clearPanelBlurRecheckTimer();
   stopDshLoopbackServer();
+  if (unsubscribeUpdateService) {
+    try {
+      unsubscribeUpdateService();
+    } catch (_error) {
+      /* 忽略 */
+    }
+    unsubscribeUpdateService = null;
+  }
+  if (updateService) {
+    try {
+      updateService.dispose();
+    } catch (_error) {
+      /* 忽略 */
+    }
+    updateService = null;
+  }
   isParchmentVisible = false;
   isContextMenuOpen = false;
   if (quitFallbackTimer !== null) {
@@ -3720,6 +3949,7 @@ bootstrapSingleInstance({
       createPanelWindow();
       createTray();
       registerGlobalHotkeys();
+      ensureUpdateService().scheduleStartupCheck();
 
       // 打包态启动后非阻塞异步沉淀随包素材至用户外置目录（不阻塞窗口与首帧）
       if (app && app.isPackaged && typeof process.resourcesPath === 'string' && process.resourcesPath.length > 0) {
@@ -3812,6 +4042,10 @@ module.exports = {
   migrateLegacyExeConfigIfNeeded,
   resolveExternalRawBaseDir,
   getRawAssetResolveOptions,
+  resolveUserRawAssetsDir,
+  openExternalRawAssetsDir,
+  createDesktopShortcut,
+  buildTrayMenuTemplate,
   bootstrapSingleInstance,
   sanitizeDisabledInteractiveIds,
   sanitizeBusinessConfig,

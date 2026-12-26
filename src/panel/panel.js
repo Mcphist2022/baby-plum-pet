@@ -21,9 +21,93 @@
     reward: '#5e534a',
     mutedOff: '#8a7e75',
     accent: '#7d2922',
+    updateRed: '#c82828',
     xpFill: '#3a312c',
     xpEmpty: '#c2b8ae',
   });
+
+  function resolveUpdateActionUi(updateState, options = {}) {
+    const upd = updateState && typeof updateState === 'object' ? updateState : {};
+    const status = typeof upd.status === 'string' ? upd.status : 'idle';
+    const hasUpdate = Boolean(upd.hasUpdate);
+    const latestVersion = typeof upd.latestVersion === 'string' && upd.latestVersion.trim().length > 0
+      ? upd.latestVersion.trim().replace(/^v/i, '')
+      : '';
+    const percent = Number.isFinite(upd.percent) ? Math.max(0, Math.min(100, Math.round(upd.percent))) : 0;
+    const showUpToDateBrief = Boolean(options && options.showUpToDateBrief);
+
+    if (status === 'checking') {
+      return {
+        label: '检查中...',
+        color: PANEL_INK.mutedOff,
+        disabled: true,
+        showDot: hasUpdate,
+        ariaLabel: '正在检查更新',
+      };
+    }
+    if (status === 'available') {
+      const label = latestVersion ? `更新 v${latestVersion}` : '发现新版本';
+      return {
+        label,
+        color: PANEL_INK.updateRed,
+        disabled: false,
+        showDot: true,
+        ariaLabel: latestVersion ? `立即更新到 v${latestVersion}` : '立即更新',
+      };
+    }
+    if (status === 'downloading') {
+      return {
+        label: `下载 ${percent}%`,
+        color: PANEL_INK.accent,
+        disabled: true,
+        showDot: true,
+        ariaLabel: `正在下载更新 ${percent}%`,
+      };
+    }
+    if (status === 'downloaded') {
+      return {
+        label: '重启安装',
+        color: PANEL_INK.updateRed,
+        disabled: false,
+        showDot: true,
+        ariaLabel: '重启并安装新版本',
+      };
+    }
+    if (status === 'error') {
+      if (hasUpdate) {
+        return {
+          label: '打开下载页',
+          color: PANEL_INK.accent,
+          disabled: false,
+          showDot: true,
+          ariaLabel: '打开发布页手动下载更新',
+        };
+      }
+      return {
+        label: '重试检查',
+        color: PANEL_INK.secondary,
+        disabled: false,
+        showDot: false,
+        ariaLabel: '重试检查更新',
+      };
+    }
+    if (status === 'up-to-date') {
+      return {
+        label: showUpToDateBrief ? '已是最新' : '检查更新',
+        color: showUpToDateBrief ? PANEL_INK.secondary : PANEL_INK.primary,
+        disabled: false,
+        showDot: false,
+        ariaLabel: '检查更新',
+      };
+    }
+    return {
+      label: '检查更新',
+      color: PANEL_INK.primary,
+      disabled: false,
+      showDot: false,
+      ariaLabel: '检查更新',
+    };
+  }
 
   const STATE_BADGE_MAP = Object.freeze({
     IDLE: '待机中',
@@ -478,6 +562,9 @@
     const bmToggleCoinDrop = document.getElementById('bm-toggle-coin-drop');
     const hudSwitchBtn = document.getElementById('toggle-hud');
     const bmToggleHud = document.getElementById('bm-toggle-hud');
+    const settingsUpdateDotEl = document.getElementById('settings-update-dot');
+    const updateActionBtn = document.getElementById('btn-update-action');
+    const bmUpdateAction = document.getElementById('bm-update-action');
     const bmAppVersion = document.getElementById('bm-app-version');
     const safeQuitBtn = document.getElementById('btn-safe-quit');
 
@@ -622,6 +709,16 @@
       fluteVisible: false,
       petInteractive: true,
       version: '1.0.0',
+      updateState: {
+        status: 'idle',
+        currentVersion: '1.0.0',
+        latestVersion: null,
+        hasUpdate: false,
+        percent: 0,
+        releaseUrl: 'https://github.com/Mcphist2022/baby-plum-pet/releases/latest',
+        canAutoInstall: false,
+        errorCode: null,
+      },
       pomodoro: {
         running: false,
         mode: null,
@@ -1092,6 +1189,52 @@
     }
 
     let lastFeedFailNoticeTs = 0;
+    let upToDateDisplayUntil = 0;
+    let upToDateResetTimer = null;
+    let lastUpdateStatus = 'idle';
+    let lastUpdateBtnText = '检查更新';
+
+    function renderUpdateUi() {
+      const upd = state.updateState && typeof state.updateState === 'object' ? state.updateState : {};
+      const curStatus = typeof upd.status === 'string' ? upd.status : 'idle';
+      if (curStatus === 'up-to-date' && lastUpdateStatus === 'checking') {
+        upToDateDisplayUntil = Date.now() + 4000;
+        if (upToDateResetTimer !== null) {
+          window.clearTimeout(upToDateResetTimer);
+        }
+        upToDateResetTimer = window.setTimeout(() => {
+          upToDateResetTimer = null;
+          renderUpdateUi();
+        }, 4100);
+      } else if (curStatus !== 'up-to-date') {
+        upToDateDisplayUntil = 0;
+        if (upToDateResetTimer !== null) {
+          window.clearTimeout(upToDateResetTimer);
+          upToDateResetTimer = null;
+        }
+      }
+      lastUpdateStatus = curStatus;
+
+      const showUpToDateBrief = curStatus === 'up-to-date' && Date.now() < upToDateDisplayUntil;
+      const ui = resolveUpdateActionUi(upd, { showUpToDateBrief });
+      const dotVisible = Boolean(upd && upd.hasUpdate === true);
+      lastUpdateBtnText = ui.label;
+
+      if (settingsUpdateDotEl) {
+        settingsUpdateDotEl.classList.toggle('hidden', !dotVisible);
+      }
+      if (updateActionBtn) {
+        updateActionBtn.disabled = Boolean(ui.disabled);
+        updateActionBtn.setAttribute('aria-label', ui.ariaLabel);
+        updateActionBtn.title = ui.ariaLabel;
+      }
+      paintBmText(bmUpdateAction, ui.label, {
+        scale: 0.72,
+        color: ui.color,
+        jitter: 'handwritten',
+        seed: `update-action:${curStatus}:${ui.label}`,
+      });
+    }
 
     // 5. 渲染只读状态快照
     function renderState() {
@@ -1363,6 +1506,7 @@
       applyBareToggleUi(tearsSwitchBtn, bmToggleTears, state.tearsEnabled !== false, 'tears');
       applyBareToggleUi(coinDropSwitchBtn, bmToggleCoinDrop, state.coinDropEnabled !== false, 'coin-drop');
       applyBareToggleUi(hudSwitchBtn, bmToggleHud, Boolean(state.hudVisible), 'hud');
+      renderUpdateUi();
 
       paintBmText(bmAppVersion, `版本 v${state.version || '0.1.0'}`, {
         scale: 0.58,
@@ -3509,6 +3653,37 @@
       });
     }
 
+    if (updateActionBtn) {
+      updateActionBtn.addEventListener('click', () => {
+        if (updateActionBtn.disabled || !bridge) return;
+        const upd = state.updateState && typeof state.updateState === 'object' ? state.updateState : {};
+        const curStatus = typeof upd.status === 'string' ? upd.status : 'idle';
+        if (curStatus === 'checking' || curStatus === 'downloading') return;
+        playUiSfx('beep');
+        const shouldTriggerAction =
+          curStatus === 'available' ||
+          curStatus === 'downloaded' ||
+          (curStatus === 'error' && Boolean(upd.hasUpdate));
+        const promise = shouldTriggerAction
+          ? typeof bridge.triggerUpdateAction === 'function'
+            ? bridge.triggerUpdateAction()
+            : Promise.resolve(null)
+          : typeof bridge.checkForUpdates === 'function'
+          ? bridge.checkForUpdates()
+          : Promise.resolve(null);
+        promise
+          .then((res) => {
+            if (!res || typeof res !== 'object') return;
+            const nextUpd = res.state && typeof res.state === 'object' ? res.state : res;
+            if (typeof nextUpd.status === 'string') {
+              state.updateState = Object.assign({}, state.updateState, nextUpd);
+              renderUpdateUi();
+            }
+          })
+          .catch(() => {});
+      });
+    }
+
     if (safeQuitBtn) {
       safeQuitBtn.addEventListener('click', () => {
         playUiSfx('beep');
@@ -3533,6 +3708,16 @@
       getBmFontStatus: () => (bmfont ? bmfont.getStatus() : null),
       getActiveTab: () => activeTabId,
       switchTab,
+      getUpdateState: () => Object.assign({}, state.updateState),
+      getUpdateUi: () => ({
+        dotVisible: settingsUpdateDotEl ? !settingsUpdateDotEl.classList.contains('hidden') : false,
+        buttonText: lastUpdateBtnText,
+        buttonDisabled: updateActionBtn ? Boolean(updateActionBtn.disabled) : false,
+      }),
+      checkForUpdates: () =>
+        bridge && typeof bridge.checkForUpdates === 'function' ? bridge.checkForUpdates() : Promise.resolve(null),
+      triggerUpdateAction: () =>
+        bridge && typeof bridge.triggerUpdateAction === 'function' ? bridge.triggerUpdateAction() : Promise.resolve(null),
       getBasementStage: () => basementStage,
       getBasementDoorRoom: () => basementDoorRoom,
       getCodexState: () => ({
@@ -3605,6 +3790,12 @@
     updateCustomRewardPreview();
     renderState();
     window.requestAnimationFrame(drawAvatarFrame);
+  }
+
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = {
+      resolveUpdateActionUi,
+    };
   }
 
   if (typeof document !== 'undefined') {

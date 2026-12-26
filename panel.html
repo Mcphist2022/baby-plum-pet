@@ -110,6 +110,7 @@
             >
               <span class="cursor-icon" aria-hidden="true"></span>
               <canvas class="bm-canvas tab-bm" data-tab-label="设置" aria-hidden="true"></canvas>
+              <span id="settings-update-dot" class="settings-update-dot hidden" aria-hidden="true"></span>
             </button>
             <span class="paper-pin pin-nav" aria-hidden="true"></span>
           </nav>
@@ -581,6 +582,17 @@
                     <button id="toggle-hud" class="bare-toggle" type="button" role="switch" aria-checked="false" aria-label="F9 调试 HUD">
                       <span class="toggle-cursor" aria-hidden="true"></span>
                       <canvas id="bm-toggle-hud" class="bm-canvas"></canvas>
+                    </button>
+                  </div>
+
+                  <div class="setting-row">
+                    <span class="setting-label">
+                      <span class="row-cursor" aria-hidden="true"></span>
+                      <canvas class="bm-canvas" data-bm-static="版本更新" data-bm-scale="0.78" data-bm-jitter="handwritten"></canvas>
+                    </span>
+                    <button id="btn-update-action" class="bare-toggle update-action-btn" type="button" aria-label="检查更新">
+                      <span class="toggle-cursor" aria-hidden="true"></span>
+                      <canvas id="bm-update-action" class="bm-canvas"></canvas>
                     </button>
                   </div>
                 </div>

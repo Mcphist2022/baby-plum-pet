@@ -1,0 +1,648 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const EventEmitter = require('node:events');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+
+const updaterMod = require('../src/services/updater.js');
+const mainMod = require('../main.js');
+const panelMod = require('../src/panel/panel.js');
+
+const ROOT = path.resolve(__dirname, '..');
+
+function makeTempDir(prefix) {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function startMockHttpServer(handler) {
+  return new Promise((resolve, reject) => {
+    const server = http.createServer(handler);
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      resolve({
+        server,
+        port: addr.port,
+        url: `http://127.0.0.1:${addr.port}/releases/latest`,
+        close: () =>
+          new Promise((done) => {
+            if (typeof server.closeAllConnections === 'function') {
+              server.closeAllConnections();
+            }
+            server.close(() => done());
+          }),
+      });
+    });
+  });
+}
+
+test('M6-B1 compareSemver / parseSemver 边界校验（v 前缀、主次修订、忽略 prerelease、非法字符串）与 Release URL 白名单', () => {
+  assert.deepEqual(updaterMod.parseSemver('v1.0.1'), {
+    major: 1,
+    minor: 0,
+    patch: 1,
+    normalized: '1.0.1',
+  });
+  assert.deepEqual(updaterMod.parseSemver('V2.3.4-beta.1+build42'), {
+    major: 2,
+    minor: 3,
+    patch: 4,
+    normalized: '2.3.4',
+  });
+  assert.deepEqual(updaterMod.parseSemver('1.2'), {
+    major: 1,
+    minor: 2,
+    patch: 0,
+    normalized: '1.2.0',
+  });
+
+  // 严格大小比较
+  assert.equal(updaterMod.compareSemver('v1.0.1', '1.0.0'), 1);
+  assert.equal(updaterMod.compareSemver('1.0.0', 'v1.0.1'), -1);
+  assert.equal(updaterMod.compareSemver('1.10.0', '1.2.9'), 1);
+  assert.equal(updaterMod.compareSemver('2.0.0', '1.99.99'), 1);
+  assert.equal(updaterMod.compareSemver('v1.0.0', '1.0.0'), 0);
+  // 忽略 prerelease / build 后缀仅比较主/次/修订号
+  assert.equal(updaterMod.compareSemver('v1.0.1-rc.2', '1.0.1'), 0);
+  assert.equal(updaterMod.compareSemver('v1.0.2-alpha.1', '1.0.1'), 1);
+
+  // 非法字符串返回 null，绝不误判为有更新
+  for (const bad of ['', '   ', 'v', 'abc', '1.2.3.4', '1.a.0', 'v1..0', null, undefined, 123]) {
+    assert.equal(updaterMod.parseSemver(bad), null, `parseSemver should reject ${String(bad)}`);
+    assert.equal(updaterMod.compareSemver(bad, '1.0.0'), null, `compareSemver should reject ${String(bad)}`);
+    assert.equal(updaterMod.compareSemver('1.0.0', bad), null);
+  }
+
+  // 安全 Release URL 白名单
+  assert.equal(
+    updaterMod.isAllowedReleaseUrl('https://github.com/Mcphist2022/baby-plum-pet/releases/tag/v1.0.1'),
+    true
+  );
+  assert.equal(
+    updaterMod.isAllowedReleaseUrl('https://github.com/mcphist2022/baby-plum-pet/releases/latest'),
+    true
+  );
+  for (const unsafeUrl of [
+    'http://github.com/Mcphist2022/baby-plum-pet/releases/latest',
+    'https://evil.example.com/Mcphist2022/baby-plum-pet/releases/latest',
+    'https://github.com/other/repo/releases/latest',
+    'javascript:alert(1)',
+    'file:///C:/Windows/cmd.exe',
+    '',
+    null,
+  ]) {
+    assert.equal(updaterMod.isAllowedReleaseUrl(unsafeUrl), false, `must reject unsafe url: ${String(unsafeUrl)}`);
+    assert.equal(updaterMod.sanitizeReleaseUrl(unsafeUrl), updaterMod.DEFAULT_RELEASE_URL);
+  }
+});
+
+test('M6-B2 GitHub Releases API 真实 HTTP 解析 + 404 / 限流 / 超时 / 断网 / 草稿静默兜底', async () => {
+  let mode = 'available';
+  let capturedUA = '';
+  const mock = await startMockHttpServer((req, res) => {
+    capturedUA = req.headers['user-agent'] || '';
+    if (mode === 'available') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          tag_name: 'v1.0.1',
+          html_url: 'https://github.com/Mcphist2022/baby-plum-pet/releases/tag/v1.0.1',
+        })
+      );
+      return;
+    }
+    if (mode === 'same') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          tag_name: 'v1.0.0',
+          html_url: 'https://github.com/Mcphist2022/baby-plum-pet/releases/tag/v1.0.0',
+        })
+      );
+      return;
+    }
+    if (mode === 'draft') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          tag_name: 'v2.0.0',
+          draft: true,
+          html_url: 'https://github.com/Mcphist2022/baby-plum-pet/releases/tag/v2.0.0',
+        })
+      );
+      return;
+    }
+    if (mode === 'unsafe_url') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          tag_name: 'v1.0.2',
+          html_url: 'https://evil.example.com/phishing',
+        })
+      );
+      return;
+    }
+    if (mode === '404') {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ message: 'Not Found' }));
+      return;
+    }
+    if (mode === '403') {
+      res.writeHead(403, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ message: 'API rate limit exceeded' }));
+      return;
+    }
+    if (mode === '500') {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ message: 'Internal Server Error' }));
+      return;
+    }
+    if (mode === 'timeout') {
+      // 故意不回复，触发客户端 timeout
+      return;
+    }
+  });
+
+  try {
+    const openedUrls = [];
+    const svc = new updaterMod.UpdateService({
+      currentVersion: '1.0.0',
+      app: { isPackaged: false },
+      shell: {
+        openExternal: async (u) => {
+          openedUrls.push(u);
+        },
+      },
+      env: { BABY_PLUM_UPDATE_API_URL: mock.url },
+      timeoutMs: 180,
+    });
+
+    // 1. 发现 v1.0.1 且携带正确 User-Agent
+    const s1 = await svc.checkForUpdates();
+    assert.equal(capturedUA, 'baby-plum-pet/1.0.0');
+    assert.equal(s1.status, 'available');
+    assert.equal(s1.hasUpdate, true);
+    assert.equal(s1.latestVersion, '1.0.1');
+    assert.equal(s1.releaseUrl, 'https://github.com/Mcphist2022/baby-plum-pet/releases/tag/v1.0.1');
+    assert.equal(s1.canAutoInstall, false);
+
+    // 未打包态点击更新 -> 安全校验后 openExternal 打开 Release 页
+    const act = await svc.triggerUpdateAction();
+    assert.equal(act.ok, true);
+    assert.equal(act.action, 'open_external');
+    assert.deepEqual(openedUrls, ['https://github.com/Mcphist2022/baby-plum-pet/releases/tag/v1.0.1']);
+
+    // 2. 跨站恶意 html_url 自动回退 DEFAULT_RELEASE_URL
+    mode = 'unsafe_url';
+    const sUnsafe = await svc.checkForUpdates();
+    assert.equal(sUnsafe.status, 'available');
+    assert.equal(sUnsafe.latestVersion, '1.0.2');
+    assert.equal(sUnsafe.releaseUrl, updaterMod.DEFAULT_RELEASE_URL);
+
+    // 3. 切回同版本 v1.0.0 -> up-to-date 且红点关闭
+    mode = 'same';
+    const s2 = await svc.checkForUpdates();
+    assert.equal(s2.status, 'up-to-date');
+    assert.equal(s2.hasUpdate, false);
+
+    // 4. 草稿版本忽略
+    mode = 'draft';
+    const sDraft = await svc.checkForUpdates();
+    assert.equal(sDraft.hasUpdate, false);
+    assert.equal(sDraft.status, 'up-to-date');
+
+    // 5. 404（尚无 Release）：优雅归为 up-to-date（非 error、无红点、按钮显示检查更新/已是最新）
+    mode = '404';
+    const s404Manual = await svc.checkForUpdates({ silent: false });
+    assert.equal(s404Manual.status, 'up-to-date');
+    assert.equal(s404Manual.hasUpdate, false);
+    assert.equal(s404Manual.errorCode, null);
+
+    const s404Silent = await svc.checkForUpdates({ silent: true });
+    assert.equal(s404Silent.status, 'up-to-date');
+    assert.equal(s404Silent.hasUpdate, false);
+    assert.equal(s404Silent.errorCode, null);
+
+    // 6. 500 服务端错误 & 403 限流：非 404 异常才进入 error（重试检查），静默启动仍不弹错
+    mode = '500';
+    const s500Manual = await svc.checkForUpdates({ silent: false });
+    assert.equal(s500Manual.status, 'error');
+    assert.equal(s500Manual.errorCode, 'http_error');
+
+    mode = '403';
+    const s403Silent = await svc.checkForUpdates({ silent: true });
+    assert.equal(s403Silent.status, 'idle');
+    assert.equal(s403Silent.errorCode, 'rate_limited');
+    const s403Manual = await svc.checkForUpdates({ silent: false });
+    assert.equal(s403Manual.status, 'error');
+    assert.equal(s403Manual.errorCode, 'rate_limited');
+
+    // 7. 超时静默收口
+    mode = 'timeout';
+    const sTimeout = await svc.checkForUpdates({ silent: false });
+    assert.equal(sTimeout.status, 'error');
+    assert.equal(sTimeout.errorCode, 'timeout');
+
+    svc.dispose();
+  } finally {
+    await mock.close();
+  }
+
+  // 8. 断网 / 不可达端口静默收口
+  const offlineSvc = new updaterMod.UpdateService({
+    currentVersion: '1.0.0',
+    env: { BABY_PLUM_UPDATE_API_URL: 'http://127.0.0.1:1/releases/latest' },
+    timeoutMs: 300,
+  });
+  const sOffline = await offlineSvc.checkForUpdates({ silent: true });
+  assert.equal(sOffline.status, 'idle');
+  assert.equal(sOffline.hasUpdate, false);
+  assert.ok(sOffline.errorCode === 'network_error' || sOffline.errorCode === 'timeout');
+  offlineSvc.dispose();
+});
+
+test('M6-B3 双轨状态机流转（idle -> checking -> available -> downloading -> downloaded -> quitAndInstall）与下载报错降级', async () => {
+  const tmp = makeTempDir('baby-plum-m6b-res-');
+  try {
+    // 准备 resources/app-update.yml 以激活 canAutoInstall = true
+    fs.writeFileSync(path.join(tmp, 'app-update.yml'), 'provider: github\nowner: Mcphist2022\nrepo: baby-plum-pet\n');
+
+    class FakeAutoUpdater extends EventEmitter {
+      constructor() {
+        super();
+        this.autoDownload = true;
+        this.autoInstallOnAppQuit = false;
+        this.checkCalls = 0;
+        this.downloadCalls = 0;
+        this.quitCalls = [];
+        this.shouldFailDownload = false;
+      }
+      async checkForUpdates() {
+        this.checkCalls += 1;
+        this.emit('update-available', { version: '1.0.1' });
+        return { updateInfo: { version: '1.0.1' } };
+      }
+      async downloadUpdate() {
+        this.downloadCalls += 1;
+        if (this.shouldFailDownload) {
+          throw new Error('simulated download failure');
+        }
+        this.emit('download-progress', { percent: 15.2 });
+        this.emit('download-progress', { percent: 18.4 }); // 同节流窗被合并
+        nowMs += 200;
+        this.emit('download-progress', { percent: 64.7 });
+        nowMs += 200;
+        this.emit('download-progress', { percent: 100 });
+        this.emit('update-downloaded', { version: '1.0.1' });
+        return ['installer.exe'];
+      }
+      quitAndInstall(isSilent, isForceRunAfter) {
+        this.quitCalls.push([isSilent, isForceRunAfter]);
+      }
+    }
+
+    let nowMs = 1000;
+    const fakeAuto = new FakeAutoUpdater();
+    const openedUrls = [];
+    const transitions = [];
+
+    const svc = new updaterMod.UpdateService({
+      currentVersion: '1.0.0',
+      app: { isPackaged: true },
+      resourcesPath: tmp,
+      autoUpdater: fakeAuto,
+      shell: {
+        openExternal: async (u) => {
+          openedUrls.push(u);
+        },
+      },
+      now: () => nowMs,
+      progressThrottleMs: 120,
+      fetchJson: async () => ({
+        ok: true,
+        statusCode: 200,
+        data: {
+          tag_name: 'v1.0.1',
+          html_url: 'https://github.com/Mcphist2022/baby-plum-pet/releases/tag/v1.0.1',
+        },
+        errorCode: null,
+      }),
+    });
+
+    assert.equal(svc.getState().canAutoInstall, true);
+    assert.equal(fakeAuto.autoDownload, false);
+    assert.equal(fakeAuto.autoInstallOnAppQuit, true);
+
+    svc.onStateChange((st) => transitions.push(`${st.status}:${st.percent}`));
+
+    // 1. idle -> checking -> available
+    const afterCheck = await svc.checkForUpdates();
+    assert.equal(afterCheck.status, 'available');
+    assert.equal(afterCheck.hasUpdate, true);
+    assert.equal(afterCheck.latestVersion, '1.0.1');
+
+    // 2. available -> downloading (节流进度) -> downloaded
+    const afterDownload = await svc.triggerUpdateAction();
+    assert.equal(afterDownload.ok, true);
+    assert.equal(fakeAuto.checkCalls, 1);
+    assert.equal(fakeAuto.downloadCalls, 1);
+    assert.equal(svc.getState().status, 'downloaded');
+    assert.equal(svc.getState().percent, 100);
+    assert.equal(svc.getState().hasUpdate, true);
+
+    assert.deepEqual(transitions, [
+      'checking:0',
+      'available:0',
+      'downloading:0',
+      'downloading:15',
+      'downloading:65',
+      'downloading:100',
+      'downloaded:100',
+    ]);
+
+    // 3. downloaded -> 重启安装 quitAndInstall(false, true)
+    const afterInstall = await svc.triggerUpdateAction();
+    assert.equal(afterInstall.ok, true);
+    assert.equal(afterInstall.action, 'quit_and_install');
+    assert.deepEqual(fakeAuto.quitCalls, [[false, true]]);
+    svc.dispose();
+
+    // 4. 下载报错自动降级保留 releaseUrl 供一键打开下载页
+    const failingAuto = new FakeAutoUpdater();
+    failingAuto.shouldFailDownload = true;
+    const svcFail = new updaterMod.UpdateService({
+      currentVersion: '1.0.0',
+      app: { isPackaged: true },
+      resourcesPath: tmp,
+      autoUpdater: failingAuto,
+      shell: {
+        openExternal: async (u) => {
+          openedUrls.push(u);
+        },
+      },
+      logger: { warn() {} },
+      fetchJson: async () => ({
+        ok: true,
+        statusCode: 200,
+        data: {
+          tag_name: 'v1.0.1',
+          html_url: 'https://github.com/Mcphist2022/baby-plum-pet/releases/tag/v1.0.1',
+        },
+        errorCode: null,
+      }),
+    });
+
+    await svcFail.checkForUpdates();
+    const failRes = await svcFail.triggerUpdateAction();
+    assert.equal(failRes.ok, false);
+    assert.equal(failRes.state.status, 'error');
+    assert.equal(failRes.state.canAutoInstall, false);
+    assert.equal(failRes.state.hasUpdate, true);
+    assert.equal(failRes.state.releaseUrl, 'https://github.com/Mcphist2022/baby-plum-pet/releases/tag/v1.0.1');
+
+    // 再次点击直接降级打开 Release 页
+    const fallbackOpen = await svcFail.triggerUpdateAction();
+    assert.equal(fallbackOpen.ok, true);
+    assert.equal(fallbackOpen.action, 'open_external');
+    assert.deepEqual(openedUrls, ['https://github.com/Mcphist2022/baby-plum-pet/releases/tag/v1.0.1']);
+    svcFail.dispose();
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('M6-B4 主进程 IPC / panel_preload 暴露与托盘工具入口（打开素材目录 + 原生 writeShortcutLink 创建桌面快捷方式）', () => {
+  // 1. IPC 通道与 preload 暴露校验
+  assert.equal(mainMod.CHANNELS.UPDATE_GET_STATE, 'baby-plum:update-get-state');
+  assert.equal(mainMod.CHANNELS.UPDATE_CHECK, 'baby-plum:update-check');
+  assert.equal(mainMod.CHANNELS.UPDATE_ACTION, 'baby-plum:update-action');
+
+  const preloadSrc = fs.readFileSync(path.join(ROOT, 'panel_preload.js'), 'utf8');
+  assert.ok(preloadSrc.includes('baby-plum:update-get-state'));
+  assert.ok(preloadSrc.includes('baby-plum:update-check'));
+  assert.ok(preloadSrc.includes('baby-plum:update-action'));
+  assert.match(preloadSrc, /\bgetUpdateState\s*\(/);
+  assert.match(preloadSrc, /\bcheckForUpdates\s*\(/);
+  assert.match(preloadSrc, /\btriggerUpdateAction\s*\(/);
+
+  // 2. 托盘菜单包含「打开素材目录」与 Windows 专属「创建桌面快捷方式」
+  const winMenu = mainMod.buildTrayMenuTemplate({ spared: false, muted: false, platform: 'win32' });
+  const winLabels = winMenu.map((item) => item.label).filter(Boolean);
+  assert.ok(winLabels.includes('打开素材目录'));
+  assert.ok(winLabels.includes('创建桌面快捷方式'));
+
+  const macMenu = mainMod.buildTrayMenuTemplate({ spared: false, muted: false, platform: 'darwin' });
+  const macLabels = macMenu.map((item) => item.label).filter(Boolean);
+  assert.ok(macLabels.includes('打开素材目录'));
+  assert.equal(macLabels.includes('创建桌面快捷方式'), false);
+
+  // 3. openExternalRawAssetsDir 确保目录存在并调用 shell.openPath
+  const tmp = makeTempDir('baby-plum-m6b-tray-');
+  try {
+    const openedDirs = [];
+    const rawRes = mainMod.openExternalRawAssetsDir({
+      env: {},
+      app: { getPath: () => path.join(tmp, 'userData') },
+      shell: {
+        openPath: (p) => {
+          openedDirs.push(p);
+          return Promise.resolve('');
+        },
+      },
+    });
+    const expectedRawDir = path.join(tmp, 'userData', 'assets', 'raw');
+    assert.equal(rawRes.ok, true);
+    assert.equal(rawRes.dir, expectedRawDir);
+    assert.equal(fs.existsSync(expectedRawDir), true);
+    assert.deepEqual(openedDirs, [expectedRawDir]);
+
+    // 4. createDesktopShortcut 使用 Electron 原生 shell.writeShortcutLink，绝不调 .bat/.vbs
+    const shortcutCalls = [];
+    const fakeIco = path.join(tmp, 'appRoot', 'build', 'icon.ico');
+    fs.mkdirSync(path.dirname(fakeIco), { recursive: true });
+    fs.writeFileSync(fakeIco, 'ICO');
+
+    const scRes = mainMod.createDesktopShortcut({
+      platform: 'win32',
+      appRootDir: path.join(tmp, 'appRoot'),
+      execPath: 'C:\\Program Files\\BabyPlum\\BabyPlum.exe',
+      app: { isPackaged: true, getPath: (name) => (name === 'desktop' ? path.join(tmp, 'Desktop') : tmp) },
+      shell: {
+        writeShortcutLink: (targetPath, op, opts) => {
+          shortcutCalls.push({ targetPath, op, opts });
+          return true;
+        },
+      },
+    });
+    assert.equal(scRes.ok, true);
+    assert.equal(shortcutCalls.length, 1);
+    assert.equal(shortcutCalls[0].targetPath, path.join(tmp, 'Desktop', '糖梅宝宝桌宠.lnk'));
+    assert.equal(shortcutCalls[0].op, 'replace');
+    assert.equal(shortcutCalls[0].opts.target, 'C:\\Program Files\\BabyPlum\\BabyPlum.exe');
+    assert.equal(shortcutCalls[0].opts.icon, fakeIco);
+
+    // 非 Windows 安全跳过
+    const nonWinRes = mainMod.createDesktopShortcut({ platform: 'linux' });
+    assert.equal(nonWinRes.ok, false);
+    assert.equal(nonWinRes.reason, 'non_windows');
+
+    const mainSrc = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+    assert.doesNotMatch(mainSrc, /\.vbs\b|\.bat\b/i, 'main.js must never invoke .vbs or .bat');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('M6-B5 面板红点、紧凑更新行、全部 7 态文案与零回归红线契约', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  assert.ok(pkg.dependencies && pkg.dependencies['electron-updater'], 'electron-updater must be in dependencies');
+
+  const panelHtml = fs.readFileSync(path.join(ROOT, 'panel.html'), 'utf8');
+  const panelCss = fs.readFileSync(path.join(ROOT, 'src', 'panel', 'panel.css'), 'utf8');
+  const panelJs = fs.readFileSync(path.join(ROOT, 'src', 'panel', 'panel.js'), 'utf8');
+
+  // 1. 左侧设置红点正右侧垂直居中契约（7×7、#d62828、1px solid #2b2420、间距 6-8px）
+  assert.match(panelHtml, /data-tab="settings"[\s\S]{0,400}id="settings-update-dot"/);
+  assert.match(panelCss, /\.tab-item\s*\{[\s\S]*?position:\s*relative;/);
+  assert.match(
+    panelCss,
+    /\.settings-update-dot\s*\{[\s\S]*?width:\s*7px;[\s\S]*?height:\s*7px;[\s\S]*?margin-left:\s*3px;[\s\S]*?margin-top:\s*0;[\s\S]*?align-self:\s*center;[\s\S]*?background-color:\s*#d62828;[\s\S]*?border:\s*1px\s+solid\s+#2b2420;/
+  );
+
+  // 2. 设置页紧凑更新行位置（位于「调试 HUD」下方、.pencil-rule 上方）与零回归高度红线
+  const settingsPaneMatch = panelHtml.match(/<section id="tab-settings"[\s\S]*?<\/section>/);
+  assert.ok(settingsPaneMatch, 'missing #tab-settings section');
+  const settingsPane = settingsPaneMatch[0];
+  const idxHud = settingsPane.indexOf('data-bm-static="调试 HUD"');
+  const idxUpdate = settingsPane.indexOf('data-bm-static="版本更新"');
+  const idxBtn = settingsPane.indexOf('id="btn-update-action"');
+  const idxBm = settingsPane.indexOf('id="bm-update-action"');
+  const idxRule = settingsPane.indexOf('class="pencil-rule"');
+  assert.ok(idxHud > 0 && idxUpdate > idxHud && idxBtn > idxUpdate && idxBm > idxBtn && idxRule > idxBm);
+  assert.match(panelCss, /\.settings-list\s*\{[\s\S]*?gap:\s*2px;/);
+  const footerMatch = panelCss.match(/\.settings-footer\s*\{[\s\S]*?\}/);
+  assert.ok(footerMatch);
+  assert.match(footerMatch[0], /margin-top:\s*1px;/);
+  assert.doesNotMatch(footerMatch[0], /margin-top:\s*auto/);
+  assert.equal(mainMod.PANEL_WIDTH, 496);
+  assert.equal(mainMod.PANEL_HEIGHT, 332);
+  assert.match(panelJs, /const\s+bottomH\s*=\s*42;/);
+
+  // 3. resolveUpdateActionUi 全状态文案与红点映射
+  assert.equal(panelMod.resolveUpdateActionUi({ status: 'idle', hasUpdate: false }).label, '检查更新');
+  assert.equal(panelMod.resolveUpdateActionUi({ status: 'up-to-date', hasUpdate: false }).label, '检查更新');
+  assert.equal(
+    panelMod.resolveUpdateActionUi({ status: 'up-to-date', hasUpdate: false }, { showUpToDateBrief: true }).label,
+    '已是最新'
+  );
+
+  const checkingUi = panelMod.resolveUpdateActionUi({ status: 'checking', hasUpdate: false });
+  assert.equal(checkingUi.label, '检查中...');
+  assert.equal(checkingUi.disabled, true);
+
+  const availUi = panelMod.resolveUpdateActionUi({ status: 'available', hasUpdate: true, latestVersion: '1.0.1' });
+  assert.equal(availUi.label, '更新 v1.0.1');
+  assert.equal(availUi.color, '#c82828');
+  assert.equal(availUi.disabled, false);
+  assert.equal(availUi.showDot, true);
+
+  const dlUi = panelMod.resolveUpdateActionUi({ status: 'downloading', hasUpdate: true, percent: 42 });
+  assert.equal(dlUi.label, '下载 42%');
+  assert.equal(dlUi.disabled, true);
+  assert.equal(dlUi.showDot, true);
+
+  const doneUi = panelMod.resolveUpdateActionUi({ status: 'downloaded', hasUpdate: true, percent: 100 });
+  assert.equal(doneUi.label, '重启安装');
+  assert.equal(doneUi.color, '#c82828');
+  assert.equal(doneUi.disabled, false);
+  assert.equal(doneUi.showDot, true);
+
+  const errRetryUi = panelMod.resolveUpdateActionUi({ status: 'error', hasUpdate: false });
+  assert.equal(errRetryUi.label, '重试检查');
+  assert.equal(errRetryUi.showDot, false);
+
+  const errFallbackUi = panelMod.resolveUpdateActionUi({ status: 'error', hasUpdate: true, latestVersion: '1.0.1' });
+  assert.equal(errFallbackUi.label, '打开下载页');
+  assert.equal(errFallbackUi.showDot, true);
+});
+
+test('M6-B6 Electron 系统代理适配：优先调用 electron.net.fetch，支持 fetchImpl 注入与纯 Node 全局 fetch 回退', async () => {
+  // 1. 优先级解析：fetchImpl > net.fetch > electron 环境自动加载 net.fetch > globalThis.fetch
+  const customFetch = async () => ({ status: 200, text: async () => '{}' });
+  const fakeNetFetchCalls = [];
+  const fakeNet = {
+    fetch: async (url, init) => {
+      fakeNetFetchCalls.push({ url, init });
+      return {
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            tag_name: 'v1.0.3',
+            html_url: 'https://github.com/Mcphist2022/baby-plum-pet/releases/tag/v1.0.3',
+          }),
+      };
+    },
+  };
+
+  assert.equal(updaterMod.resolveDefaultFetchImpl({ fetchImpl: customFetch, net: fakeNet }).source, 'injected');
+  assert.equal(updaterMod.resolveDefaultFetchImpl({ net: fakeNet }).source, 'electron-net');
+  assert.equal(
+    updaterMod.resolveDefaultFetchImpl({ isElectron: true, loadElectronNet: () => fakeNet }).source,
+    'electron-net'
+  );
+  assert.equal(updaterMod.resolveDefaultFetchImpl({ isElectron: false }).source, 'global-fetch');
+
+  // 2. UpdateService 传入 electron net 对象时优先走 net.fetch（自动继承系统代理）
+  const svcWithNet = new updaterMod.UpdateService({
+    currentVersion: '1.0.0',
+    net: fakeNet,
+    env: { BABY_PLUM_UPDATE_API_URL: 'https://api.github.com/repos/Mcphist2022/baby-plum-pet/releases/latest' },
+  });
+  const stNet = await svcWithNet.checkForUpdates();
+  assert.equal(fakeNetFetchCalls.length, 1);
+  assert.equal(fakeNetFetchCalls[0].init.headers['User-Agent'], 'baby-plum-pet/1.0.0');
+  assert.equal(stNet.status, 'available');
+  assert.equal(stNet.latestVersion, '1.0.3');
+  assert.equal(stNet.hasUpdate, true);
+  svcWithNet.dispose();
+
+  // 3. 外部注入 fetchImpl 返回 404 时优雅归为 up-to-date 且不报 error
+  const svcInjected404 = new updaterMod.UpdateService({
+    currentVersion: '1.0.0',
+    fetchImpl: async () => ({ status: 404, text: async () => '{"message":"Not Found"}' }),
+  });
+  const st404 = await svcInjected404.checkForUpdates();
+  assert.equal(st404.status, 'up-to-date');
+  assert.equal(st404.hasUpdate, false);
+  assert.equal(st404.errorCode, null);
+  svcInjected404.dispose();
+
+  // 4. fetchImpl 超时静默兜底（绝不抛异常）
+  const svcTimeout = new updaterMod.UpdateService({
+    currentVersion: '1.0.0',
+    timeoutMs: 80,
+    fetchImpl: (_url, init) =>
+      new Promise((_resolve, reject) => {
+        if (init && init.signal) {
+          init.signal.addEventListener('abort', () => {
+            const e = new Error('aborted');
+            e.name = 'AbortError';
+            reject(e);
+          });
+        }
+      }),
+  });
+  const stTimeout = await svcTimeout.checkForUpdates();
+  assert.equal(stTimeout.status, 'error');
+  assert.equal(stTimeout.errorCode, 'timeout');
+  svcTimeout.dispose();
+
+  // 5. main.js 将 electron.net 注入给 UpdateService
+  const mainSrc = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+  assert.match(mainSrc, /const\s*\{[\s\S]*?\bnet\b[\s\S]*?\}\s*=\s*require\('electron'\)/);
+  assert.match(mainSrc, /new\s+UpdateService\s*\(\s*\{[\s\S]*?\bnet\b/);
+});

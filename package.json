@@ -25,6 +25,7 @@
     "electron": "^45.8.2"
   },
   "dependencies": {
+    "electron-updater": "^6.8.11",
     "koffi": "^3.5.1"
   }
 }
