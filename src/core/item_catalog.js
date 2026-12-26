@@ -441,10 +441,11 @@
   }
 
   /**
-   * 加载 721 道具目录（无 assets/raw/ 或解析异常时安全降级为内置最小兜底目录）。
-   * @param {string} [baseDir] 项目根目录，默认当前模块上两级目录
+   * 加载 721 道具目录（优先命中三级外置解析器/显式 catalogPath，无 assets/raw/ 或解析异常时安全降级为内置最小兜底目录）。
+   * @param {string | { catalogPath?: string | null, rawAssetResolver?: (relPath: string) => string | null, assetPathOptions?: object, userDataDir?: string | null, resourcesPath?: string | null, appRootDir?: string | null, baseDir?: string | null }} [baseDirOrOptions]
+   * @param {{ catalogPath?: string | null, rawAssetResolver?: (relPath: string) => string | null, assetPathOptions?: object, userDataDir?: string | null, resourcesPath?: string | null, appRootDir?: string | null }} [extraOptions]
    */
-  function loadItemCatalog(baseDir) {
+  function loadItemCatalog(baseDirOrOptions, extraOptions) {
     if (typeof require !== 'function') {
       return createFallbackCatalog();
     }
@@ -452,13 +453,51 @@
     try {
       const fs = require('node:fs');
       const path = require('node:path');
+      const opts =
+        baseDirOrOptions && typeof baseDirOrOptions === 'object'
+          ? baseDirOrOptions
+          : extraOptions && typeof extraOptions === 'object'
+          ? extraOptions
+          : {};
+      const baseDirInput =
+        typeof baseDirOrOptions === 'string'
+          ? baseDirOrOptions
+          : typeof opts.baseDir === 'string'
+          ? opts.baseDir
+          : typeof opts.appRootDir === 'string'
+          ? opts.appRootDir
+          : null;
       const rootDir =
-        typeof baseDir === 'string' && baseDir.trim().length > 0
-          ? path.resolve(baseDir)
+        typeof baseDirInput === 'string' && baseDirInput.trim().length > 0
+          ? path.resolve(baseDirInput)
           : path.resolve(__dirname, '..', '..');
-      const catalogPath = path.join(rootDir, 'assets', 'raw', 'items', 'items_catalog.json');
 
-      if (!fs.existsSync(catalogPath)) {
+      let catalogPath = null;
+      if (typeof opts.catalogPath === 'string' && opts.catalogPath.trim().length > 0) {
+        catalogPath = path.resolve(opts.catalogPath.trim());
+      } else if (typeof opts.rawAssetResolver === 'function') {
+        const resolved = opts.rawAssetResolver('items/items_catalog.json');
+        catalogPath = typeof resolved === 'string' && resolved.trim().length > 0 ? resolved : null;
+      } else if (
+        (opts.assetPathOptions && typeof opts.assetPathOptions === 'object') ||
+        typeof opts.userDataDir === 'string' ||
+        typeof opts.resourcesPath === 'string'
+      ) {
+        const assetPaths = require('./asset_paths.js');
+        const resolveOpts = Object.assign(
+          {
+            userDataDir: opts.userDataDir || null,
+            resourcesPath: opts.resourcesPath || null,
+            appRootDir: rootDir,
+          },
+          opts.assetPathOptions && typeof opts.assetPathOptions === 'object' ? opts.assetPathOptions : {}
+        );
+        catalogPath = assetPaths.resolveRawAssetPath('items/items_catalog.json', resolveOpts);
+      } else {
+        catalogPath = path.join(rootDir, 'assets', 'raw', 'items', 'items_catalog.json');
+      }
+
+      if (!catalogPath || !fs.existsSync(catalogPath)) {
         return createFallbackCatalog();
       }
       const rawText = fs.readFileSync(catalogPath, 'utf8');

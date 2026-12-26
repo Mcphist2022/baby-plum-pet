@@ -527,7 +527,10 @@
   class IsaacBMFont {
     constructor(options = {}) {
       this._fntUrl = typeof options.fntUrl === 'string' ? options.fntUrl : DEFAULT_FNT_PATH;
+      this._fontDirUrl =
+        typeof options.fontDirUrl === 'string' && options.fontDirUrl.length > 0 ? options.fontDirUrl : null;
       this._fontDir = typeof options.fontDir === 'string' ? options.fontDir : DEFAULT_FONT_DIR;
+      this._activeFontDir = this._fontDirUrl || this._fontDir;
       this._readBytes = typeof options.readBytes === 'function' ? options.readBytes : null;
       this._imageLoader = typeof options.imageLoader === 'function' ? options.imageLoader : defaultImageLoader;
       this._fallbackFamily =
@@ -560,6 +563,7 @@
         lineHeight: this._parsed && this._parsed.common ? this._parsed.common.lineHeight : 25,
         base: this._parsed && this._parsed.common ? this._parsed.common.base : 22,
         pageCount: this._pageImages.length,
+        fontDir: this._activeFontDir,
         loadedPageUrls: this._loadedPageUrls.slice(),
         atlasDimensions: this._pageImages.map((img) => ({
           width: img ? img.naturalWidth || img.width || 0 : 0,
@@ -576,7 +580,12 @@
     async load(options = {}) {
       const readBytesFn = typeof options.readBytes === 'function' ? options.readBytes : this._readBytes;
       const fntUrl = typeof options.fntUrl === 'string' ? options.fntUrl : this._fntUrl;
-      const fontDir = typeof options.fontDir === 'string' ? options.fontDir : this._fontDir;
+      let fontDir =
+        typeof options.fontDirUrl === 'string' && options.fontDirUrl.length > 0
+          ? options.fontDirUrl
+          : typeof options.fontDir === 'string' && options.fontDir.length > 0
+          ? options.fontDir
+          : this._fontDirUrl || this._fontDir;
 
       this._parsed = null;
       this._pageImages = [];
@@ -589,7 +598,24 @@
         if (options.bytes) {
           bytes = options.bytes;
         } else if (readBytesFn) {
-          bytes = await readBytesFn().catch(() => null);
+          const payload = await readBytesFn().catch(() => null);
+          if (
+            payload &&
+            typeof payload === 'object' &&
+            !(payload instanceof ArrayBuffer) &&
+            !ArrayBuffer.isView(payload)
+          ) {
+            bytes = payload.bytes || null;
+            if (
+              !(typeof options.fontDirUrl === 'string' && options.fontDirUrl.length > 0) &&
+              typeof payload.fontDirUrl === 'string' &&
+              payload.fontDirUrl.length > 0
+            ) {
+              fontDir = payload.fontDirUrl;
+            }
+          } else {
+            bytes = payload;
+          }
         }
         if (!bytes) {
           bytes = await defaultFetchBytes(fntUrl);
@@ -600,6 +626,7 @@
           return this;
         }
 
+        this._activeFontDir = fontDir;
         const parsed = parseBmFontBinary(bytes);
         if (!parsed || !Array.isArray(parsed.pages) || parsed.pages.length === 0) {
           this._ready = true;

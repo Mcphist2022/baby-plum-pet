@@ -15,6 +15,11 @@
   --paper-fallback: #dfd2c3;
   --note-fallback: #e8dccb;
 
+  /* 由 panel.js 启动期从外置资源包注入（缺失保持 none 降级纯色背景） */
+  --raw-emptyscreen: none;
+  --raw-menuoverlay: none;
+  --raw-menushadow: none;
+
   /* 由 panel.js 启动期从原版图集离屏裁切注入 */
   --ui-paper-blank-url: none;
   --ui-paper-card-url: none;
@@ -68,18 +73,19 @@ body {
   box-shadow: 0 2px 7px rgba(26, 20, 17, 0.28);
   background-color: #d6c8b9;
   background-image:
-    url("../../assets/raw/ui_theme/main_menu/emptyscreen.png"),
+    var(--raw-emptyscreen, none),
     radial-gradient(ellipse at center, #e5d8c8 0%, #cbbba8 100%);
   background-size: 100% 100%, 100% 100%;
   background-repeat: no-repeat;
 }
 
+/* 暗角层：由 panel.js 注入 menuoverlay.png（缺失降级 none） */
 .panel-vignette {
   position: absolute;
   inset: 0;
   pointer-events: none;
   z-index: 30;
-  background-image: url("../../assets/raw/ui_theme/main_menu/menuoverlay.png");
+  background-image: var(--raw-menuoverlay, none);
   background-size: 100% 100%;
   background-repeat: no-repeat;
   opacity: 0.36;
@@ -402,7 +408,7 @@ body {
 .stage-shadow {
   position: absolute;
   inset: 15px 6px 0 6px;
-  background-image: url("../../assets/raw/ui_theme/main_menu/menushadow.png");
+  background-image: var(--raw-menushadow, none);
   background-size: 100% 100%;
   background-repeat: no-repeat;
   transform: rotate(-1.1deg);

@@ -237,6 +237,24 @@
     }
   }
 
+  function toSafeCssBgUrl(urlStr) {
+    if (typeof urlStr !== 'string' || urlStr.trim().length === 0) return 'none';
+    const escaped = urlStr.trim().replace(/["\\]/g, (ch) => encodeURIComponent(ch));
+    return `url("${escaped}")`;
+  }
+
+  function injectRawBackgroundCssVars(bundle) {
+    if (typeof document === 'undefined' || !document.documentElement) return;
+    const rootStyle = document.documentElement.style;
+    const imgs = bundle && bundle.images && typeof bundle.images === 'object' ? bundle.images : {};
+    const emptyScreen = (bundle && bundle.menuEmptyScreen) || imgs.menuEmptyScreen || imgs.uiEmptyScreen || null;
+    const menuOverlay = (bundle && bundle.menuOverlay) || imgs.menuOverlay || imgs.uiMenuOverlay || null;
+    const menuShadow = (bundle && bundle.menuShadow) || imgs.menuShadow || imgs.uiMenuShadow || null;
+    rootStyle.setProperty('--raw-emptyscreen', toSafeCssBgUrl(emptyScreen));
+    rootStyle.setProperty('--raw-menuoverlay', toSafeCssBgUrl(menuOverlay));
+    rootStyle.setProperty('--raw-menushadow', toSafeCssBgUrl(menuShadow));
+  }
+
   function injectIsaacUiSprites(images) {
     const rootStyle = document.documentElement.style;
 
@@ -603,7 +621,7 @@
       isSpared: false,
       fluteVisible: false,
       petInteractive: true,
-      version: '0.1.0',
+      version: '1.0.0',
       pomodoro: {
         running: false,
         mode: null,
@@ -632,9 +650,16 @@
       bmfont ? bmfont.load() : Promise.resolve(null),
     ]);
 
+    if (bmfont) {
+      ns.bmfont = bmfont;
+      root.BabyPlum = ns;
+    }
+
     if (initialState && typeof initialState === 'object') {
       state = Object.assign({}, state, initialState);
     }
+
+    injectRawBackgroundCssVars(assetBundle);
 
     if (uiAudio) {
       uiAudio.setMuted(Boolean(state.muted));

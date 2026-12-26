@@ -21,6 +21,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 const zlib = require('node:zlib');
 const {
   app,
@@ -65,6 +66,7 @@ function configureIsolatedUserDataPath(appApi = app, env = process.env) {
 }
 
 const { Storage, DEFAULT_CONFIG, createFileAdapter } = require('./src/core/storage.js');
+const assetPaths = require('./src/core/asset_paths.js');
 const { DEFAULT_SFX_VOLUME, normalizeSfxVolume } = require('./src/core/audio.js');
 const economyCore = require('./src/core/economy.js');
 const itemCatalogCore = require('./src/core/item_catalog.js');
@@ -258,32 +260,70 @@ let latestCareNotice = null;
 function readPackageVersion() {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
-    return pkg && typeof pkg.version === 'string' ? pkg.version : '0.1.0';
+    return pkg && typeof pkg.version === 'string' ? pkg.version : '1.0.0';
   } catch (_error) {
-    return '0.1.0';
+    return '1.0.0';
   }
 }
 
 const APP_VERSION = readPackageVersion();
 
-function readTextIfExists(relativePath) {
-  const fullPath = path.join(__dirname, relativePath);
+function resolveExternalRawBaseDir(deps = null) {
+  const env = deps && deps.env ? deps.env : process.env;
+  const appApi = deps && 'app' in deps ? deps.app : app;
+  if (env && typeof env.BABY_PLUM_DATA_DIR === 'string' && env.BABY_PLUM_DATA_DIR.trim().length > 0) {
+    return path.resolve(env.BABY_PLUM_DATA_DIR.trim());
+  }
+  if (appApi && appApi.isPackaged && typeof appApi.getPath === 'function') {
+    try {
+      return appApi.getPath('userData');
+    } catch (_error) {
+      return null;
+    }
+  }
+  return null;
+}
+
+function getRawAssetResolveOptions(deps = null) {
+  const resourcesPath =
+    deps && 'resourcesPath' in deps
+      ? deps.resourcesPath
+      : typeof process.resourcesPath === 'string' && process.resourcesPath.length > 0
+      ? process.resourcesPath
+      : null;
+  const appRootDir = deps && typeof deps.appRootDir === 'string' ? deps.appRootDir : __dirname;
+  return {
+    userDataDir: resolveExternalRawBaseDir(deps),
+    resourcesPath,
+    appRootDir,
+  };
+}
+
+function readRawTextIfExists(rawRelPath) {
+  const fullPath = assetPaths.resolveRawAssetPath(rawRelPath, getRawAssetResolveOptions());
+  if (!fullPath) return null;
   try {
-    if (!fs.existsSync(fullPath)) return null;
     return fs.readFileSync(fullPath, 'utf8');
   } catch (error) {
-    console.warn(`[main] 读取 ${relativePath} 失败，将安全降级:`, error);
+    console.warn(`[main] 读取 ${rawRelPath} 失败，将安全降级:`, error);
     return null;
   }
 }
 
-function relativeUrlIfExists(relativePath) {
+function rawImageUrlIfExists(rawRelPath) {
+  return assetPaths.resolveRawAssetUrl(rawRelPath, getRawAssetResolveOptions());
+}
+
+function localFileUrlIfExists(relativePath) {
   const fullPath = path.join(__dirname, relativePath);
   try {
-    return fs.existsSync(fullPath) ? `./${relativePath.replace(/\\/g, '/')}` : null;
+    if (fs.existsSync(fullPath) && fs.statSync(fullPath).isFile()) {
+      return pathToFileURL(fullPath).href;
+    }
   } catch (_error) {
-    return null;
+    /* 缺失静默返回 null */
   }
+  return null;
 }
 
 function getRelativeWorkArea() {
@@ -299,8 +339,8 @@ function getRelativeWorkArea() {
 }
 
 /**
- * 启动期一次性扫描 6 个标准音效槽位（assets/sfx/<slot>.wav 优先，缺失回退 assets/raw/sfx/<slot>.wav）。
- * 存在的音频一次性读入内存转为 base64，缺失项为 null 触发渲染层静默跳过。
+ * 启动期一次性扫描 24 个音效槽位（appRoot/assets/sfx/<slot>.wav 优先，缺失经三级解析器查 raw 音效目录）。
+ * 存在的音频一次性读入内存转为 base64 并返回 file:// URL，缺失项为 null 触发渲染层静默跳过。
  */
 function scanSfxBundleOnce(skillsConfig) {
   const baseSlots =
@@ -311,29 +351,38 @@ function scanSfxBundleOnce(skillsConfig) {
       ? skillsConfig.sfx.slots.filter((s) => typeof s === 'string' && s.length > 0)
       : DEFAULT_SFX_SLOTS;
   const slots = Array.from(new Set([...baseSlots, ...UI_SFX_SLOTS, ...BASEMENT_SFX_SLOTS]));
+  const resolveOpts = getRawAssetResolveOptions();
 
   const sfx = {};
   for (let i = 0; i < slots.length; i += 1) {
     const slot = slots[i];
-    const candidates = [
-      `assets/sfx/${slot}.wav`,
-      `assets/raw/sfx/${slot}.wav`,
-      `assets/raw/rooms/sfx/${slot}.wav`,
-      `assets/raw/shop/sfx/${slot}.wav`,
-      `assets/raw/ui_theme/main_menu/sfx/${slot}.wav`,
-    ];
-    let resolved = null;
+    const candidateFullPaths = [];
+    const localSfxPath = path.join(__dirname, 'assets', 'sfx', `${slot}.wav`);
+    candidateFullPaths.push(localSfxPath);
 
-    for (let k = 0; k < candidates.length; k += 1) {
-      const rel = candidates[k];
-      const fullPath = path.join(__dirname, rel);
+    const rawCandidates = [
+      `sfx/${slot}.wav`,
+      `rooms/sfx/${slot}.wav`,
+      `shop/sfx/${slot}.wav`,
+      `ui_theme/main_menu/sfx/${slot}.wav`,
+    ];
+    for (let k = 0; k < rawCandidates.length; k += 1) {
+      const resolvedRaw = assetPaths.resolveRawAssetPath(rawCandidates[k], resolveOpts);
+      if (resolvedRaw) {
+        candidateFullPaths.push(resolvedRaw);
+      }
+    }
+
+    let resolved = null;
+    for (let k = 0; k < candidateFullPaths.length; k += 1) {
+      const fullPath = candidateFullPaths[k];
       try {
         if (fs.existsSync(fullPath)) {
           const stat = fs.statSync(fullPath);
           if (stat.isFile() && stat.size > 0) {
             const buf = fs.readFileSync(fullPath);
             resolved = {
-              url: `./${rel.replace(/\\/g, '/')}`,
+              url: pathToFileURL(fullPath).href,
               dataBase64: buf.toString('base64'),
             };
             break;
@@ -394,62 +443,74 @@ function loadAssetBundleOnce() {
   }
   const skills = loadSkillsConfigOnce();
   const skins = loadSkinsConfigOnce();
+  const resolveOpts = getRawAssetResolveOptions();
+  const menuEmptyScreenUrl = rawImageUrlIfExists('ui_theme/main_menu/emptyscreen.png');
+  const menuOverlayUrl = rawImageUrlIfExists('ui_theme/main_menu/menuoverlay.png');
+  const menuShadowUrl = rawImageUrlIfExists('ui_theme/main_menu/menushadow.png');
+
   cachedAssetBundle = {
     skins,
     anm2: {
-      babyplum: readTextIfExists('assets/raw/908.000_baby plum.anm2'),
-      fruityplum: readTextIfExists('assets/raw/skins/fruity_plum/003.225_fruity plum.anm2'),
-      projectile: readTextIfExists('assets/raw/tears/009.000_projectile.anm2'),
-      poof: readTextIfExists('assets/raw/tears/1000.014_ripple poof blood.anm2'),
-      creep: readTextIfExists('assets/raw/tears/1000.022_creep (red).anm2'),
-      hushProjectile: readTextIfExists('assets/raw/tears/variants/009.006_hush projectile.anm2'),
-      hushPoof: readTextIfExists('assets/raw/tears/variants/1000.102_bullet poof_hush.anm2'),
-      creepWhite: readTextIfExists('assets/raw/tears/variants/1000.025_creep (white).anm2'),
-      coinPenny: readTextIfExists('assets/raw/coins/005.021_penny.anm2'),
-      coinNickel: readTextIfExists('assets/raw/coins/005.022_nickel.anm2'),
-      coinDime: readTextIfExists('assets/raw/coins/005.023_dime.anm2'),
-      optionsMenu: readTextIfExists('assets/raw/ui_theme/main_menu/optionsmenu.anm2'),
+      babyplum: readRawTextIfExists('908.000_baby plum.anm2'),
+      fruityplum: readRawTextIfExists('skins/fruity_plum/003.225_fruity plum.anm2'),
+      projectile: readRawTextIfExists('tears/009.000_projectile.anm2'),
+      poof: readRawTextIfExists('tears/1000.014_ripple poof blood.anm2'),
+      creep: readRawTextIfExists('tears/1000.022_creep (red).anm2'),
+      hushProjectile: readRawTextIfExists('tears/variants/009.006_hush projectile.anm2'),
+      hushPoof: readRawTextIfExists('tears/variants/1000.102_bullet poof_hush.anm2'),
+      creepWhite: readRawTextIfExists('tears/variants/1000.025_creep (white).anm2'),
+      coinPenny: readRawTextIfExists('coins/005.021_penny.anm2'),
+      coinNickel: readRawTextIfExists('coins/005.022_nickel.anm2'),
+      coinDime: readRawTextIfExists('coins/005.023_dime.anm2'),
+      optionsMenu: readRawTextIfExists('ui_theme/main_menu/optionsmenu.anm2'),
     },
     images: {
-      babyplum: relativeUrlIfExists('assets/raw/babyplum.png'),
-      delirium: relativeUrlIfExists('assets/raw/skins/delirium/babyplum.png'),
-      fruity: relativeUrlIfExists('assets/raw/skins/fruity_plum/familiar_fruityplum.png'),
-      delirium_fruity: relativeUrlIfExists('assets/raw/skins/delirium/familiar_fruityplum.png'),
-      bulletAtlas: relativeUrlIfExists('assets/raw/tears/BulletAtlas.png'),
-      ripplePoofBlood: relativeUrlIfExists('assets/raw/tears/Effect_RipplePoofBlood.png'),
-      bloodPool: relativeUrlIfExists('assets/raw/tears/Effect_016_BloodPool.png'),
-      hushBullets: relativeUrlIfExists('assets/raw/tears/variants/hushbullets.png'),
-      hushPoof: relativeUrlIfExists('assets/raw/tears/variants/Effect_003_BloodTear_Hush.png'),
-      shadow: relativeUrlIfExists('assets/raw/tears/shadow.png'),
+      babyplum: rawImageUrlIfExists('babyplum.png'),
+      delirium: rawImageUrlIfExists('skins/delirium/babyplum.png'),
+      fruity: rawImageUrlIfExists('skins/fruity_plum/familiar_fruityplum.png'),
+      delirium_fruity: rawImageUrlIfExists('skins/delirium/familiar_fruityplum.png'),
+      bulletAtlas: rawImageUrlIfExists('tears/BulletAtlas.png'),
+      ripplePoofBlood: rawImageUrlIfExists('tears/Effect_RipplePoofBlood.png'),
+      bloodPool: rawImageUrlIfExists('tears/Effect_016_BloodPool.png'),
+      hushBullets: rawImageUrlIfExists('tears/variants/hushbullets.png'),
+      hushPoof: rawImageUrlIfExists('tears/variants/Effect_003_BloodTear_Hush.png'),
+      shadow: rawImageUrlIfExists('tears/shadow.png'),
       plumflute:
-        relativeUrlIfExists('assets/sprites/plumflute_clean.png') ||
-        relativeUrlIfExists('assets/raw/plumflute_clean.png'),
-      coinPenny: relativeUrlIfExists('assets/raw/coins/pickup_002_coin.png'),
-      coinNickel: relativeUrlIfExists('assets/raw/coins/pickup_002_coinblack.png'),
-      coinDime: relativeUrlIfExists('assets/raw/coins/pickup_002_coinsilver.png'),
-      uiHearts: relativeUrlIfExists('assets/raw/ui_theme/hearts/ui_hearts.png'),
-      hudPickups: relativeUrlIfExists('assets/raw/ui_theme/paper/hudpickups.png'),
-      uiEmptyScreen: relativeUrlIfExists('assets/raw/ui_theme/main_menu/emptyscreen.png'),
-      uiMenuOverlay: relativeUrlIfExists('assets/raw/ui_theme/main_menu/menuoverlay.png'),
-      uiMenuShadow: relativeUrlIfExists('assets/raw/ui_theme/main_menu/menushadow.png'),
-      uiOptionsMenu: relativeUrlIfExists('assets/raw/ui_theme/main_menu/optionsmenu.png'),
-      uiChallengeCustom: relativeUrlIfExists('assets/raw/ui_theme/main_menu/challengemenucustom.png'),
-      uiPromptRebirth: relativeUrlIfExists('assets/raw/ui_theme/main_menu/prompt_rebirthdata.png'),
-      uiCharacterMenuBg: relativeUrlIfExists('assets/raw/ui_theme/main_menu/charactermenubg.png'),
-      uiSeedWidget: relativeUrlIfExists('assets/raw/ui_theme/main_menu/seedwidget.png'),
-      itemsAtlas: relativeUrlIfExists('assets/raw/items/items_atlas.png'),
-      doorShop: relativeUrlIfExists('assets/raw/rooms/doors/door_00_shopdoor.png'),
-      doorTreasure: relativeUrlIfExists('assets/raw/rooms/doors/door_02_treasureroomdoor.png'),
-      doorDice: relativeUrlIfExists('assets/raw/rooms/doors/door_00_diceroomdoor.png'),
-      doorDoubleLock: relativeUrlIfExists('assets/raw/rooms/doors/door_16_doublelock.png'),
-      gridLocks: relativeUrlIfExists('assets/raw/rooms/doors/grid_locks.png'),
-      restockMachine: relativeUrlIfExists('assets/raw/shop/restock_machine/slot_010_restockmachine.png'),
-      shopkeepers: relativeUrlIfExists('assets/raw/shop/shopkeeper/effect_000_shopkeepers.png'),
-      itemAltar: relativeUrlIfExists('assets/raw/items/pedestal/levelitem_001_itemaltar.png'),
-      questionMark: relativeUrlIfExists('assets/raw/items/pedestal/questionmark.png'),
-      diceRoomProps: relativeUrlIfExists('assets/raw/rooms/dice_room/diceroomprops.png'),
-      minimapIcons: relativeUrlIfExists('assets/raw/rooms/minimap/minimap_icons.png'),
+        localFileUrlIfExists('assets/sprites/plumflute_clean.png') ||
+        rawImageUrlIfExists('plumflute_clean.png'),
+      coinPenny: rawImageUrlIfExists('coins/pickup_002_coin.png'),
+      coinNickel: rawImageUrlIfExists('coins/pickup_002_coinblack.png'),
+      coinDime: rawImageUrlIfExists('coins/pickup_002_coinsilver.png'),
+      uiHearts: rawImageUrlIfExists('ui_theme/hearts/ui_hearts.png'),
+      hudPickups: rawImageUrlIfExists('ui_theme/paper/hudpickups.png'),
+      uiEmptyScreen: menuEmptyScreenUrl,
+      uiMenuOverlay: menuOverlayUrl,
+      uiMenuShadow: menuShadowUrl,
+      menuEmptyScreen: menuEmptyScreenUrl,
+      menuOverlay: menuOverlayUrl,
+      menuShadow: menuShadowUrl,
+      uiOptionsMenu: rawImageUrlIfExists('ui_theme/main_menu/optionsmenu.png'),
+      uiChallengeCustom: rawImageUrlIfExists('ui_theme/main_menu/challengemenucustom.png'),
+      uiPromptRebirth: rawImageUrlIfExists('ui_theme/main_menu/prompt_rebirthdata.png'),
+      uiCharacterMenuBg: rawImageUrlIfExists('ui_theme/main_menu/charactermenubg.png'),
+      uiSeedWidget: rawImageUrlIfExists('ui_theme/main_menu/seedwidget.png'),
+      itemsAtlas: rawImageUrlIfExists('items/items_atlas.png'),
+      doorShop: rawImageUrlIfExists('rooms/doors/door_00_shopdoor.png'),
+      doorTreasure: rawImageUrlIfExists('rooms/doors/door_02_treasureroomdoor.png'),
+      doorDice: rawImageUrlIfExists('rooms/doors/door_00_diceroomdoor.png'),
+      doorDoubleLock: rawImageUrlIfExists('rooms/doors/door_16_doublelock.png'),
+      gridLocks: rawImageUrlIfExists('rooms/doors/grid_locks.png'),
+      restockMachine: rawImageUrlIfExists('shop/restock_machine/slot_010_restockmachine.png'),
+      shopkeepers: rawImageUrlIfExists('shop/shopkeeper/effect_000_shopkeepers.png'),
+      itemAltar: rawImageUrlIfExists('items/pedestal/levelitem_001_itemaltar.png'),
+      questionMark: rawImageUrlIfExists('items/pedestal/questionmark.png'),
+      diceRoomProps: rawImageUrlIfExists('rooms/dice_room/diceroomprops.png'),
+      minimapIcons: rawImageUrlIfExists('rooms/minimap/minimap_icons.png'),
     },
+    menuEmptyScreen: menuEmptyScreenUrl,
+    menuOverlay: menuOverlayUrl,
+    menuShadow: menuShadowUrl,
+    fontDirUrl: assetPaths.resolveRawAssetDirUrl('fonts', resolveOpts),
     sfx: scanSfxBundleOnce(skills),
     workArea: getRelativeWorkArea(),
   };
@@ -458,14 +519,24 @@ function loadAssetBundleOnce() {
 
 function loadBmFontBytesOnce() {
   if (cachedBmFontBytes !== undefined) return cachedBmFontBytes;
-  const fullPath = path.join(__dirname, 'assets', 'raw', 'fonts', 'teammeatfontextended16bold.fnt');
+  const resolveOpts = getRawAssetResolveOptions();
+  const fullPath = assetPaths.resolveRawAssetPath('fonts/teammeatfontextended16bold.fnt', resolveOpts);
   try {
-    if (!fs.existsSync(fullPath)) {
+    if (!fullPath || !fs.existsSync(fullPath)) {
       cachedBmFontBytes = null;
       return null;
     }
     const buf = fs.readFileSync(fullPath);
-    cachedBmFontBytes = buf && buf.byteLength > 0 ? new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) : null;
+    if (!buf || buf.byteLength <= 0) {
+      cachedBmFontBytes = null;
+      return null;
+    }
+    const rawDirHref = pathToFileURL(path.dirname(fullPath)).href;
+    const fontDirUrl = rawDirHref.endsWith('/') ? rawDirHref : `${rawDirHref}/`;
+    cachedBmFontBytes = {
+      bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+      fontDirUrl,
+    };
   } catch (_error) {
     cachedBmFontBytes = null;
   }
@@ -474,26 +545,60 @@ function loadBmFontBytesOnce() {
 
 function loadItemCatalogOnce() {
   if (cachedItemCatalog !== null) return cachedItemCatalog;
-  cachedItemCatalog = itemCatalogCore.loadItemCatalog(__dirname);
+  const resolveOpts = getRawAssetResolveOptions();
+  cachedItemCatalog = itemCatalogCore.loadItemCatalog({
+    appRootDir: __dirname,
+    rawAssetResolver: (relPath) => assetPaths.resolveRawAssetPath(relPath, resolveOpts),
+  });
   return cachedItemCatalog;
 }
 
 // ======================== 配置持久化（仅主进程经 storage.js 读写 config.json） ========================
 
-function resolveConfigDirectory() {
-  if (typeof process.env.BABY_PLUM_DATA_DIR === 'string' && process.env.BABY_PLUM_DATA_DIR.trim().length > 0) {
-    return path.resolve(process.env.BABY_PLUM_DATA_DIR.trim());
-  }
-  if (!app.isPackaged) {
-    return __dirname;
-  }
-  const exeDir = path.dirname(process.execPath);
+function migrateLegacyExeConfigIfNeeded(userDataDir, execPath = process.execPath, fsApi = fs) {
+  if (!userDataDir || !execPath) return { migrated: false, reason: 'invalid_args' };
   try {
-    fs.accessSync(exeDir, fs.constants.W_OK);
-    return exeDir;
-  } catch (_error) {
-    return app.getPath('userData');
+    const resolvedUserData = path.resolve(userDataDir);
+    const resolvedExeDir = path.resolve(path.dirname(execPath));
+    const sameDir =
+      process.platform === 'win32'
+        ? resolvedUserData.toLowerCase() === resolvedExeDir.toLowerCase()
+        : resolvedUserData === resolvedExeDir;
+    if (sameDir) return { migrated: false, reason: 'same_dir' };
+
+    const legacyConfigPath = path.join(resolvedExeDir, 'config.json');
+    const targetConfigPath = path.join(resolvedUserData, 'config.json');
+    if (fsApi.existsSync(targetConfigPath)) {
+      return { migrated: false, reason: 'target_exists' };
+    }
+    if (!fsApi.existsSync(legacyConfigPath)) {
+      return { migrated: false, reason: 'legacy_missing' };
+    }
+    fsApi.mkdirSync(resolvedUserData, { recursive: true });
+    fsApi.copyFileSync(legacyConfigPath, targetConfigPath);
+    return { migrated: true, from: legacyConfigPath, to: targetConfigPath };
+  } catch (error) {
+    console.warn('[main] 无损迁移旧版 exe 同目录 config.json 失败，将继续使用 userData 目录:', error);
+    return { migrated: false, reason: 'error' };
   }
+}
+
+function resolveConfigDirectory(deps = null) {
+  const env = deps && deps.env ? deps.env : process.env;
+  const appApi = deps && 'app' in deps ? deps.app : app;
+  const rootDir = deps && typeof deps.appRootDir === 'string' ? deps.appRootDir : __dirname;
+  const execPath = deps && typeof deps.execPath === 'string' ? deps.execPath : process.execPath;
+  const fsApi = deps && deps.fs ? deps.fs : fs;
+
+  if (env && typeof env.BABY_PLUM_DATA_DIR === 'string' && env.BABY_PLUM_DATA_DIR.trim().length > 0) {
+    return path.resolve(env.BABY_PLUM_DATA_DIR.trim());
+  }
+  if (!appApi || !appApi.isPackaged) {
+    return rootDir;
+  }
+  const userDataDir = appApi.getPath('userData');
+  migrateLegacyExeConfigIfNeeded(userDataDir, execPath, fsApi);
+  return userDataDir;
 }
 
 function resolveDshCachePath() {
@@ -1326,8 +1431,10 @@ function trimAndScaleBgraNearest(bgraBuf, srcWidth, srcHeight, targetSize) {
 
 function buildMultiResIconFromSheet(relSheetPath, cropRect) {
   try {
-    const spritePath = path.join(__dirname, relSheetPath);
-    if (!fs.existsSync(spritePath)) return null;
+    const resolvedRaw = assetPaths.resolveRawAssetPath(relSheetPath, getRawAssetResolveOptions());
+    const isRawPrefixed = typeof relSheetPath === 'string' && /^(?:\.\/)*assets[\\/]raw(?:[\\/]|$)/i.test(relSheetPath);
+    const spritePath = resolvedRaw || (!isRawPrefixed && typeof relSheetPath === 'string' ? path.join(__dirname, relSheetPath) : null);
+    if (!spritePath || !fs.existsSync(spritePath)) return null;
     const sheetImg = nativeImage.createFromPath(spritePath);
     if (!sheetImg || sheetImg.isEmpty()) return null;
     const sheetSize = sheetImg.getSize();
@@ -3614,6 +3721,22 @@ bootstrapSingleInstance({
       createTray();
       registerGlobalHotkeys();
 
+      // 打包态启动后非阻塞异步沉淀随包素材至用户外置目录（不阻塞窗口与首帧）
+      if (app && app.isPackaged && typeof process.resourcesPath === 'string' && process.resourcesPath.length > 0) {
+        const externalBaseDir = resolveExternalRawBaseDir();
+        if (externalBaseDir) {
+          assetPaths
+            .seedExternalRawAssetsAsync({
+              sourceRawDir: path.join(process.resourcesPath, 'assets', 'raw'),
+              targetRawDir: path.join(externalBaseDir, 'assets', 'raw'),
+              appVersion: APP_VERSION,
+            })
+            .catch((err) => {
+              console.warn('[main] 外置素材异步沉淀异常，已安全忽略:', err);
+            });
+        }
+      }
+
       screen.on('display-metrics-changed', handleDisplayMetricsChanged);
       screen.on('display-added', handleDisplayMetricsChanged);
       screen.on('display-removed', handleDisplayMetricsChanged);
@@ -3685,6 +3808,10 @@ module.exports = {
   DRAG_FALLBACK_TIMEOUT_MS,
   THROUGH_POLL_INTERVAL_MS,
   configureIsolatedUserDataPath,
+  resolveConfigDirectory,
+  migrateLegacyExeConfigIfNeeded,
+  resolveExternalRawBaseDir,
+  getRawAssetResolveOptions,
   bootstrapSingleInstance,
   sanitizeDisabledInteractiveIds,
   sanitizeBusinessConfig,
