@@ -25,16 +25,16 @@
         <canvas id="bm-close-x" class="bm-canvas" aria-hidden="true"></canvas>
       </button>
 
-      <!-- 宽屏双区纸面布局：左侧反倾便签 + 裸纸手写 4 Tab；右侧微倾撕边纸主舞台 -->
+      <!-- 瘦左肥右三纸叠压布局：左栏（档案便签 + 独立硬币/钥匙小羊皮纸 + 4 Tab 导航）；右侧微倾撕边纸主舞台 -->
       <div class="panel-workspace">
-        <!-- 左侧栏 -->
+        <!-- 左侧栏：三纸叠压耦合（预留 M5.2 地下室/图鉴纵向空间） -->
         <aside class="panel-sidebar">
-          <!-- 反倾角色档案便签（图钉固定，无锐利黑框） -->
+          <!-- 顶层 · 档案便签（仅留头像、形态、称号与状态/LUCK） -->
           <div class="profile-note">
             <span class="paper-pin pin-profile" aria-hidden="true"></span>
             <div class="profile-top">
               <div class="avatar-spot">
-                <canvas id="avatar-canvas" width="36" height="36" aria-label="当前皮肤动态头像"></canvas>
+                <canvas id="avatar-canvas" width="32" height="32" aria-label="当前皮肤动态头像"></canvas>
               </div>
               <div class="profile-meta">
                 <canvas id="bm-form-name" class="bm-canvas" aria-label="当前形态"></canvas>
@@ -42,14 +42,21 @@
                 <canvas id="bm-state-luck" class="bm-canvas" aria-label="运行状态与幸运"></canvas>
               </div>
             </div>
-            <div class="coin-line" title="当前金币余额">
-              <canvas id="header-coin-canvas" width="14" height="14" aria-hidden="true"></canvas>
-              <canvas id="bm-coin-value" class="bm-canvas" aria-label="当前金币"></canvas>
-              <canvas id="bm-total-earned" class="bm-canvas coin-total-canvas" aria-label="累计金币"></canvas>
+          </div>
+
+          <!-- 中层 · 独立「硬币 + 钥匙」小羊皮纸（严格两行原版计数，无炸弹） -->
+          <div class="pickup-note" aria-label="硬币与钥匙计数">
+            <div class="pickup-row" title="当前硬币余额">
+              <canvas id="pickup-coin-canvas" class="pickup-icon" width="16" height="16" aria-hidden="true"></canvas>
+              <canvas id="bm-coin-value" class="bm-canvas pickup-count" aria-label="当前硬币"></canvas>
+            </div>
+            <div class="pickup-row" title="当前钥匙数量">
+              <canvas id="pickup-key-canvas" class="pickup-icon" width="16" height="16" aria-hidden="true"></canvas>
+              <canvas id="bm-key-value" class="bm-canvas pickup-count" aria-label="当前钥匙"></canvas>
             </div>
           </div>
 
-          <!-- 撕边纸底托 4-Tab 手写导航（与左上角便签、右侧主纸面形成三纸面统一层级） -->
+          <!-- 底层 · 4-Tab 导航撕边纸（纵向空间自然预留给 M5.2 地下室/图鉴） -->
           <nav class="tab-nav" role="tablist" aria-label="功能分区">
             <button
               class="tab-item active"
@@ -97,10 +104,6 @@
             </button>
             <span class="paper-pin pin-nav" aria-hidden="true"></span>
           </nav>
-
-          <div class="sidebar-doodle-hint">
-            <canvas id="bm-sidebar-hint" class="bm-canvas" aria-hidden="true"></canvas>
-          </div>
         </aside>
 
         <!-- 右侧主舞台：原版 menushadow.png 投影 + 微倾撕边纸 -->

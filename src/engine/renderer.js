@@ -950,6 +950,10 @@
       const ctx = this.ctx;
       const scale = normalizeRenderScale(pet.scale);
       const extraLift = Number.isFinite(pet.extraLiftPx) && pet.extraLiftPx > 0 ? pet.extraLiftPx : 0;
+      const pressScaleX =
+        Number.isFinite(pet.pressScaleX) && pet.pressScaleX > 0 ? pet.pressScaleX : 1;
+      const pressScaleY =
+        Number.isFinite(pet.pressScaleY) && pet.pressScaleY > 0 ? pet.pressScaleY : 1;
       const petImage = (pet && pet.spriteImage) || (assets && assets.babyplumImage) || null;
       const hasBabyPlumSprite = Boolean(
         petImage && pet.anm2Frame && typeof ctx.drawImage === 'function'
@@ -977,7 +981,10 @@
           if (f.rotation !== 0) {
             ctx.rotate((f.rotation * Math.PI) / 180);
           }
-          ctx.scale((f.xScale / 100) * scale * spriteScale, (f.yScale / 100) * scale * spriteScale);
+          ctx.scale(
+            (f.xScale / 100) * scale * spriteScale * pressScaleX,
+            (f.yScale / 100) * scale * spriteScale * pressScaleY
+          );
           if (Number.isFinite(f.alphaTint) && f.alphaTint < 255) {
             ctx.globalAlpha *= Math.max(0, f.alphaTint / 255);
           }
@@ -1001,7 +1008,14 @@
         const rows = PLACEHOLDER_GRID.length;
         const originX = Math.round(pet.x - (cols * pixelSize) / 2);
         const originY = Math.round(pet.y - extraLift - (rows * pixelSize) / 2);
+        const hasPressScale = pressScaleX !== 1 || pressScaleY !== 1;
 
+        if (hasPressScale) {
+          ctx.save();
+          ctx.translate(pet.x, pet.y - extraLift);
+          ctx.scale(pressScaleX, pressScaleY);
+          ctx.translate(-pet.x, -(pet.y - extraLift));
+        }
         for (let r = 0; r < rows; r += 1) {
           const line = PLACEHOLDER_GRID[r];
           for (let c = 0; c < cols; c += 1) {
@@ -1011,6 +1025,9 @@
             if (!color) continue;
             this._drawSnappedCell(originX, originY, c, r, pixelSize, pixelSize, color);
           }
+        }
+        if (hasPressScale) {
+          ctx.restore();
         }
       }
 

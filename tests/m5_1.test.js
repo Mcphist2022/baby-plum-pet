@@ -447,14 +447,17 @@ test('M5.1-5 纯以撒像素宽屏面板：移除暗色/双主题/空壳页/对�
   }
 });
 
-test('M5.1-6 全屏视频防黑屏/防暂停根治：disableHardwareAcceleration、focusable:false、F9 可靠与全局按下态不提前解穿透', () => {
+test('M5.1-6 恢复 GPU 硬件加速（60 FPS）+ WS_EX_TOOLWINDOW 防黑屏/防暂停、focusable:false、F9 可靠与全局按下态不提前解穿透', () => {
   const mainJs = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
 
-  // 1. 必须在 app.whenReady() 之前禁用硬件加速，根治 Windows DWM MPO 硬件叠加层黑屏
-  const disableHwIdx = mainJs.indexOf('app.disableHardwareAcceleration()');
-  const whenReadyIdx = mainJs.indexOf('app.whenReady().then(');
-  assert.ok(disableHwIdx > 0, 'main.js must call app.disableHardwareAcceleration()');
-  assert.ok(whenReadyIdx > disableHwIdx, 'app.disableHardwareAcceleration() must run BEFORE app.whenReady()');
+  // 1. 严禁禁用硬件加速（恢复 GPU 60 FPS，靠 WS_EX_TOOLWINDOW + focusable:false 避免 Edge/B 站黑屏与暂停）
+  assert.doesNotMatch(
+    mainJs,
+    /app\.disableHardwareAcceleration\s*\(/,
+    'main.js must NOT call app.disableHardwareAcceleration()'
+  );
+  assert.match(mainJs, /ensureMainWindowToolWindowStyle/);
+  assert.match(mainJs, /WIN32_WS_EX_TOOLWINDOW/);
 
   // 2. 主窗口必须启用 focusable: false（Windows WS_EX_NOACTIVATE）并使用 showInactive()
   assert.match(mainJs, /focusable:\s*false/);

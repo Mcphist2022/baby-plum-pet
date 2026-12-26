@@ -9,12 +9,17 @@ const path = require('node:path');
 const mainExports = require('../main.js');
 const {
   PassThroughController,
+  PressFeedbackController,
+  PRESS_SQUASH_SCALE_X,
+  PRESS_SQUASH_SCALE_Y,
+  createForceThroughHandler,
   createWatchdogCursorHandler,
   guardStalePressBeforePointerDown,
   STALE_LOCK_GRACE_MS,
 } = require('../src/app.js');
 const { EventBus } = require('../src/core/event_bus.js');
-const { InputRouter } = require('../src/pet/input_router.js');
+const { InputRouter, DEFAULT_GESTURE_CONFIG } = require('../src/pet/input_router.js');
+const { Renderer } = require('../src/engine/renderer.js');
 
 const ROOT = path.join(__dirname, '..');
 
@@ -278,18 +283,39 @@ test('Hardening-4 P1/P2 看门狗 koffi 缺失超时脱困、非拖拽失联 500
   assert.equal(popupCount, 1);
 });
 
-test('Hardening-5 缩小面板 524x352 契约、8px 透明边距与三纸面去白边/左 4-Tab 撕边纸底托', () => {
-  assert.equal(mainExports.PANEL_WIDTH, 524);
-  assert.equal(mainExports.PANEL_HEIGHT, 352);
+test('Hardening-5 终极紧凑面板 496x332 契约、8px 透明边距、左栏三纸叠压耦合（硬币+钥匙小羊皮纸无炸弹）与去白边/去死留白', () => {
+  assert.equal(mainExports.PANEL_WIDTH, 496);
+  assert.equal(mainExports.PANEL_HEIGHT, 332);
+  const panelHtml = fs.readFileSync(path.join(ROOT, 'panel.html'), 'utf8');
   const panelCss = fs.readFileSync(path.join(ROOT, 'src', 'panel', 'panel.css'), 'utf8');
   const panelJs = fs.readFileSync(path.join(ROOT, 'src', 'panel', 'panel.js'), 'utf8');
 
   assert.match(panelCss, /body\s*\{[\s\S]*?padding:\s*8px;/);
   assert.match(panelCss, /border-radius:\s*15px;/);
   assert.match(panelCss, /border:\s*3px\s+solid\s+#2b2420;/);
+  assert.match(panelCss, /grid-template-columns:\s*13[4-8]px\s+1fr;/);
 
-  // 四块撕边纸外层背景必须全部为 transparent，杜绝 border-image 外圈发白矩形封边
-  for (const selector of ['\\.profile-note', '\\.tab-nav', '\\.floating-timer-note', '\\.stage-sheet']) {
+  // 彻底删除冗余底部提示行 & 去掉 .settings-footer 的 margin-top: auto 消除右侧底栏死留白
+  assert.equal(panelHtml.includes('sidebar-doodle-hint'), false, 'redundant sidebar hint must be removed');
+  assert.equal(panelHtml.includes('bm-sidebar-hint'), false);
+  const footerMatch = panelCss.match(/\.settings-footer\s*\{[\s\S]*?\}/);
+  assert.ok(footerMatch, 'missing .settings-footer rule');
+  assert.doesNotMatch(footerMatch[0], /margin-top:\s*auto/, '.settings-footer must not push to bottom with margin-top: auto');
+
+  // 方案 A：独立硬币 + 钥匙小羊皮纸（严格两行，绝不含炸弹）
+  const pickupSection = panelHtml.match(/<div class="pickup-note"[\s\S]*?<\/div>\s*\n\s*<!-- 底层/);
+  assert.ok(pickupSection, 'panel.html must contain .pickup-note');
+  assert.ok(pickupSection[0].includes('id="pickup-coin-canvas"'));
+  assert.ok(pickupSection[0].includes('id="bm-coin-value"'));
+  assert.ok(pickupSection[0].includes('id="pickup-key-canvas"'));
+  assert.ok(pickupSection[0].includes('id="bm-key-value"'));
+  assert.doesNotMatch(pickupSection[0], /bomb|炸弹/i, '.pickup-note must NOT contain bomb row');
+  assert.match(panelJs, /drawPickupKeyIcon/);
+  assert.match(panelJs, /drawImage\(hudPickupsImg,\s*16,\s*0,\s*16,\s*16/);
+  assert.match(panelJs, /formatPickupCount/);
+
+  // 全部 5 块撕边纸外层背景必须全部为 transparent，杜绝 border-image 外圈发白矩形封边
+  for (const selector of ['\\.profile-note', '\\.pickup-note', '\\.tab-nav', '\\.floating-timer-note', '\\.stage-sheet']) {
     const blockRe = new RegExp(`${selector}\\s*\\{[\\s\\S]*?\\}`);
     const match = panelCss.match(blockRe);
     assert.ok(match, `missing CSS rule for ${selector}`);
@@ -456,7 +482,7 @@ test('Hardening-7 渲染层 WATCHDOG_CURSOR 状态漂移/异常锁态自愈与 o
     gestureConfig: {
       drag_threshold_px: 5,
       long_press_ms: 500,
-      multi_click_window_ms: 350,
+      multi_click_window_ms: 240,
       flick_window_ms: 100,
       flick_speed_threshold_px_s: 900,
     },
@@ -560,7 +586,287 @@ test('Hardening-7 渲染层 WATCHDOG_CURSOR 状态漂移/异常锁态自愈与 o
   router.handlePointerUp({ x: 400, y: 300, button: 0, pointerId: 22 });
   assert.equal(router.isPressing(), false);
   for (const [, entry] of [...scheduledTimers.entries()]) {
-    if (entry.delay <= 350) entry.fn();
+    if (entry.delay <= 240) entry.fn();
   }
   assert.equal(singleClicks.length, 1, 'first click after stale _pressing cleanup must fire pet:single_click');
+});
+
+test('Hardening-8 M5.1 终极收口：无 disableHardwareAcceleration + 240ms 窗口 + 按压微缩放反馈 + 糖梅笛自动关面板/禁右键/左键召回', () => {
+  // 1. 无 disableHardwareAcceleration 契约 & multi_click_window_ms = 240
+  const mainJs = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+  assert.doesNotMatch(mainJs, /app\.disableHardwareAcceleration\s*\(/);
+  assert.equal(DEFAULT_GESTURE_CONFIG.multi_click_window_ms, 240);
+
+  // 2. PressFeedbackController 即时按压形变与平滑回弹 + Renderer 接入
+  const pf = new PressFeedbackController();
+  assert.deepEqual(pf.getScale(), { scaleX: 1, scaleY: 1, pressed: false });
+  const down = pf.pressDown();
+  assert.equal(down.scaleX, PRESS_SQUASH_SCALE_X);
+  assert.equal(down.scaleY, PRESS_SQUASH_SCALE_Y);
+  assert.equal(down.pressed, true);
+
+  // 按住期间保持形变，松手后平滑回弹至 1.0
+  pf.update(0.016);
+  assert.equal(pf.getScale().scaleX, PRESS_SQUASH_SCALE_X);
+  pf.release();
+  const mid = pf.update(0.04);
+  assert.ok(mid.scaleX > 1 && mid.scaleX < PRESS_SQUASH_SCALE_X);
+  assert.ok(mid.scaleY < 1 && mid.scaleY > PRESS_SQUASH_SCALE_Y);
+  for (let i = 0; i < 25; i += 1) pf.update(0.02);
+  assert.deepEqual(pf.getScale(), { scaleX: 1, scaleY: 1, pressed: false });
+
+  // 验证 Renderer._drawPet 正确乘入 pressScaleX / pressScaleY
+  const scaleCalls = [];
+  const mockCtx = {
+    imageSmoothingEnabled: true,
+    globalAlpha: 1,
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    setTransform() {},
+    clearRect() {},
+    fillRect() {},
+    beginPath() {},
+    arc() {},
+    ellipse() {},
+    fill() {},
+    stroke() {},
+    save() {},
+    restore() {},
+    translate() {},
+    rotate() {},
+    drawImage() {},
+    scale(sx, sy) {
+      scaleCalls.push([sx, sy]);
+    },
+  };
+  const renderer = new Renderer(
+    { width: 0, height: 0, style: {}, getContext: () => mockCtx },
+    { logicalWidth: 800, logicalHeight: 600, dpr: 1 }
+  );
+  renderer.render({
+    pet: {
+      x: 400,
+      y: 300,
+      groundX: 400,
+      groundY: 356,
+      scale: 2,
+      pressScaleX: 1.06,
+      pressScaleY: 0.92,
+      visible: true,
+      spriteImage: { tag: 'classic' },
+      anm2Frame: {
+        visible: true,
+        xPosition: 0,
+        yPosition: 0,
+        xPivot: 32,
+        yPivot: 64,
+        xCrop: 0,
+        yCrop: 0,
+        width: 64,
+        height: 64,
+        xScale: 100,
+        yScale: 100,
+        rotation: 0,
+        alphaTint: 255,
+      },
+    },
+    fx: { bullets: [], stains: [], splashes: [], smokes: [] },
+  });
+  assert.ok(
+    scaleCalls.some(([sx, sy]) => Math.abs(sx - 2 * 1.06) < 1e-6 && Math.abs(sy - 2 * 0.92) < 1e-6),
+    `expected press squash scale in ${JSON.stringify(scaleCalls)}`
+  );
+
+  // 3. 面板点「放过它」(flute:collapse) 立即自动关闭面板（hidePanel('flute-collapse')）
+  const calls = [];
+  assert.equal(
+    mainExports.handlePanelCommandPayload(
+      { action: 'flute:collapse', value: null },
+      {
+        hidePanel: (reason) => calls.push(['hidePanel', reason]),
+        sendContextAction: (action, val) => calls.push(['sendContextAction', action, val]),
+      }
+    ),
+    true
+  );
+  assert.deepEqual(calls, [
+    ['hidePanel', 'flute-collapse'],
+    ['sendContextAction', 'flute:collapse', null],
+  ]);
+
+  // 4. 静态校验：糖梅笛态严格禁右键（getPrimaryPanelTarget 返回 null、onContextMenu 拦截、onPointerDown 仅左键召回）
+  const appJs = fs.readFileSync(path.join(ROOT, 'src', 'app.js'), 'utf8');
+  const panelJs = fs.readFileSync(path.join(ROOT, 'src', 'panel', 'panel.js'), 'utf8');
+  assert.match(appJs, /function getPrimaryPanelTarget\(\)\s*\{[\s\S]*?if\s*\(fluteMode\.isFluteVisible\(\)\)\s*return null;/);
+  assert.match(appJs, /function onContextMenu\(event\)\s*\{\s*event\.preventDefault\(\);[\s\S]*?if\s*\(fluteMode\.isFluteVisible\(\)\)\s*\{\s*return;\s*\}/);
+  assert.match(appJs, /if\s*\(fluteMode\.isFluteVisible\(\)\)\s*\{\s*if\s*\(event\.button\s*!==\s*0\)\s*return;/);
+  assert.match(appJs, /forceCursorResync:\s*true/);
+  assert.match(panelJs, /if\s*\(collapsing\s*&&\s*typeof\s+bridge\.hidePanel\s*===\s*'function'\)\s*\{\s*bridge\.hidePanel\(\);/);
+});
+
+test('Hardening-9 原子解锁防反向漂移 + 双向漂移自愈 + 待定单击计时器防误杀 + 单屏 resync 补发', () => {
+  // 1. 原子解锁（onStaleLockCleanup / resetLocksSilently）：主进程 THROUGH 态清理残留锁时绝不向主进程误发 ignore=false
+  const ipcCalls = [];
+  const passThrough = new PassThroughController({
+    setIgnoreMouseEvents(ignore, opts) {
+      ipcCalls.push({ ignore, opts });
+    },
+  });
+  const bus = new EventBus();
+  const singleClicks = [];
+  bus.on('pet:single_click', (p) => singleClicks.push(p));
+
+  let nowMs = 1000;
+  const timers = new Map();
+  let nextTimerId = 1;
+  const petTarget = { x: 400, y: 300, hitRadius: 44, kind: 'pet' };
+  const mouse = { x: 400, y: 300, inside: true };
+
+  const router = new InputRouter({
+    eventBus: bus,
+    gestureConfig: DEFAULT_GESTURE_CONFIG,
+    getAnchor: () => ({ x: 400, y: 300 }),
+    isHit: (x, y) => Math.hypot(x - petTarget.x, y - petTarget.y) <= petTarget.hitRadius,
+    onDragLockChange: (locked) => passThrough.setDragLock(locked),
+    now: () => nowMs,
+    setTimer: (fn, delay) => {
+      const id = nextTimerId++;
+      timers.set(id, { fn, delay });
+      return id;
+    },
+    clearTimer: (id) => timers.delete(id),
+  });
+
+  // 制造双锁残留（_dragLocked=true 且 _pressLocked=true），再模拟主进程处于 THROUGH 触发 watchdog 清理
+  assert.equal(router.handlePointerDown({ x: 400, y: 300, button: 0, pointerId: 1 }), true);
+  passThrough.setPressLock(true);
+  ipcCalls.length = 0;
+
+  const onWatchdog = createWatchdogCursorHandler({
+    passThrough,
+    inputRouter: router,
+    handlePointerCoordinates: (x, y) => {
+      mouse.x = x;
+      mouse.y = y;
+      mouse.inside = true;
+      passThrough.evaluate(mouse, [petTarget]);
+    },
+    getLastPointerActivityAt: () => 0,
+    now: () => nowMs + 1000,
+  });
+
+  // 光标在宠物外，mainIgnoreMouse=true：清理期间与清理后总计 0 次 IPC（彻底消除先误发 ignore=false 引发的反向漂移）
+  onWatchdog({ x: 700, y: 700, mainIgnoreMouse: true, physicalButtonsDown: false, resync: true });
+  assert.equal(passThrough.isLocked(), false);
+  assert.equal(passThrough.getMode(), 'THROUGH');
+  assert.equal(ipcCalls.length, 0, 'atomic stale-lock cleanup when main is THROUGH must emit ZERO stray IPC');
+
+  // 2. 反向漂移自愈：主进程 CAPTURE (mainIgnoreMouse=false)，但渲染层滞留 THROUGH (isIgnoring=true) 且光标在宠物外
+  assert.equal(passThrough.isIgnoring(), true);
+  ipcCalls.length = 0;
+  onWatchdog({ x: 750, y: 750, mainIgnoreMouse: false, physicalButtonsDown: false, resync: false });
+  assert.equal(passThrough.getMode(), 'THROUGH');
+  assert.equal(ipcCalls.length, 1, 'reverse drift (main=CAPTURE, renderer=THROUGH) must force-sync THROUGH to main');
+  assert.equal(ipcCalls[0].ignore, true);
+
+  // 3. 保护已松手的待定单击计时器不被 onForceThrough(window-blur / watchdog-button-released / watchdog-capture-stale) 误杀
+  const onForceThrough = createForceThroughHandler({
+    passThrough,
+    inputRouter: router,
+    onResetMouse: () => {
+      mouse.inside = false;
+    },
+  });
+
+  for (const safeReason of ['window-blur', 'watchdog-button-released', 'watchdog-capture-stale']) {
+    singleClicks.length = 0;
+    timers.clear();
+    assert.equal(router.handlePointerDown({ x: 400, y: 300, button: 0, pointerId: 5 }), true);
+    router.handlePointerUp({ x: 400, y: 300, button: 0, pointerId: 5 });
+    assert.equal(router.hasPendingClickWindow(), true);
+
+    onForceThrough({ reason: safeReason });
+    assert.equal(router.hasPendingClickWindow(), true, `${safeReason} must NOT kill already-released click timer`);
+    for (const [, entry] of [...timers.entries()]) entry.fn();
+    assert.equal(singleClicks.length, 1, `single click must still fire after ${safeReason}`);
+  }
+
+  // 而打开面板 / 和平收起 / 退出必须清空待定单击，绝不残留误触
+  for (const clearReason of ['panel-open', 'flute-collapse', 'app-quit']) {
+    singleClicks.length = 0;
+    timers.clear();
+    assert.equal(router.handlePointerDown({ x: 400, y: 300, button: 0, pointerId: 6 }), true);
+    router.handlePointerUp({ x: 400, y: 300, button: 0, pointerId: 6 });
+    assert.equal(router.hasPendingClickWindow(), true);
+
+    onForceThrough({ reason: clearReason });
+    assert.equal(router.hasPendingClickWindow(), false, `${clearReason} must clear pending click timer`);
+    assert.equal(timers.size, 0);
+  }
+
+  // 4. 修复单屏 resync 死分支：光标未出单屏窗且未移动，但 forceNextSync=true（如 blur / resume / flute_hidden）或物理键释放边沿均补发并复核 ToolWindow
+  const bounds = { x: 0, y: 0, width: 1920, height: 1080 };
+  const pollState = {
+    lastX: 500,
+    lastY: 500,
+    wasOutsideWindow: false,
+    lastButtonsDown: false,
+    forceNextSync: true,
+  };
+  let toolChecks = 0;
+  const sent = [];
+  const resForced = mainExports.runThroughCursorPollTick(pollState, {
+    getCursorScreenPoint: () => ({ x: 500, y: 500 }),
+    getBounds: () => bounds,
+    readPhysicalButtonsDown: () => false,
+    ensureToolWindow: () => {
+      toolChecks += 1;
+    },
+    sendCursor: (p) => sent.push(p),
+  });
+  assert.equal(resForced.sent, true);
+  assert.equal(resForced.forcedResync, true);
+  assert.equal(resForced.resync, true);
+  assert.equal(pollState.forceNextSync, false);
+  assert.equal(toolChecks, 1);
+  assert.equal(sent.length, 1);
+
+  // 再次同坐标无变化 -> 恢复正常去重，零冗余 IPC
+  const resDedup = mainExports.runThroughCursorPollTick(pollState, {
+    getCursorScreenPoint: () => ({ x: 500, y: 500 }),
+    getBounds: () => bounds,
+    readPhysicalButtonsDown: () => false,
+    ensureToolWindow: () => {
+      toolChecks += 1;
+    },
+    sendCursor: (p) => sent.push(p),
+  });
+  assert.equal(resDedup.sent, false);
+  assert.equal(resDedup.reason, 'deduped');
+  assert.equal(toolChecks, 1);
+
+  // 单屏内物理键按下 -> 释放边沿（光标静止不动）-> 同样触发 resync 与幂等 ToolWindow 复核
+  mainExports.runThroughCursorPollTick(pollState, {
+    getCursorScreenPoint: () => ({ x: 500, y: 500 }),
+    getBounds: () => bounds,
+    readPhysicalButtonsDown: () => true,
+    ensureToolWindow: () => {
+      toolChecks += 1;
+    },
+    sendCursor: (p) => sent.push(p),
+  });
+  const resRelease = mainExports.runThroughCursorPollTick(pollState, {
+    getCursorScreenPoint: () => ({ x: 500, y: 500 }),
+    getBounds: () => bounds,
+    readPhysicalButtonsDown: () => false,
+    ensureToolWindow: () => {
+      toolChecks += 1;
+    },
+    sendCursor: (p) => sent.push(p),
+  });
+  assert.equal(resRelease.sent, true);
+  assert.equal(resRelease.buttonReleasedEdge, true);
+  assert.equal(resRelease.resync, true);
+  assert.equal(toolChecks, 2);
 });

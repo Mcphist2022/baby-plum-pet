@@ -102,7 +102,7 @@ test('data/skills.json 初始参数完整：180 硬上限、水迹 3 秒、三�
 
   assert.equal(skills.gesture.drag_threshold_px, 5);
   assert.equal(skills.gesture.long_press_ms, 500);
-  assert.equal(skills.gesture.multi_click_window_ms, 350);
+  assert.equal(skills.gesture.multi_click_window_ms, 240);
   assert.equal(skills.gesture.flick_window_ms, 100);
   assert.ok(skills.gesture.flick_speed_threshold_px_s > 0);
 

@@ -9,9 +9,9 @@
  *         → pet:flick（若已进入拖拽，严格在 pet:drag_end 之后广播）。
  *       · 长按：左键位移 ≤ drag_threshold_px 且持续满 long_press_ms（默认 500ms）
  *         → pet:long_press（单次按压仅触发一次，绝不误触单击或拖拽）。
- *       · 单击 vs 三连击：multi_click_window_ms（默认 350ms）连击窗口；
+ *       · 单击 vs 三连击：multi_click_window_ms（默认 240ms）连击窗口；
  *         累计满 3 次立即广播 pet:triple_click 并清空队列；窗口到期恰好 1 次广播 pet:single_click；
- *         窗口到期为 2 次时按规则忽略（不触发单击也不触发三连击）。
+ *         窗口到期为 2 次时广播 pet:double_click（唤出/收起小羊皮纸）。
  *       · 右键隔离：非左键（button !== 0）一律忽略，不触发任何左键手势，为 M4 右键菜单预留。
  *   - 全部阈值均由外部注入的 data/skills.json gesture 段驱动，缺失字段按安全默认值兜底。
  *
@@ -37,7 +37,7 @@
   const DEFAULT_GESTURE_CONFIG = Object.freeze({
     drag_threshold_px: 5,
     long_press_ms: 500,
-    multi_click_window_ms: 350,
+    multi_click_window_ms: 240,
     flick_window_ms: 100,
     flick_speed_threshold_px_s: 900,
   });
@@ -502,12 +502,12 @@
         return;
       }
 
-      // 5. 有效短按：进入 350ms 连击判定窗口
+      // 5. 有效短按：进入连击判定窗口（默认 240ms）
       this._clickCount += 1;
       this._lastClickPos = { x: finalPos.x, y: finalPos.y };
 
       if (this._clickCount >= 3) {
-        // 达到 3 连击立即触发并清空队列，不额外等待 350ms
+        // 达到 3 连击立即触发并清空队列，不额外等待连击窗口
         // 精确携带第 3 次点击的鼠标逻辑坐标 (x, y) 与触发瞬间宠物当前中心 (petX, petY)
         const petCenter = this._safePetCenter();
         this._clearClickWindow();
@@ -551,16 +551,21 @@
     }
 
     /**
-     * 失焦 / pointercancel / 越界异常中断：安全结束拖拽、释放拖拽锁、清空全部计时器。
+     * 失焦 / pointercancel / 越界异常中断：安全结束拖拽、释放拖拽锁。
+     * @param {{ preservePendingClicks?: boolean }} [options]
+     *   preservePendingClicks=true 时仅中止未结束的按压/拖拽，保留已松手正在倒计时的合法单击/双击结算。
      */
-    cancel() {
+    cancel(options = {}) {
+      const preservePendingClicks = Boolean(options && options.preservePendingClicks);
       const wasPressing = this._pressing;
       const wasDragging = this._dragging;
       const pointerId = this._activePointerId;
       const lastPos = this._lastClampedPos || this._safeAnchor();
 
       this._clearLongPressTimer();
-      this._clearClickWindow();
+      if (!preservePendingClicks) {
+        this._clearClickWindow();
+      }
       this._pressing = false;
       this._dragging = false;
       this._longPressFired = false;
@@ -578,6 +583,17 @@
           timestamp: this._now(),
         });
       }
+    }
+
+    /**
+     * 仅中止进行中的按压/拖拽会话，严禁误杀正常松手后正在倒计时的合法单击/双击结算计时器。
+     */
+    cancelActivePress() {
+      this.cancel({ preservePendingClicks: true });
+    }
+
+    hasPendingClickWindow() {
+      return this._multiClickTimer !== null && this._clickCount > 0;
     }
 
     destroy() {

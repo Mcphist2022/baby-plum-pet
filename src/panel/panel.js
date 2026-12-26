@@ -270,7 +270,12 @@
     }
   }
 
-  function drawHeaderCoinIcon(canvasEl, hudPickupsImg) {
+  function formatPickupCount(value) {
+    const safe = Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
+    return safe < 100 ? String(safe).padStart(2, '0') : String(safe);
+  }
+
+  function drawPickupCoinIcon(canvasEl, hudPickupsImg) {
     if (!canvasEl) return;
     const ctx = canvasEl.getContext('2d');
     if (!ctx) return;
@@ -278,10 +283,47 @@
     ctx.imageSmoothingEnabled = false;
     if (hudPickupsImg) {
       ctx.drawImage(hudPickupsImg, 0, 0, 16, 16, 0, 0, canvasEl.width, canvasEl.height);
-    } else {
-      ctx.fillStyle = '#b47412';
-      ctx.fillRect(3, 2, 10, 12);
+      return;
     }
+    // 无 raw 像素画布兜底：原版风格金黄像素硬币
+    ctx.fillStyle = '#1b1411';
+    ctx.fillRect(4, 2, 8, 12);
+    ctx.fillRect(3, 4, 10, 8);
+    ctx.fillStyle = '#d9a426';
+    ctx.fillRect(5, 3, 6, 10);
+    ctx.fillRect(4, 5, 8, 6);
+    ctx.fillStyle = '#fae17d';
+    ctx.fillRect(6, 4, 3, 5);
+  }
+
+  function drawPickupKeyIcon(canvasEl, hudPickupsImg) {
+    if (!canvasEl) return;
+    const ctx = canvasEl.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
+    ctx.imageSmoothingEnabled = false;
+    if (hudPickupsImg) {
+      // hudpickups.png (128x80) 第一行第 2 格 (16, 0, 16, 16) 为以撒原版银钥匙
+      ctx.drawImage(hudPickupsImg, 16, 0, 16, 16, 0, 0, canvasEl.width, canvasEl.height);
+      return;
+    }
+    // 无 raw 像素画布兜底：原版风格斜向像素银钥匙
+    ctx.fillStyle = '#1b1411';
+    ctx.fillRect(6, 1, 7, 7);
+    ctx.fillRect(5, 6, 6, 4);
+    ctx.fillRect(3, 8, 6, 6);
+    ctx.fillRect(2, 10, 5, 5);
+    ctx.fillStyle = '#bfc5cc';
+    ctx.fillRect(7, 2, 5, 5);
+    ctx.fillRect(6, 7, 3, 3);
+    ctx.fillRect(4, 9, 4, 4);
+    ctx.fillRect(3, 11, 2, 3);
+    ctx.fillStyle = '#1b1411';
+    ctx.fillRect(9, 4, 2, 2);
+    ctx.fillStyle = '#eef2f6';
+    ctx.fillRect(7, 2, 3, 1);
+    ctx.fillRect(6, 7, 1, 2);
+    ctx.fillRect(4, 9, 1, 2);
   }
 
   function drawHeartMeter(canvasEl, value, styleKey, uiHeartsImg) {
@@ -337,19 +379,19 @@
   async function initPanel() {
     const avatarCanvas = document.getElementById('avatar-canvas');
     const avatarCtx = avatarCanvas ? avatarCanvas.getContext('2d') : null;
-    const headerCoinCanvas = document.getElementById('header-coin-canvas');
+    const pickupCoinCanvas = document.getElementById('pickup-coin-canvas');
+    const pickupKeyCanvas = document.getElementById('pickup-key-canvas');
     const closeBtn = document.getElementById('btn-close-panel');
     const closeXCanvas = document.getElementById('bm-close-x');
     const tabBtns = Array.from(document.querySelectorAll('.tab-item'));
     const tabPanes = Array.from(document.querySelectorAll('.tab-pane'));
 
-    // 左侧档案 BMFont Canvas
+    // 左侧档案与独立硬币/钥匙小羊皮纸 BMFont Canvas
     const bmFormName = document.getElementById('bm-form-name');
     const bmLevelTag = document.getElementById('bm-level-tag');
     const bmStateLuck = document.getElementById('bm-state-luck');
     const bmCoinValue = document.getElementById('bm-coin-value');
-    const bmTotalEarned = document.getElementById('bm-total-earned');
-    const bmSidebarHint = document.getElementById('bm-sidebar-hint');
+    const bmKeyValue = document.getElementById('bm-key-value');
     const badgeTimerEl = document.getElementById('badge-timer');
     const bmBadgeTimer = document.getElementById('bm-badge-timer');
 
@@ -510,7 +552,8 @@
     const uiHeartsImg = spriteLoader && spriteLoader.images ? spriteLoader.images.uiHearts : null;
     const hudPickupsImg = spriteLoader && spriteLoader.images ? spriteLoader.images.hudPickups : null;
     const uiOptionsMenuImg = spriteLoader && spriteLoader.images ? spriteLoader.images.uiOptionsMenu : null;
-    drawHeaderCoinIcon(headerCoinCanvas, hudPickupsImg);
+    drawPickupCoinIcon(pickupCoinCanvas, hudPickupsImg);
+    drawPickupKeyIcon(pickupKeyCanvas, hudPickupsImg);
 
     // BMFont 文本绘制缓存：避免同文本/同样式重复重绘
     const bmCache = new WeakMap();
@@ -536,12 +579,6 @@
 
     function paintStaticBmLabels() {
       paintBmText(closeXCanvas, '×', { scale: 0.92, color: PANEL_INK.primary, jitter: 'handwritten', seed: 'close-x', padX: 3, padY: 1 });
-      paintBmText(bmSidebarHint, '双击看板 · 右键面板', {
-        scale: 0.48,
-        color: PANEL_INK.secondary,
-        jitter: 'subtle',
-        seed: 'sidebar-hint',
-      });
 
       const staticEls = document.querySelectorAll('[data-bm-static]');
       for (const el of staticEls) {
@@ -561,7 +598,7 @@
         const label = canvas ? canvas.getAttribute('data-tab-label') || '' : '';
         const active = btn.dataset.tab === activeTabId;
         paintBmText(canvas, label, {
-          scale: 0.98,
+          scale: 0.9,
           color: active ? PANEL_INK.accent : PANEL_INK.primary,
           jitter: 'handwritten',
           seed: `tab:${btn.dataset.tab}`,
@@ -905,6 +942,7 @@
 
       const eco = state.economy && typeof state.economy === 'object' ? state.economy : {};
       const coins = Number.isFinite(eco.coins) ? eco.coins : 0;
+      const keys = Number.isFinite(eco.keys) ? eco.keys : 0;
       const level = Number.isFinite(eco.level) ? eco.level : 1;
       const title = typeof eco.title === 'string' && eco.title.length > 0 ? eco.title : '地下室小梅宝';
       const curXp = Number.isFinite(eco.currentLevelXp) ? eco.currentLevelXp : 0;
@@ -915,18 +953,17 @@
       const mood = Number.isFinite(eco.mood) ? eco.mood : 80;
       const effLuck = Number.isFinite(eco.effectiveLuck) ? eco.effectiveLuck : Number.isFinite(eco.luck) ? eco.luck : 0;
       const streak = Number.isFinite(eco.checkin_streak) ? eco.checkin_streak : 0;
-      const totalEarned = Number.isFinite(eco.total_coins_earned) ? eco.total_coins_earned : coins;
       const checkedInToday = Boolean(eco.checkedInToday);
 
       paintBmText(bmFormName, skinDef ? skinDef.name : '糖梅宝宝', {
-        scale: 0.68,
+        scale: 0.62,
         color: PANEL_INK.primary,
         jitter: 'handwritten',
         seed: 'form-name',
         padY: 1,
       });
       paintBmText(bmLevelTag, `Lv.${level} ${title}`, {
-        scale: 0.52,
+        scale: 0.48,
         color: PANEL_INK.primary,
         jitter: 'subtle',
         seed: 'level-tag',
@@ -934,24 +971,24 @@
       });
       const stateText = STATE_BADGE_MAP[state.stateLabel] || state.stateLabel || '待机中';
       paintBmText(bmStateLuck, `${stateText} · LUCK+${effLuck}`, {
-        scale: 0.47,
+        scale: 0.43,
         color: PANEL_INK.secondary,
         jitter: 'subtle',
         seed: 'state-luck',
         padY: 1,
       });
-      paintBmText(bmCoinValue, `${coins}¢`, {
-        scale: 0.68,
+      paintBmText(bmCoinValue, formatPickupCount(coins), {
+        scale: 0.78,
         color: PANEL_INK.primary,
         jitter: 'subtle',
-        seed: 'coin-val',
+        seed: 'pickup-coin',
         padY: 1,
       });
-      paintBmText(bmTotalEarned, `累计 ${totalEarned}¢`, {
-        scale: 0.47,
-        color: PANEL_INK.secondary,
+      paintBmText(bmKeyValue, formatPickupCount(keys), {
+        scale: 0.78,
+        color: PANEL_INK.primary,
         jitter: 'subtle',
-        seed: 'coin-total',
+        seed: 'pickup-key',
         padY: 1,
       });
 
@@ -1236,7 +1273,11 @@
       fluteToggleBtn.addEventListener('click', () => {
         playUiSfx('beep');
         if (!bridge) return;
-        bridge.sendCommand(state.isSpared ? 'flute:summon' : 'flute:collapse', null);
+        const collapsing = !state.isSpared;
+        bridge.sendCommand(collapsing ? 'flute:collapse' : 'flute:summon', null);
+        if (collapsing && typeof bridge.hidePanel === 'function') {
+          bridge.hidePanel();
+        }
       });
     }
 

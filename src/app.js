@@ -17,6 +17,7 @@
     const api = factory();
     root.BabyPlum = root.BabyPlum || {};
     root.BabyPlum.PassThroughController = api.PassThroughController;
+    root.BabyPlum.PressFeedbackController = api.PressFeedbackController;
     root.BabyPlum.createSafeFrameRunner = api.createSafeFrameRunner;
     root.BabyPlum.computeOrbitPosition = api.computeOrbitPosition;
     root.BabyPlum.computeScaleMetrics = api.computeScaleMetrics;
@@ -44,6 +45,81 @@
   const STALE_LOCK_GRACE_MS = 220;
   const FPS_SAMPLE_WINDOW_MS = 500;
   const CONFIG_SAVE_DEBOUNCE_MS = 250;
+  const PRESS_SQUASH_SCALE_X = 1.06;
+  const PRESS_SQUASH_SCALE_Y = 0.92;
+  const PRESS_REBOUND_RATE = 20;
+  const CLEAR_PENDING_CLICK_FORCE_THROUGH_REASONS = Object.freeze(
+    new Set(['panel-open', 'panel-guard', 'context-menu-guard', 'flute-collapse', 'app-quit', 'panel-quit'])
+  );
+
+  /**
+   * 左键按下命中糖梅宝宝的即时微压反馈控制器：
+   *   - pressDown(): 立即提供轻微弹性压扁形变（scaleX=1.06, scaleY=0.92），消除按下到出招的视觉空窗；
+   *   - release(): 松手 / 取消 / 开始拖拽时启动平滑指数回弹，自然归位至 (1.0, 1.0)。
+   */
+  class PressFeedbackController {
+    constructor(options = {}) {
+      this._squashX =
+        Number.isFinite(options.squashX) && options.squashX > 0 ? options.squashX : PRESS_SQUASH_SCALE_X;
+      this._squashY =
+        Number.isFinite(options.squashY) && options.squashY > 0 ? options.squashY : PRESS_SQUASH_SCALE_Y;
+      this._reboundRate =
+        Number.isFinite(options.reboundRate) && options.reboundRate > 0
+          ? options.reboundRate
+          : PRESS_REBOUND_RATE;
+      this._pressed = false;
+      this._scaleX = 1;
+      this._scaleY = 1;
+    }
+
+    pressDown() {
+      this._pressed = true;
+      this._scaleX = this._squashX;
+      this._scaleY = this._squashY;
+      return this.getScale();
+    }
+
+    release() {
+      this._pressed = false;
+      return this.getScale();
+    }
+
+    resetImmediate() {
+      this._pressed = false;
+      this._scaleX = 1;
+      this._scaleY = 1;
+    }
+
+    isPressed() {
+      return this._pressed;
+    }
+
+    update(dtSec) {
+      if (this._pressed) {
+        this._scaleX = this._squashX;
+        this._scaleY = this._squashY;
+        return this.getScale();
+      }
+      if (this._scaleX === 1 && this._scaleY === 1) {
+        return this.getScale();
+      }
+      const safeDt = Number.isFinite(dtSec) && dtSec > 0 ? dtSec : 0;
+      const alpha = 1 - Math.exp(-safeDt * this._reboundRate);
+      this._scaleX += (1 - this._scaleX) * alpha;
+      this._scaleY += (1 - this._scaleY) * alpha;
+      if (Math.abs(this._scaleX - 1) < 0.001) this._scaleX = 1;
+      if (Math.abs(this._scaleY - 1) < 0.001) this._scaleY = 1;
+      return this.getScale();
+    }
+
+    getScale() {
+      return {
+        scaleX: this._scaleX,
+        scaleY: this._scaleY,
+        pressed: this._pressed,
+      };
+    }
+  }
 
   function normalizeScale(scale) {
     return VALID_SCALES.includes(scale) ? scale : DEFAULT_SCALE;
@@ -190,11 +266,52 @@
   }
 
   /**
+   * 统一处理主进程 FORCE_THROUGH 推送：
+   *   - 原子清锁，避免在清理期间向主进程误发反向 IPC；
+   *   - 区分“中止进行中的按压/拖拽”与“清空已松手的连击结算计时器”：
+   *     对 window-blur / watchdog-button-released / watchdog-capture-stale 等瞬态恢复仅调用 cancelActivePress()，
+   *     绝不误杀正常松手后正在倒计时的合法单击/双击结算；仅打开面板、和平收起、退出等明确中断才全量清空。
+   */
+  function createForceThroughHandler({
+    passThrough,
+    inputRouter = null,
+    onClearPointerPresses = null,
+    onResetMouse = null,
+  }) {
+    return function onForceThroughPayload(payload) {
+      if (!passThrough) return;
+      const rawReason = payload && typeof payload.reason === 'string' ? payload.reason : 'force-through';
+      const shouldClearPendingClicks = CLEAR_PENDING_CLICK_FORCE_THROUGH_REASONS.has(rawReason);
+
+      // 先原子清空本地锁态，再通知 router / pointer 清理，严禁在清理中途回发 setIgnoreMouseEvents(false)
+      passThrough.resetLocksSilently(`main:${rawReason}`);
+      if (typeof onClearPointerPresses === 'function') {
+        onClearPointerPresses();
+      }
+      if (inputRouter) {
+        if (shouldClearPendingClicks) {
+          if (typeof inputRouter.cancel === 'function') inputRouter.cancel();
+        } else if (typeof inputRouter.cancelActivePress === 'function') {
+          inputRouter.cancelActivePress();
+        } else if (typeof inputRouter.cancel === 'function') {
+          inputRouter.cancel({ preservePendingClicks: true });
+        }
+      }
+      if (typeof onResetMouse === 'function') {
+        onResetMouse();
+      }
+      passThrough.forceThrough({ reason: `main:${rawReason}`, notifyMain: false });
+    };
+  }
+
+  /**
    * 统一处理主进程 WATCHDOG_CURSOR 坐标推送与 UIPI / 管理员窗口划过锁态自愈：
    *   - 当物理按键明确未按下（physicalButtonsDown === false）且非宽限期内合法按压时，
-   *     清理残留锁态与 _pressing，防止首击或命中评估被永久阻塞；
-   *   - 当主进程处于 THROUGH 而渲染层滞留在 CAPTURE（状态漂移）时，静默对齐至 THROUGH（notifyMain: false）
-   *     再送入 handlePointerCoordinates，避免漏发 CAPTURE 且零 setIgnoreMouseEvents 抖动。
+   *     原子清理残留锁态与未结束的 press/drag（不误杀已松手的待定单击/双击计时器），防止首击或命中评估被永久阻塞；
+   *   - 双向状态漂移自愈：
+   *     1) 正向漂移：主进程 THROUGH 而渲染层滞留 CAPTURE → 静默对齐至 THROUGH（notifyMain: false）再评估；
+   *     2) 反向漂移：主进程 CAPTURE 而渲染层滞留 THROUGH → 按当前坐标重新 evaluate 并向主进程强制同步真实状态（forceSend: true），
+   *        彻底杜绝「主进程 CAPTURE ↔ 渲染层 THROUGH」死锁。
    */
   function createWatchdogCursorHandler({
     passThrough,
@@ -231,14 +348,20 @@
         if (typeof onStaleLockCleanup === 'function') {
           onStaleLockCleanup(resync ? 'watchdog-resync-unlock' : 'watchdog-physical-up', { mainIgnoreMouse });
         } else {
-          if (inputRouter && typeof inputRouter.cancel === 'function') {
-            inputRouter.cancel();
+          if (typeof passThrough.resetLocksSilently === 'function') {
+            passThrough.resetLocksSilently('watchdog-stale-lock', {
+              preserveSentDragging: mainIgnoreMouse !== true,
+            });
+          }
+          if (inputRouter) {
+            if (typeof inputRouter.cancelActivePress === 'function') {
+              inputRouter.cancelActivePress();
+            } else if (typeof inputRouter.cancel === 'function') {
+              inputRouter.cancel({ preservePendingClicks: true });
+            }
           }
           if (mainIgnoreMouse === true) {
             passThrough.forceThrough({ reason: 'watchdog-stale-lock', notifyMain: false });
-          } else {
-            passThrough.setPressLock(false);
-            passThrough.setDragLock(false);
           }
         }
       } else if (
@@ -251,13 +374,24 @@
       }
 
       if (passThrough.isLocked()) return;
+
+      const reverseDesync = mainIgnoreMouse === false && passThrough.isIgnoring();
       if (!payload || !Number.isFinite(payload.x) || !Number.isFinite(payload.y)) {
         if (typeof onInvalid === 'function') {
           onInvalid();
+        } else if (reverseDesync) {
+          passThrough.forceThrough({ reason: 'watchdog-reverse-desync', notifyMain: true, forceSend: true });
         }
         return;
       }
+
       handlePointerCoordinates(payload.x, payload.y);
+
+      // 反向漂移自愈：主进程处于 CAPTURE 但渲染层评估后仍为 THROUGH（常规 evaluate 会因本端状态未变而去重不发 IPC），
+      // 此处强制向主进程同步真实 THROUGH 状态，打破主/渲死锁。
+      if (reverseDesync && !passThrough.isLocked() && passThrough.isIgnoring()) {
+        passThrough.forceThrough({ reason: 'watchdog-reverse-desync', notifyMain: true, forceSend: true });
+      }
     };
   }
 
@@ -403,6 +537,19 @@
       this._lastReason = reason;
       this._send(true, { notifyMain, force: forceSend, dragging: false });
       return 'THROUGH';
+    }
+
+    /**
+     * 原子静默清除全部按压/拖拽锁，不向主进程发任何中间 IPC（根治 onStaleLockCleanup 反向漂移）。
+     */
+    resetLocksSilently(reason = 'silent-unlock', options = {}) {
+      const preserveSentDragging = Boolean(options && options.preserveSentDragging);
+      this._dragLocked = false;
+      this._pressLocked = false;
+      if (!preserveSentDragging) {
+        this._lastSentDragging = false;
+      }
+      this._lastReason = reason;
     }
   }
 
@@ -667,6 +814,7 @@
 
     const debugHud = new ns.DebugHud({ eventBus, initialVisible: false, maxLogs: 6 });
     const passThrough = new PassThroughController(bridge);
+    const pressFeedback = new PressFeedbackController();
     const fluteMode = new ns.FluteMode({ eventBus, config: fluteConfig });
     const pomodoro = new ns.Pomodoro({ eventBus, config: pomodoroConfig });
     const contextMenu = new ns.ContextMenu({ eventBus });
@@ -847,10 +995,8 @@
     }
 
     function getPrimaryPanelTarget() {
-      if (fluteMode.isFluteVisible()) {
-        const flute = getActiveFluteTarget();
-        return { x: flute.x, y: flute.y, hitRadius: flute.hitRadius, kind: 'flute' };
-      }
+      // 溜溜笛态严格禁用右键开面板，仅保留左键直接召回
+      if (fluteMode.isFluteVisible()) return null;
       if (!stateMachine.isPetInteractive()) return null;
       return { x: currentPet.x, y: currentPet.y, hitRadius: currentPet.hitRadius, kind: 'pet' };
     }
@@ -922,9 +1068,13 @@
       };
     }
 
-    function syncPanelStateNow(nowMs = performance.now()) {
+    function syncPanelStateNow(nowMs = performance.now(), extra = null) {
       if (bridge && typeof bridge.syncPanelState === 'function') {
-        bridge.syncPanelState(buildPanelStateSnapshot(nowMs));
+        const snap = buildPanelStateSnapshot(nowMs);
+        if (extra && typeof extra === 'object') {
+          Object.assign(snap, extra);
+        }
+        bridge.syncPanelState(snap);
       }
     }
 
@@ -969,6 +1119,7 @@
       }
       if (activePressedPointers.size === 0) {
         releaseCapturedPointer();
+        pressFeedback.release();
         passThrough.setPressLock(false, mouse, getActiveHitTargets());
       }
     }
@@ -976,7 +1127,14 @@
     function clearAllPointerPresses() {
       activePressedPointers.clear();
       releaseCapturedPointer();
+      pressFeedback.release();
       passThrough.setPressLock(false);
+    }
+
+    function clearPointerPressesSilently() {
+      activePressedPointers.clear();
+      releaseCapturedPointer();
+      pressFeedback.release();
     }
 
     const inputRouter = new ns.InputRouter({
@@ -1063,17 +1221,14 @@
       });
       handlePointerCoordinates(event.clientX, event.clientY);
 
-      // 溜溜笛收起态：左键点击右下角笛子吹响召回，右键准备打开控制面板；均受全局按下态保护至 pointerup
+      // 溜溜笛收起态：仅处理左键点击右下角笛子直接召回，严格忽略右键
       if (fluteMode.isFluteVisible()) {
+        if (event.button !== 0) return;
         const flute = getActiveFluteTarget();
         if (isPointInCircle(event.clientX, event.clientY, flute.x, flute.y, flute.hitRadius)) {
-          if (event.button === 0) {
-            beginPointerPress(event);
-            inputRouter.cancel();
-            fluteMode.requestSummon('click', performance.now());
-          } else if (event.button === 2) {
-            beginPointerPress(event);
-          }
+          beginPointerPress(event);
+          inputRouter.cancel();
+          fluteMode.requestSummon('click', performance.now());
         }
         return;
       }
@@ -1113,6 +1268,7 @@
         isPointInCircle(event.clientX, event.clientY, currentPet.x, currentPet.y, currentPet.hitRadius)
       ) {
         beginPointerPress(event);
+        pressFeedback.pressDown();
         inputRouter.cancel();
         stateMachine.brakeBounce(performance.now());
         orbitBlend = 0;
@@ -1128,6 +1284,7 @@
         timestamp: performance.now(),
       });
       if (accepted) {
+        pressFeedback.pressDown();
         beginPointerPress(event);
       }
     }
@@ -1156,6 +1313,9 @@
     }
 
     function onPointerUp(event) {
+      if (!event || event.button === 0) {
+        pressFeedback.release();
+      }
       inputRouter.handlePointerUp({
         x: event.clientX,
         y: event.clientY,
@@ -1188,6 +1348,10 @@
 
     function onContextMenu(event) {
       event.preventDefault();
+      // 糖梅笛态严格禁用右键（严禁弹出控制面板或原生右键菜单）
+      if (fluteMode.isFluteVisible()) {
+        return;
+      }
       audioManager.unlock();
       handlePointerCoordinates(event.clientX, event.clientY);
 
@@ -1411,13 +1575,18 @@
         syncPanelStateNow();
       }),
 
+      eventBus.on('pet:drag_start', () => {
+        pressFeedback.release();
+      }),
+
       eventBus.on('pet:hide', (payload) => {
-        if (payload && payload.reason === 'spared' && coinPool) {
-          coinPool.clear();
+        const isSpared = Boolean(payload && payload.reason === 'spared');
+        if (isSpared) {
+          if (coinPool) coinPool.clear();
           passThrough.evaluate(mouse, getActiveHitTargets());
         }
         syncTrayStateNow();
-        syncPanelStateNow();
+        syncPanelStateNow(performance.now(), isSpared ? { forceCursorResync: true } : null);
       }),
 
       eventBus.on('pet:revive', () => {
@@ -1510,15 +1679,15 @@
       }
 
       if (typeof bridge.onForceThrough === 'function') {
-        unsubscribers.push(
-          bridge.onForceThrough((payload) => {
-            const rawReason = payload && typeof payload.reason === 'string' ? payload.reason : 'force-through';
-            inputRouter.cancel();
-            clearAllPointerPresses();
+        const handleForceThrough = createForceThroughHandler({
+          passThrough,
+          inputRouter,
+          onClearPointerPresses: clearPointerPressesSilently,
+          onResetMouse: () => {
             mouse.inside = false;
-            passThrough.forceThrough({ reason: `main:${rawReason}`, notifyMain: false });
-          })
-        );
+          },
+        });
+        unsubscribers.push(bridge.onForceThrough(handleForceThrough));
       }
 
       if (typeof bridge.onParchmentClose === 'function') {
@@ -1564,17 +1733,20 @@
           inputRouter,
           getLastPointerActivityAt: () => lastPointerActivityAt,
           onStaleLockCleanup: (reason, meta = {}) => {
-            inputRouter.cancel();
-            clearAllPointerPresses();
+            // 严格原子解锁：先静默清空锁态与指针计数，再中止未结束的 press/drag（不误杀已松手的待定单击），
+            // 杜绝清理途中向主进程误发 ignore=false 后再静默 forceThrough 引发的主/渲反向漂移。
+            clearPointerPressesSilently();
+            passThrough.resetLocksSilently(reason, {
+              preserveSentDragging: meta.mainIgnoreMouse !== true,
+            });
+            inputRouter.cancelActivePress();
             if (meta.mainIgnoreMouse === true) {
               passThrough.forceThrough({ reason, notifyMain: false });
-            } else {
-              passThrough.setDragLock(false);
             }
           },
           onInvalid: () => {
             mouse.inside = false;
-            passThrough.forceThrough({ reason: 'watchdog-invalid-cursor', notifyMain: true });
+            passThrough.forceThrough({ reason: 'watchdog-invalid-cursor', notifyMain: true, forceSend: true });
           },
         });
         unsubscribers.push(bridge.onWatchdogCursor(handleWatchdogCursor));
@@ -1632,8 +1804,9 @@
 
       syncViewportIfNeeded();
 
-      // 1. 推进 .anm2 时间轴、招式与 M4 演出（饶恕/溜溜笛/击破复活/番茄钟连招）
+      // 1. 推进 .anm2 时间轴、招式与 M4 演出（饶恕/溜溜笛/击破复活/番茄钟连招）以及按压微缩放回弹
       stateMachine.update(safeDtMs, now);
+      const pressScale = pressFeedback.update(dtSec);
 
       // 2. 推进固定对象池泪弹、水花、烟雾、3 秒血泊淡出与桌面硬币池
       bulletPool.update(safeDtMs, viewport);
@@ -1713,6 +1886,8 @@
           groundX: currentPet.x,
           groundY: currentPet.y + metrics.groundOffsetY,
           scale: currentPet.scale,
+          pressScaleX: pressScale.scaleX,
+          pressScaleY: pressScale.scaleY,
           bodyRadius: currentPet.bodyRadius,
           hitRadius: currentPet.hitRadius,
           facingX: currentPet.facingX,
@@ -1853,8 +2028,12 @@
     computeOrbitPosition,
     clampAnchor,
     PassThroughController,
+    PressFeedbackController,
+    PRESS_SQUASH_SCALE_X,
+    PRESS_SQUASH_SCALE_Y,
     createSafeFrameRunner,
     guardStalePressBeforePointerDown,
+    createForceThroughHandler,
     createWatchdogCursorHandler,
     startM1App: startApp,
     startApp,

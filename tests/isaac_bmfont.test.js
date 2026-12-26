@@ -479,8 +479,8 @@ test('BMFont-7 字形外包围盒测算防末字裁切（含 xoffset+width 溢�
 
   const wMatch = mainJs.match(/const\s+PANEL_WIDTH\s*=\s*(\d+)/);
   const hMatch = mainJs.match(/const\s+PANEL_HEIGHT\s*=\s*(\d+)/);
-  assert.equal(Number(wMatch && wMatch[1]), 524, 'PANEL_WIDTH must be 524');
-  assert.equal(Number(hMatch && hMatch[1]), 352, 'PANEL_HEIGHT must be 352');
+  assert.equal(Number(wMatch && wMatch[1]), 496, 'PANEL_WIDTH must be 496');
+  assert.equal(Number(hMatch && hMatch[1]), 332, 'PANEL_HEIGHT must be 332');
 
   assert.match(panelCss, /border-radius:\s*1[4-6]px/);
   assert.match(panelCss, /border:\s*3px\s+solid\s+#2b2420/);

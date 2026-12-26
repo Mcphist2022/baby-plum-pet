@@ -34,11 +34,8 @@ const {
   screen,
 } = require('electron');
 
-// 必须在 app.whenReady() 之前禁用硬件加速：彻底根治 Windows DWM MPO 硬件叠加层与
-// Chrome/Edge 硬件解码视频争抢 DirectComposition 平面导致的 B 站视频黑屏。
-if (app && typeof app.disableHardwareAcceleration === 'function') {
-  app.disableHardwareAcceleration();
-}
+// 保持 GPU 硬件加速开启（60 FPS + 低 CPU），配合 WS_EX_TOOLWINDOW + focusable:false
+// 避免全屏透明主窗干扰 Edge/Chrome 硬件解码视频播放（零黑屏、零暂停）。
 
 /**
  * 隔离测试目录支持：必须在 app.requestSingleInstanceLock() 之前调用，
@@ -103,8 +100,8 @@ const CHANNELS = Object.freeze({
   PARCHMENT_CLOSE: 'baby-plum:parchment-close',
 });
 
-const PANEL_WIDTH = 524;
-const PANEL_HEIGHT = 352;
+const PANEL_WIDTH = 496;
+const PANEL_HEIGHT = 332;
 const PANEL_MARGIN_PX = 8;
 const PANEL_ANCHOR_GAP_PX = 56;
 const PANEL_BLUR_GUARD_MS = 220;
@@ -178,6 +175,7 @@ const throughPollState = {
   lastY: Number.NaN,
   wasOutsideWindow: false,
   lastButtonsDown: false,
+  forceNextSync: false,
 };
 let watchdogButtonUpTicks = 0;
 let isParchmentVisible = false;
@@ -1513,11 +1511,12 @@ function evaluateCaptureWatchdogTick(ctx) {
   return { action: 'forward-cursor', resync: false, nextButtonUpTicks: 0, nextOutsideSince: outsideSince };
 }
 
-function resetThroughPollState() {
+function resetThroughPollState(options = {}) {
   throughPollState.lastX = Number.NaN;
   throughPollState.lastY = Number.NaN;
   throughPollState.wasOutsideWindow = false;
   throughPollState.lastButtonsDown = false;
+  throughPollState.forceNextSync = Boolean(options && options.forceNextSync);
 }
 
 function stopThroughCursorPoll() {
@@ -1530,10 +1529,10 @@ function stopThroughCursorPoll() {
 
 /**
  * THROUGH 态单次光标轮询步骤（纯依赖注入，便于单元测试）：
- *   - 严格在 sendCursor(...) 成功之后才更新 lastX/lastY，防止单次异常导致同坐标永久静音；
- *   - 检测光标从主窗外回到主窗内或物理按键释放边沿（划过管理员窗口 / UIPI 断流自愈），
+ *   - 严格在 sendCursor(...) 成功之后才更新 lastX/lastY 与 forceNextSync，防止单次异常导致同坐标永久静音；
+ *   - 检测光标从主窗外回到主窗内、物理按键释放边沿或显式 forceNextSync（解决单全屏窗 reenteredWindow 恒为 false 死分支），
  *     附带 mainIgnoreMouse / physicalButtonsDown / resync 信号通知渲染层安全对账，
- *     不抢焦、不触发 setIgnoreMouseEvents 抖动、不破坏 WS_EX_TOOLWINDOW。
+ *     按需幂等复核 WS_EX_TOOLWINDOW，不抢焦、不高频重设 setAlwaysOnTop。
  */
 function runThroughCursorPollTick(state, deps) {
   if (!state || !deps) return { sent: false, reason: 'invalid-args' };
@@ -1561,6 +1560,7 @@ function runThroughCursorPollTick(state, deps) {
   const physicalButtonsDown = typeof rawButtons === 'boolean' ? rawButtons : null;
   const buttonReleasedEdge = Boolean(state.lastButtonsDown && physicalButtonsDown === false);
   const reenteredWindow = Boolean(state.wasOutsideWindow && inBounds);
+  const forcedResync = Boolean(state.forceNextSync);
   const cursorMoved = cursor.x !== state.lastX || cursor.y !== state.lastY;
 
   if (!inBounds) {
@@ -1571,7 +1571,7 @@ function runThroughCursorPollTick(state, deps) {
     return { sent: false, reason: 'outside-window' };
   }
 
-  const shouldResync = reenteredWindow || buttonReleasedEdge;
+  const shouldResync = reenteredWindow || buttonReleasedEdge || forcedResync;
   if (!cursorMoved && !shouldResync) {
     if (physicalButtonsDown !== null) {
       state.lastButtonsDown = physicalButtonsDown;
@@ -1579,7 +1579,7 @@ function runThroughCursorPollTick(state, deps) {
     return { sent: false, reason: 'deduped' };
   }
 
-  if (reenteredWindow && typeof deps.ensureToolWindow === 'function') {
+  if (shouldResync && typeof deps.ensureToolWindow === 'function') {
     deps.ensureToolWindow();
   }
 
@@ -1591,10 +1591,11 @@ function runThroughCursorPollTick(state, deps) {
     resync: shouldResync,
   });
 
-  // 严格在 webContents.send 成功后再写入去重坐标，避免单次异常导致同坐标永久静音
+  // 严格在 webContents.send 成功后再写入去重坐标并清除 forceNextSync，避免单次异常导致同坐标永久静音
   state.lastX = cursor.x;
   state.lastY = cursor.y;
   state.wasOutsideWindow = false;
+  state.forceNextSync = false;
   if (physicalButtonsDown !== null) {
     state.lastButtonsDown = physicalButtonsDown;
   }
@@ -1604,12 +1605,36 @@ function runThroughCursorPollTick(state, deps) {
     resync: shouldResync,
     reenteredWindow,
     buttonReleasedEdge,
+    forcedResync,
   };
+}
+
+function pollThroughCursorNow() {
+  if (isQuitting || !mainWindow || mainWindow.isDestroyed()) return false;
+  reconcilePanelOpenState();
+  if (!currentIgnoreMouse || isContextMenuOpen || isPanelOpen) return false;
+  try {
+    const hasAsyncKeyState = Boolean(getWin32AsyncKeyState());
+    const res = runThroughCursorPollTick(throughPollState, {
+      getCursorScreenPoint: () => screen.getCursorScreenPoint(),
+      getBounds: () => mainWindow.getBounds(),
+      readPhysicalButtonsDown: () =>
+        hasAsyncKeyState ? isWin32KeyDown(VK_LBUTTON) || isWin32KeyDown(VK_RBUTTON) : null,
+      ensureToolWindow: () => ensureMainWindowToolWindowStyle(mainWindow),
+      sendCursor: (payload) => {
+        mainWindow.webContents.send(CHANNELS.WATCHDOG_CURSOR, payload);
+      },
+    });
+    return Boolean(res && res.sent);
+  } catch (_error) {
+    /* 单次采样或发送失败静默跳过，下轮按未落盘坐标自动重试 */
+    return false;
+  }
 }
 
 /**
  * 根治 P0：THROUGH 态轻量级光标轮询（90ms）。
- * 光标未移动且无状态重同步需求时零 IPC 开销直接返回；仅坐标变化或 UIPI 恢复边沿推送相对逻辑坐标，
+ * 光标未移动且无状态重同步需求时零 IPC 开销直接返回；仅坐标变化或 UIPI/失焦/收起恢复边沿推送相对逻辑坐标，
  * 即使 Windows { forward: true } 在 Win+D/锁屏/划过管理员窗口后断流也能 <=100ms 可靠唤醒 CAPTURE。
  */
 function startThroughCursorPoll() {
@@ -1621,24 +1646,7 @@ function startThroughCursorPoll() {
       stopThroughCursorPoll();
       return;
     }
-    reconcilePanelOpenState();
-    if (!currentIgnoreMouse || isContextMenuOpen || isPanelOpen) return;
-
-    try {
-      const hasAsyncKeyState = Boolean(getWin32AsyncKeyState());
-      runThroughCursorPollTick(throughPollState, {
-        getCursorScreenPoint: () => screen.getCursorScreenPoint(),
-        getBounds: () => mainWindow.getBounds(),
-        readPhysicalButtonsDown: () =>
-          hasAsyncKeyState ? isWin32KeyDown(VK_LBUTTON) || isWin32KeyDown(VK_RBUTTON) : null,
-        ensureToolWindow: () => ensureMainWindowToolWindowStyle(mainWindow),
-        sendCursor: (payload) => {
-          mainWindow.webContents.send(CHANNELS.WATCHDOG_CURSOR, payload);
-        },
-      });
-    } catch (_error) {
-      /* 单次采样或发送失败静默跳过，下轮按未落盘坐标自动重试 */
-    }
+    pollThroughCursorNow();
   }, THROUGH_POLL_INTERVAL_MS);
 }
 
@@ -1738,7 +1746,12 @@ function applyIgnoreMouseEvents(ignore, forward = true, meta = {}) {
 
   const nextIgnore = Boolean(ignore);
   const nextForward = Boolean(forward);
-  const { forceNative = false, notifyRendererReason = '', dragging = false } = meta;
+  const {
+    forceNative = false,
+    notifyRendererReason = '',
+    dragging = false,
+    forcePollResync = false,
+  } = meta;
 
   const wasDragging = isDraggingActive;
   isDraggingActive = nextIgnore ? false : Boolean(dragging);
@@ -1753,7 +1766,7 @@ function applyIgnoreMouseEvents(ignore, forward = true, meta = {}) {
   if (nextIgnore) {
     captureEntryRelPos = null;
     captureOutsideSince = 0;
-    resetThroughPollState();
+    resetThroughPollState({ forceNextSync: Boolean(forcePollResync) });
   } else {
     lastCaptureRendererIpcAt = Date.now();
     captureOutsideSince = 0;
@@ -1803,12 +1816,12 @@ function handleSystemResumeOrRecover(reason = 'system-resume') {
   if (isQuitting || !mainWindow || mainWindow.isDestroyed()) return;
   isContextMenuOpen = false;
   reconcilePanelOpenState();
-  resetThroughPollState();
   ensureMainWindowToolWindowStyle(mainWindow);
   applyIgnoreMouseEvents(true, true, {
     forceNative: true,
     dragging: false,
     notifyRendererReason: reason,
+    forcePollResync: true,
   });
 }
 
@@ -2061,6 +2074,7 @@ function hidePanelWindow(reason = 'panel-hide') {
       forceNative: true,
       dragging: false,
       notifyRendererReason: reason,
+      forcePollResync: true,
     });
     if (mainWindow && !mainWindow.isDestroyed() && reason !== 'app-quit' && reason !== 'panel-quit') {
       mainWindow.webContents.send(CHANNELS.PLAY_UI_SFX, { name: 'paper_out', timestamp: Date.now() });
@@ -2379,6 +2393,7 @@ function createMainWindow() {
       forceNative: true,
       dragging: false,
       notifyRendererReason: 'window-blur',
+      forcePollResync: true,
     });
   });
 
@@ -2489,27 +2504,31 @@ function registerIpcHandlers() {
 
   ipcMain.on(CHANNELS.SYNC_PANEL_STATE, (_event, snapshot) => {
     if (!snapshot || typeof snapshot !== 'object') return;
-    latestPanelState = Object.assign(buildDefaultPanelState(), snapshot, { version: APP_VERSION });
+    const prevFluteVisible = Boolean(latestPanelState && latestPanelState.fluteVisible);
+    const forceCursorResync = Boolean(snapshot.forceCursorResync);
+    const cleanSnapshot = Object.assign({}, snapshot);
+    delete cleanSnapshot.forceCursorResync;
+    latestPanelState = Object.assign(buildDefaultPanelState(), cleanSnapshot, { version: APP_VERSION });
     pushPanelStateToWindow();
+
+    // 切入溜溜笛隐藏态（flute_hidden）时立即重置 THROUGH 轮询并补采一次光标，确保静止在笛子上的鼠标首次左键即吹笛召回
+    const enteredFlute = !prevFluteVisible && Boolean(latestPanelState.fluteVisible);
+    if (enteredFlute || forceCursorResync) {
+      resetThroughPollState({ forceNextSync: true });
+      pollThroughCursorNow();
+    }
   });
 
   ipcMain.handle(CHANNELS.PANEL_GET_STATE, () => getPanelStateSnapshot());
   ipcMain.handle(CHANNELS.PANEL_GET_ASSETS, () => loadAssetBundleOnce());
 
   ipcMain.on(CHANNELS.PANEL_COMMAND, (_event, payload) => {
-    if (!payload || typeof payload !== 'object' || typeof payload.action !== 'string') return;
-    if (payload.action === 'care:checkin') {
-      handleCareCheckinInMain();
-      return;
-    }
-    if (payload.action === 'care:supply') {
-      handleCareSupplyInMain(payload.value);
-      return;
-    }
-    if (payload.action === 'quit') {
-      hidePanelWindow('panel-quit');
-    }
-    sendContextAction(payload.action, payload.value);
+    handlePanelCommandPayload(payload, {
+      handleCareCheckin: handleCareCheckinInMain,
+      handleCareSupply: handleCareSupplyInMain,
+      hidePanel: hidePanelWindow,
+      sendContextAction,
+    });
   });
 
   ipcMain.on(CHANNELS.PANEL_HIDE, () => {
@@ -2756,6 +2775,29 @@ bootstrapSingleInstance({
   },
 });
 
+function handlePanelCommandPayload(payload, deps) {
+  if (!payload || typeof payload !== 'object' || typeof payload.action !== 'string' || !deps) {
+    return false;
+  }
+  if (payload.action === 'care:checkin') {
+    if (typeof deps.handleCareCheckin === 'function') deps.handleCareCheckin();
+    return true;
+  }
+  if (payload.action === 'care:supply') {
+    if (typeof deps.handleCareSupply === 'function') deps.handleCareSupply(payload.value);
+    return true;
+  }
+  if (payload.action === 'flute:collapse') {
+    if (typeof deps.hidePanel === 'function') deps.hidePanel('flute-collapse');
+  } else if (payload.action === 'quit') {
+    if (typeof deps.hidePanel === 'function') deps.hidePanel('panel-quit');
+  }
+  if (typeof deps.sendContextAction === 'function') {
+    deps.sendContextAction(payload.action, payload.value);
+  }
+  return true;
+}
+
 module.exports = {
   PANEL_WIDTH,
   PANEL_HEIGHT,
@@ -2768,6 +2810,7 @@ module.exports = {
   reconcilePanelOpenState,
   evaluateCaptureWatchdogTick,
   runThroughCursorPollTick,
+  handlePanelCommandPayload,
   popupNativeContextMenu,
   ensureMainWindowToolWindowStyle,
   WIN32_GWL_EXSTYLE,

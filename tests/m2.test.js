@@ -126,7 +126,7 @@ test('normalizeGestureConfig 读取 data/skills.json 并在字段缺失或非法
   const fromFile = normalizeGestureConfig(SKILLS_JSON.gesture);
   assert.equal(fromFile.drag_threshold_px, 5);
   assert.equal(fromFile.long_press_ms, 500);
-  assert.equal(fromFile.multi_click_window_ms, 350);
+  assert.equal(fromFile.multi_click_window_ms, 240);
   assert.equal(fromFile.flick_window_ms, 100);
   assert.equal(fromFile.flick_speed_threshold_px_s, 900);
 
@@ -134,7 +134,7 @@ test('normalizeGestureConfig 读取 data/skills.json 并在字段缺失或非法
   assert.deepEqual(fallback, DEFAULT_GESTURE_CONFIG);
 });
 
-test('单击：位移 <= 5px 且 350ms 窗口内恰好 1 次点击触发 pet:single_click', () => {
+test('单击：位移 <= 5px 且 240ms 窗口内恰好 1 次点击触发 pet:single_click', () => {
   const h = createHarness();
 
   assert.equal(h.router.handlePointerDown({ x: 400, y: 300, button: 0, pointerId: 1 }), true);
@@ -143,7 +143,7 @@ test('单击：位移 <= 5px 且 350ms 窗口内恰好 1 次点击触发 pet:sin
   h.router.handlePointerUp({ x: 403, y: 304, button: 0, pointerId: 1 });
 
   // 窗口未满不提前触发
-  h.scheduler.advance(340);
+  h.scheduler.advance(230);
   assert.equal(h.events.length, 0);
 
   h.scheduler.advance(15);
@@ -153,23 +153,23 @@ test('单击：位移 <= 5px 且 350ms 窗口内恰好 1 次点击触发 pet:sin
   assert.equal(h.scheduler.pendingCount(), 0);
 });
 
-test('三连击：350ms 窗口内第 3 次点击立即广播 pet:triple_click 且吞掉单击；2 次点击到期触发 pet:double_click', () => {
+test('三连击：240ms 窗口内第 3 次点击立即广播 pet:triple_click 且吞掉单击；2 次点击到期触发 pet:double_click', () => {
   const h = createHarness();
 
   for (let i = 0; i < 3; i += 1) {
     h.router.handlePointerDown({ x: 400, y: 300, button: 0, pointerId: 1 });
     h.scheduler.advance(40);
     h.router.handlePointerUp({ x: 400, y: 300, button: 0, pointerId: 1 });
-    if (i < 2) h.scheduler.advance(100);
+    if (i < 2) h.scheduler.advance(80);
   }
 
-  // 第 3 次松手瞬间立刻触发，无需再等 350ms
+  // 第 3 次松手瞬间立刻触发，无需再等 240ms
   assert.equal(h.events.length, 1);
   assert.equal(h.events[0].name, 'pet:triple_click');
   assert.equal(h.events[0].payload.clickCount, 3);
 
   // 继续推进时间，确认无多余 single_click / double_click
-  h.scheduler.advance(500);
+  h.scheduler.advance(400);
   assert.equal(h.events.length, 1);
 
   // 仅点击 2 次后等待窗口到期：触发 pet:double_click（用于唤出/收起小羊皮纸，不触发单击或三连击）
@@ -177,9 +177,9 @@ test('三连击：350ms 窗口内第 3 次点击立即广播 pet:triple_click �
     h.router.handlePointerDown({ x: 400, y: 300, button: 0, pointerId: 1 });
     h.scheduler.advance(30);
     h.router.handlePointerUp({ x: 400, y: 300, button: 0, pointerId: 1 });
-    if (i === 0) h.scheduler.advance(100);
+    if (i === 0) h.scheduler.advance(80);
   }
-  h.scheduler.advance(400);
+  h.scheduler.advance(300);
   assert.equal(h.events.length, 2);
   assert.equal(h.events[1].name, 'pet:double_click');
   assert.equal(h.events[1].payload.clickCount, 2);

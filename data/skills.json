@@ -3,7 +3,7 @@
   "gesture": {
     "drag_threshold_px": 5,
     "long_press_ms": 500,
-    "multi_click_window_ms": 350,
+    "multi_click_window_ms": 240,
     "flick_window_ms": 100,
     "flick_speed_threshold_px_s": 900
   },
