@@ -55,6 +55,7 @@ const CHANNELS = Object.freeze({
   SET_IGNORE_MOUSE: 'baby-plum:set-ignore-mouse',
   GET_SKILLS_CONFIG: 'baby-plum:get-skills-config',
   GET_ASSET_BUNDLE: 'baby-plum:get-asset-bundle',
+  GET_BMFONT_BYTES: 'baby-plum:get-bmfont-bytes',
   GET_CONFIG: 'baby-plum:get-config',
   SAVE_CONFIG: 'baby-plum:save-config',
   GET_AGENT_QUOTA: 'baby-plum:get-agent-quota',
@@ -81,8 +82,8 @@ const CHANNELS = Object.freeze({
   PARCHMENT_CLOSE: 'baby-plum:parchment-close',
 });
 
-const PANEL_WIDTH = 760;
-const PANEL_HEIGHT = 490;
+const PANEL_WIDTH = 668;
+const PANEL_HEIGHT = 444;
 const PANEL_MARGIN_PX = 8;
 const PANEL_ANCHOR_GAP_PX = 56;
 const PANEL_BLUR_GUARD_MS = 220;
@@ -164,6 +165,7 @@ let dshLoopbackServer = null;
 let cachedSkillsConfig = null;
 let cachedSkinsConfig = null;
 let cachedAssetBundle = null;
+let cachedBmFontBytes = undefined;
 let cachedAppIcon = null;
 const cachedSkinIcons = new Map();
 let configStorage = null;
@@ -323,6 +325,7 @@ function loadAssetBundleOnce() {
       coinPenny: readTextIfExists('assets/raw/coins/005.021_penny.anm2'),
       coinNickel: readTextIfExists('assets/raw/coins/005.022_nickel.anm2'),
       coinDime: readTextIfExists('assets/raw/coins/005.023_dime.anm2'),
+      optionsMenu: readTextIfExists('assets/raw/ui_theme/main_menu/optionsmenu.anm2'),
     },
     images: {
       babyplum: relativeUrlIfExists('assets/raw/babyplum.png'),
@@ -356,6 +359,22 @@ function loadAssetBundleOnce() {
     workArea: getRelativeWorkArea(),
   };
   return cachedAssetBundle;
+}
+
+function loadBmFontBytesOnce() {
+  if (cachedBmFontBytes !== undefined) return cachedBmFontBytes;
+  const fullPath = path.join(__dirname, 'assets', 'raw', 'fonts', 'teammeatfontextended16bold.fnt');
+  try {
+    if (!fs.existsSync(fullPath)) {
+      cachedBmFontBytes = null;
+      return null;
+    }
+    const buf = fs.readFileSync(fullPath);
+    cachedBmFontBytes = buf && buf.byteLength > 0 ? new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) : null;
+  } catch (_error) {
+    cachedBmFontBytes = null;
+  }
+  return cachedBmFontBytes;
 }
 
 // ======================== 配置持久化（仅主进程经 storage.js 读写 config.json） ========================
@@ -1947,6 +1966,7 @@ function registerIpcHandlers() {
 
   ipcMain.handle(CHANNELS.GET_SKILLS_CONFIG, () => loadSkillsConfigOnce());
   ipcMain.handle(CHANNELS.GET_ASSET_BUNDLE, () => loadAssetBundleOnce());
+  ipcMain.handle(CHANNELS.GET_BMFONT_BYTES, () => loadBmFontBytesOnce());
   ipcMain.handle(CHANNELS.GET_CONFIG, () => loadUserConfig());
   ipcMain.handle(CHANNELS.SAVE_CONFIG, (_event, patch) => saveUserConfigPatch(patch));
   ipcMain.handle(CHANNELS.GET_AGENT_QUOTA, (_event, options) => {

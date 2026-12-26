@@ -310,7 +310,14 @@
       return null;
     }
 
-    // 启动期一次性并行加载主进程缓存的 config.json、skills.json 与 .anm2/图片/音频资源包（运行期零读盘）
+    // 启动期一次性并行加载主进程缓存的 config.json、skills.json、.anm2/图片/音频资源包与官中 BMFont（运行期零读盘）
+    const bmfont = ns.IsaacBMFont
+      ? new ns.IsaacBMFont({
+          readBytes:
+            bridge && typeof bridge.getBmFontBytes === 'function' ? () => bridge.getBmFontBytes() : null,
+        })
+      : null;
+
     const [userConfig, skillsFile, assetBundle] = await Promise.all([
       bridge && typeof bridge.getConfig === 'function'
         ? bridge.getConfig().catch(() => null)
@@ -321,7 +328,12 @@
       bridge && typeof bridge.getAssetBundle === 'function'
         ? bridge.getAssetBundle().catch(() => null)
         : Promise.resolve(null),
+      bmfont ? bmfont.load() : Promise.resolve(null),
     ]);
+
+    if (bmfont) {
+      ns.bmfont = bmfont;
+    }
 
     const spriteLoader = new ns.SpriteLoader();
     await spriteLoader.loadFromBundle(assetBundle);
@@ -570,6 +582,13 @@
     };
 
     const renderAssets = spriteLoader.getRenderAssets();
+    renderAssets.uiOptionsMenuImage =
+      spriteLoader.images && spriteLoader.images.uiOptionsMenu ? spriteLoader.images.uiOptionsMenu : null;
+    renderAssets.adjustor1Frames =
+      typeof ns.parseAdjustor1FramesFromAnm2 === 'function'
+        ? ns.parseAdjustor1FramesFromAnm2(assetBundle && assetBundle.anm2 ? assetBundle.anm2.optionsMenu : '')
+        : ns.DEFAULT_ADJUSTOR1_FRAMES || null;
+    renderAssets.bmfont = bmfont;
 
     // ======================== 防抖配置持久化 ========================
     let pendingConfigPatch = null;
@@ -1655,6 +1674,7 @@
       passThrough,
       debugHud,
       renderer,
+      bmfont,
       spriteLoader,
       bulletPool,
       coinPool,

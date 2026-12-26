@@ -1,13 +1,13 @@
 /**
- * 糖梅宝宝桌宠 · 纯以撒像素宽屏控制面板脚本（M5.1 重构版）
+ * 糖梅宝宝桌宠 · 原版《以撒》纸面风格宽屏控制面板脚本（M5.1 Batch 3 重做版）
  *
  * 职责：
- *   - 彻底移除现代暗色主题与双主题切换，100% 固定纯以撒像素纸面宽屏风格。
- *   - 启动期一次性从预加载原版图集离屏裁切撕边纸 9-slice（prompt_rebirthdata.png / challengemenucustom.png）、
- *     图钉（charactermenubg.png）、► 指针与顺时针 90° ON/OFF 开关（optionsmenu.png），注入 CSS 变量。
- *   - 接入原版纸张/菜单音效（book_page_turn / menu_scroll / character_select_left/right / beep），
- *     与静音总开关统一同步。
- *   - 仅驱动 4 个实装 Tab：养成与互动 / 换肤与体型 / 专注定时 / 系统设置（含「泪弹特效」开关）。
+ *   - 全面接入共享 BMFont v3 二进制官中字体渲染器（src/core/isaac_bmfont.js），无 raw 时自动无缝回退 IsaacPixelCJK。
+ *   - 启动期从预加载原版图集离屏裁切撕边纸 9-slice（prompt_rebirthdata.png / challengemenucustom.png）、
+ *     图钉（charactermenubg.png）与 ► 指针（optionsmenu.png），彻底移除现代黑框与标题栏。
+ *   - 解析 optionsmenu.anm2 精确切出 11 帧手绘竖杠刻度条 Adjustor1（0–10 档），支持点击与拖拽实时调节音效音量。
+ *   - 布尔开关全面采用裸纸手写大号「开 / 关」并配 ► 指针与原版纸张/菜单音效。
+ *   - 完整保留 4 个实装 Tab（养成 / 换肤 / 定时 / 设置）全部既有交互逻辑。
  */
 (function (root) {
   'use strict';
@@ -15,18 +15,27 @@
   const ns = root.BabyPlum || {};
   const bridge = root.babyPlumPanel || null;
   const economyHelper = ns.economy || null;
+  const PANEL_INK = Object.freeze({
+    primary: '#2b2420',
+    secondary: '#6a5f56',
+    reward: '#5e534a',
+    mutedOff: '#8a7e75',
+    accent: '#7d2922',
+    xpFill: '#3a312c',
+    xpEmpty: '#c2b8ae',
+  });
 
   const STATE_BADGE_MAP = Object.freeze({
-    IDLE: { text: '待机中', cls: 'tag-idle' },
-    DRAGGING: { text: '拖拽中', cls: 'tag-active' },
-    SLAM: { text: '大坐中', cls: 'tag-active' },
-    SPIN: { text: '螺旋旋转', cls: 'tag-active' },
-    BOUNCE: { text: '台球反弹', cls: 'tag-active' },
-    LEAVING: { text: '挥手离开', cls: 'tag-spared' },
-    SPARED: { text: '溜溜笛收起', cls: 'tag-spared' },
-    SUMMONING: { text: '溜溜笛召回', cls: 'tag-spared' },
-    DEFEATED: { text: '击破演出', cls: 'tag-active' },
-    HIDDEN: { text: '隐藏复活中', cls: 'tag-spared' },
+    IDLE: '待机中',
+    DRAGGING: '拖拽中',
+    SLAM: '大坐中',
+    SPIN: '螺旋中',
+    BOUNCE: '反弹中',
+    LEAVING: '挥手离开',
+    SPARED: '溜溜笛收起',
+    SUMMONING: '召回中',
+    DEFEATED: '击破演出',
+    HIDDEN: '隐藏复活中',
   });
 
   const TEAR_THEME_LABELS = Object.freeze({
@@ -77,50 +86,41 @@
     }
     const str = String(val ?? '').trim();
     if (!/^\d+$/.test(str)) {
-      return { valid: false, minutes: null, error: '仅支持 1～180 的正整数分钟' };
+      return { valid: false, minutes: null, error: '仅支持 1~180 的正整数分钟' };
     }
     const num = Number(str);
     if (!Number.isSafeInteger(num) || num < 1 || num > 180) {
-      return { valid: false, minutes: null, error: '分钟数需在 1～180 之间' };
+      return { valid: false, minutes: null, error: '分钟数需在 1~180 之间' };
     }
     return { valid: true, minutes: num, error: '' };
   }
 
-  /**
-   * 离屏像素裁切工具（绝不修改磁盘素材，仅在启动期生成 DataURL 注入 CSS 变量）。
-   */
-  function sliceToDataUrl(img, sx, sy, sw, sh, rotateCw90 = false) {
+  function sliceToDataUrl(img, sx, sy, sw, sh) {
     if (!img || typeof document === 'undefined') return null;
     try {
       const canvas = document.createElement('canvas');
-      canvas.width = rotateCw90 ? sh : sw;
-      canvas.height = rotateCw90 ? sw : sh;
+      canvas.width = sw;
+      canvas.height = sh;
       const ctx = canvas.getContext('2d');
       if (!ctx) return null;
       ctx.imageSmoothingEnabled = false;
-      if (rotateCw90) {
-        ctx.translate(sh / 2, sw / 2);
-        ctx.rotate(Math.PI / 2);
-        ctx.drawImage(img, sx, sy, sw, sh, -sw / 2, -sh / 2, sw, sh);
-      } else {
-        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
-      }
+      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
       return canvas.toDataURL('image/png');
     } catch (_err) {
       return null;
     }
   }
 
-  function injectIsaacUiSprites(images, switchButtons) {
+  function injectIsaacUiSprites(images) {
     const rootStyle = document.documentElement.style;
 
     // 1. 空白撕边纸 9-slice（prompt_rebirthdata.png (0,208,400,192)）
-    const blankPaperUrl = sliceToDataUrl(images.uiPromptRebirth, 0, 208, 400, 192, false);
+    const blankPaperUrl = sliceToDataUrl(images.uiPromptRebirth, 0, 208, 400, 192);
     if (blankPaperUrl) {
       rootStyle.setProperty('--ui-paper-blank-url', `url("${blankPaperUrl}")`);
     }
 
-    // 2. 侧栏便签撕边纸（challengemenucustom.png 中段+底段拼接或回退 blankPaperUrl）
+    // 2. 便签撕边纸（challengemenucustom.png 拼接或回退 blankPaperUrl）
     let cardPaperUrl = null;
     if (images.uiChallengeCustom) {
       try {
@@ -130,7 +130,6 @@
         const cctx = c.getContext('2d');
         if (cctx) {
           cctx.imageSmoothingEnabled = false;
-          // 顶段取 Piece1 区域，中段重复，底段取 Bottom (0,208,256,48)
           cctx.drawImage(images.uiChallengeCustom, 0, 48, 256, 32, 0, 0, 256, 32);
           cctx.drawImage(images.uiChallengeCustom, 0, 80, 256, 32, 0, 32, 256, 32);
           cctx.drawImage(images.uiChallengeCustom, 0, 112, 256, 32, 0, 64, 256, 32);
@@ -147,26 +146,15 @@
     }
 
     // 3. 独立图钉（charactermenubg.png (480,0,32,32)）
-    const pinUrl = sliceToDataUrl(images.uiCharacterMenuBg, 480, 0, 32, 32, false);
+    const pinUrl = sliceToDataUrl(images.uiCharacterMenuBg, 480, 0, 32, 32);
     if (pinUrl) {
       rootStyle.setProperty('--ui-pin-url', `url("${pinUrl}")`);
     }
 
-    // 4. ► 指针 + 顺时针旋转 90° 的 ON/OFF 像素开关（optionsmenu.png）
-    const cursorUrl = sliceToDataUrl(images.uiOptionsMenu, 235, 24, 18, 22, false);
+    // 4. ► 指针（optionsmenu.png (235,24,18,22)）
+    const cursorUrl = sliceToDataUrl(images.uiOptionsMenu, 235, 24, 18, 22);
     if (cursorUrl) {
       rootStyle.setProperty('--ui-cursor-url', `url("${cursorUrl}")`);
-    }
-
-    const onUrl = sliceToDataUrl(images.uiOptionsMenu, 235, 127, 21, 40, true);
-    const offUrl = sliceToDataUrl(images.uiOptionsMenu, 236, 74, 20, 39, true);
-    if (onUrl && offUrl) {
-      rootStyle.setProperty('--ui-switch-on-url', `url("${onUrl}")`);
-      rootStyle.setProperty('--ui-switch-off-url', `url("${offUrl}")`);
-    } else {
-      for (const btn of switchButtons) {
-        if (btn) btn.classList.add('no-sprite');
-      }
     }
   }
 
@@ -177,10 +165,10 @@
     ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
     ctx.imageSmoothingEnabled = false;
     if (hudPickupsImg) {
-      ctx.drawImage(hudPickupsImg, 0, 0, 16, 16, 1, 1, 16, 16);
+      ctx.drawImage(hudPickupsImg, 0, 0, 16, 16, 0, 0, canvasEl.width, canvasEl.height);
     } else {
       ctx.fillStyle = '#b47412';
-      ctx.fillRect(4, 3, 10, 12);
+      ctx.fillRect(3, 2, 10, 12);
     }
   }
 
@@ -197,8 +185,8 @@
 
     for (let i = 0; i < 5; i += 1) {
       const heartFill = Math.max(0, Math.min(2, halfUnits - i * 2));
-      const dx = i * 19;
-      const dy = 1;
+      const dx = i * 17;
+      const dy = 0;
       if (uiHeartsImg) {
         const crop = heartFill >= 2 ? style.full : heartFill === 1 ? style.half : style.empty;
         ctx.drawImage(uiHeartsImg, crop.x, crop.y, 16, 16, dx, dy, 16, 16);
@@ -209,63 +197,102 @@
     }
   }
 
+  function drawXpSketchBar(canvasEl, ratio) {
+    if (!canvasEl) return;
+    const ctx = canvasEl.getContext('2d');
+    if (!ctx) return;
+    const w = canvasEl.width;
+    const h = canvasEl.height;
+    ctx.clearRect(0, 0, w, h);
+    ctx.imageSmoothingEnabled = false;
+
+    const clamped = Math.min(1, Math.max(0, Number.isFinite(ratio) ? ratio : 0));
+    const totalTicks = 26;
+    const filled = Math.round(clamped * totalTicks);
+    const step = w / totalTicks;
+
+    for (let i = 0; i < totalTicks; i += 1) {
+      const x = Math.round(i * step + 1);
+      const barH = i % 3 === 0 ? h - 1 : h - 3;
+      const y = Math.round((h - barH) / 2);
+      ctx.fillStyle = i < filled ? PANEL_INK.xpFill : PANEL_INK.xpEmpty;
+      ctx.fillRect(x, y, Math.max(4, Math.floor(step * 0.54)), barH);
+    }
+  }
+
   async function initPanel() {
     const avatarCanvas = document.getElementById('avatar-canvas');
     const avatarCtx = avatarCanvas ? avatarCanvas.getContext('2d') : null;
     const headerCoinCanvas = document.getElementById('header-coin-canvas');
-    const headerCoinValueEl = document.getElementById('header-coin-value');
-    const formNameEl = document.getElementById('panel-form-name');
-    const badgeLevelEl = document.getElementById('badge-level');
-    const badgeStateEl = document.getElementById('badge-state');
-    const badgeLuckEl = document.getElementById('badge-luck');
-    const badgeTimerEl = document.getElementById('badge-timer');
     const closeBtn = document.getElementById('btn-close-panel');
+    const closeXCanvas = document.getElementById('bm-close-x');
     const tabBtns = Array.from(document.querySelectorAll('.tab-item'));
     const tabPanes = Array.from(document.querySelectorAll('.tab-pane'));
 
+    // 左侧档案 BMFont Canvas
+    const bmFormName = document.getElementById('bm-form-name');
+    const bmLevelTag = document.getElementById('bm-level-tag');
+    const bmStateLuck = document.getElementById('bm-state-luck');
+    const bmCoinValue = document.getElementById('bm-coin-value');
+    const bmTotalEarned = document.getElementById('bm-total-earned');
+    const bmSidebarHint = document.getElementById('bm-sidebar-hint');
+    const badgeTimerEl = document.getElementById('badge-timer');
+    const bmBadgeTimer = document.getElementById('bm-badge-timer');
+
     // 养成与互动控件
-    const xpTextEl = document.getElementById('xp-text');
-    const xpBarFillEl = document.getElementById('xp-bar-fill');
+    const bmXpText = document.getElementById('bm-xp-text');
+    const xpSketchCanvas = document.getElementById('xp-sketch-canvas');
     const heartsVitalityCanvas = document.getElementById('hearts-vitality');
     const heartsFullnessCanvas = document.getElementById('hearts-fullness');
     const heartsMoodCanvas = document.getElementById('hearts-mood');
-    const valVitalityEl = document.getElementById('val-vitality');
-    const valFullnessEl = document.getElementById('val-fullness');
-    const valMoodEl = document.getElementById('val-mood');
-    const totalEarnedTextEl = document.getElementById('total-earned-text');
-    const checkinStreakBadgeEl = document.getElementById('checkin-streak-badge');
+    const bmValVitality = document.getElementById('bm-val-vitality');
+    const bmValFullness = document.getElementById('bm-val-fullness');
+    const bmValMood = document.getElementById('bm-val-mood');
+    const bmCheckinStreak = document.getElementById('bm-checkin-streak');
     const dailyCheckinBtn = document.getElementById('btn-daily-checkin');
     const checkinMarkEl = document.getElementById('checkin-mark');
-    const checkinTitleEl = document.getElementById('checkin-title');
-    const checkinSubEl = document.getElementById('checkin-sub');
+    const bmCheckinTitle = document.getElementById('bm-checkin-title');
+    const bmCheckinSub = document.getElementById('bm-checkin-sub');
     const supplyGridEl = document.getElementById('supply-grid');
     const careNoticeEl = document.getElementById('care-notice');
+    const bmCareNotice = document.getElementById('bm-care-notice');
 
     const skillBtns = Array.from(document.querySelectorAll('.skill-btn'));
-    const interactHintEl = document.getElementById('interact-hint');
+    const bmInteractHint = document.getElementById('bm-interact-hint');
     const fluteToggleBtn = document.getElementById('btn-flute-toggle');
+    const bmFluteToggle = document.getElementById('bm-flute-toggle');
     const resetPosBtn = document.getElementById('btn-reset-pos');
 
+    // 换肤与体型
     const skinGridEl = document.getElementById('skin-grid');
     const scaleBtns = Array.from(document.querySelectorAll('.scale-btn'));
 
-    const timerStatusLabelEl = document.getElementById('timer-status-label');
-    const timerCountdownEl = document.getElementById('timer-countdown');
+    // 专注定时
+    const bmTimerStatus = document.getElementById('bm-timer-status');
+    const bmTimerCountdown = document.getElementById('bm-timer-countdown');
     const timerRewardBannerEl = document.getElementById('timer-reward-banner');
+    const bmTimerReward = document.getElementById('bm-timer-reward');
     const timerPresetBtns = Array.from(document.querySelectorAll('.timer-preset-btn'));
     const customMinutesInput = document.getElementById('custom-minutes-input');
-    const customRewardHintEl = document.getElementById('custom-reward-hint');
+    const bmCustomReward = document.getElementById('bm-custom-reward');
     const startCustomTimerBtn = document.getElementById('btn-start-custom-timer');
     const customTimerErrorEl = document.getElementById('custom-timer-error');
+    const bmCustomError = document.getElementById('bm-custom-error');
     const cancelTimerBtn = document.getElementById('btn-cancel-timer');
+    const bmCancelTimer = document.getElementById('bm-cancel-timer');
 
+    // 系统设置
     const muteSwitchBtn = document.getElementById('toggle-mute');
-    const sfxVolumeRange = document.getElementById('range-sfx-volume');
-    const sfxVolumeValEl = document.getElementById('val-sfx-volume');
+    const bmToggleMute = document.getElementById('bm-toggle-mute');
+    const adjustorCanvas = document.getElementById('sfx-volume-adjustor');
+    const bmSfxVolume = document.getElementById('bm-sfx-volume');
     const tearsSwitchBtn = document.getElementById('toggle-tears');
+    const bmToggleTears = document.getElementById('bm-toggle-tears');
     const coinDropSwitchBtn = document.getElementById('toggle-coin-drop');
+    const bmToggleCoinDrop = document.getElementById('bm-toggle-coin-drop');
     const hudSwitchBtn = document.getElementById('toggle-hud');
-    const appVersionEl = document.getElementById('app-version');
+    const bmToggleHud = document.getElementById('bm-toggle-hud');
+    const bmAppVersion = document.getElementById('bm-app-version');
     const safeQuitBtn = document.getElementById('btn-safe-quit');
 
     let state = {
@@ -315,12 +342,19 @@
 
     const spriteLoader = ns.SpriteLoader ? new ns.SpriteLoader() : null;
     const uiAudio = ns.AudioManager ? new ns.AudioManager({ muted: false, sfxVolume: 3 }) : null;
+    const bmfont = ns.IsaacBMFont
+      ? new ns.IsaacBMFont({
+          readBytes:
+            bridge && typeof bridge.getBmFontBytes === 'function' ? () => bridge.getBmFontBytes() : null,
+        })
+      : null;
 
     const [initialState, assetBundle] = await Promise.all([
       bridge && typeof bridge.getState === 'function' ? bridge.getState().catch(() => null) : Promise.resolve(null),
       bridge && typeof bridge.getAssetBundle === 'function'
         ? bridge.getAssetBundle().catch(() => null)
         : Promise.resolve(null),
+      bmfont ? bmfont.load() : Promise.resolve(null),
     ]);
 
     if (initialState && typeof initialState === 'object') {
@@ -345,22 +379,96 @@
       await spriteLoader.loadFromBundle(assetBundle);
     }
 
+    const adjustorFrames =
+      typeof ns.parseAdjustor1FramesFromAnm2 === 'function'
+        ? ns.parseAdjustor1FramesFromAnm2(assetBundle && assetBundle.anm2 ? assetBundle.anm2.optionsMenu : '')
+        : ns.DEFAULT_ADJUSTOR1_FRAMES;
+
     const skinsManifest =
       spriteLoader && typeof spriteLoader.getSkinsManifest === 'function'
         ? spriteLoader.getSkinsManifest()
         : ns.DEFAULT_SKINS_MANIFEST;
 
     if (spriteLoader && spriteLoader.images) {
-      injectIsaacUiSprites(spriteLoader.images, [muteSwitchBtn, tearsSwitchBtn, coinDropSwitchBtn, hudSwitchBtn]);
+      injectIsaacUiSprites(spriteLoader.images);
     }
 
     const uiHeartsImg = spriteLoader && spriteLoader.images ? spriteLoader.images.uiHearts : null;
     const hudPickupsImg = spriteLoader && spriteLoader.images ? spriteLoader.images.hudPickups : null;
+    const uiOptionsMenuImg = spriteLoader && spriteLoader.images ? spriteLoader.images.uiOptionsMenu : null;
     drawHeaderCoinIcon(headerCoinCanvas, hudPickupsImg);
 
-    // 1. 构建 4 套皮肤卡片
+    // BMFont 文本绘制缓存：避免同文本/同样式重复重绘
+    const bmCache = new WeakMap();
+    function paintBmText(canvasEl, text, options = {}) {
+      if (!canvasEl || !bmfont) return;
+      const str = text === null || text === undefined ? '' : String(text);
+      const scale = Number.isFinite(options.scale) ? options.scale : 1;
+      const color = options.color || PANEL_INK.primary;
+      const jitter = options.jitter || 'handwritten';
+      const seed = options.seed !== undefined ? options.seed : str;
+      const key = `${str}|${scale}|${color}|${jitter}|${seed}`;
+      if (bmCache.get(canvasEl) === key) return;
+      bmCache.set(canvasEl, key);
+      bmfont.renderToCanvasElement(canvasEl, str, {
+        scale,
+        color,
+        jitter,
+        seed,
+        padX: Number.isFinite(options.padX) ? options.padX : undefined,
+        padY: Number.isFinite(options.padY) ? options.padY : undefined,
+      });
+    }
+
+    function paintStaticBmLabels() {
+      paintBmText(closeXCanvas, '×', { scale: 1.25, color: PANEL_INK.primary, jitter: 'handwritten', seed: 'close-x' });
+      paintBmText(bmSidebarHint, '双击看板 · 右键面板', {
+        scale: 0.6,
+        color: PANEL_INK.secondary,
+        jitter: 'subtle',
+        seed: 'sidebar-hint',
+      });
+
+      const staticEls = document.querySelectorAll('[data-bm-static]');
+      for (const el of staticEls) {
+        const text = el.getAttribute('data-bm-static') || '';
+        const scale = Number(el.getAttribute('data-bm-scale')) || 1;
+        const jitter = el.getAttribute('data-bm-jitter') || 'handwritten';
+        const colorKey = el.getAttribute('data-bm-color') || 'primary';
+        const color = PANEL_INK[colorKey] || colorKey || PANEL_INK.primary;
+        paintBmText(el, text, { scale, jitter, color, seed: text });
+      }
+    }
+
+    let activeTabId = 'nurture';
+    function renderTabLabels() {
+      for (const btn of tabBtns) {
+        const canvas = btn.querySelector('.tab-bm');
+        const label = canvas ? canvas.getAttribute('data-tab-label') || '' : '';
+        const active = btn.dataset.tab === activeTabId;
+        paintBmText(canvas, label, {
+          scale: 1.32,
+          color: active ? PANEL_INK.accent : PANEL_INK.primary,
+          jitter: 'handwritten',
+          seed: `tab:${btn.dataset.tab}`,
+        });
+      }
+    }
+
+    paintStaticBmLabels();
+    renderTabLabels();
+
+    // 1. 构建 4 套裸纸皮肤入口（严格单 ► 指针逻辑）
     const skinCards = new Map();
     const skinOrder = Array.isArray(skinsManifest.skins) ? skinsManifest.skins.map((s) => s.id) : [];
+
+    function clearSkinHoverState() {
+      if (!skinGridEl) return;
+      skinGridEl.classList.remove('has-hover');
+      for (const entry of skinCards.values()) {
+        entry.card.classList.remove('hovered');
+      }
+    }
 
     function drawSkinPreview(canvasEl, skinDef) {
       if (!canvasEl) return;
@@ -376,8 +484,8 @@
         const size = Math.min(canvasEl.width, canvasEl.height);
         ctx.drawImage(img, c.x, c.y, c.width, c.height, 0, 0, size, size);
       } else {
-        ctx.fillStyle = skinDef.accent_color || '#941f24';
-        ctx.fillRect(8, 8, 28, 28);
+        ctx.fillStyle = skinDef.accent_color || '#7d2922';
+        ctx.fillRect(6, 6, 30, 30);
       }
     }
 
@@ -389,41 +497,63 @@
       for (const skinDef of skinsManifest.skins) {
         const card = document.createElement('button');
         card.type = 'button';
-        card.className = 'skin-card';
+        card.className = 'skin-item';
         card.dataset.skin = skinDef.id;
+        card.setAttribute('aria-label', skinDef.name);
 
-        const previewBox = document.createElement('div');
-        previewBox.className = 'skin-preview-box';
+        const cursor = document.createElement('span');
+        cursor.className = 'mini-cursor';
+        cursor.setAttribute('aria-hidden', 'true');
+
         const previewCanvas = document.createElement('canvas');
         previewCanvas.className = 'skin-preview-canvas';
-        previewCanvas.width = 44;
-        previewCanvas.height = 44;
+        previewCanvas.width = 42;
+        previewCanvas.height = 42;
         drawSkinPreview(previewCanvas, skinDef);
-        previewBox.appendChild(previewCanvas);
 
         const info = document.createElement('div');
         info.className = 'skin-info';
-        const nameEl = document.createElement('div');
-        nameEl.className = 'skin-name';
-        nameEl.textContent = skinDef.name;
-        const subEl = document.createElement('div');
-        subEl.className = 'skin-sub';
-        subEl.textContent = skinDef.subtitle;
-        const tearTag = document.createElement('div');
-        tearTag.className = 'skin-tear-tag';
-        tearTag.textContent = TEAR_THEME_LABELS[skinDef.tear_theme] || TEAR_THEME_LABELS.red;
+        const nameCanvas = document.createElement('canvas');
+        nameCanvas.className = 'bm-canvas';
+        const subCanvas = document.createElement('canvas');
+        subCanvas.className = 'bm-canvas';
+        const tearCanvas = document.createElement('canvas');
+        tearCanvas.className = 'bm-canvas';
 
-        info.appendChild(nameEl);
-        info.appendChild(subEl);
-        info.appendChild(tearTag);
+        paintBmText(subCanvas, skinDef.subtitle || '', {
+          scale: 0.56,
+          color: PANEL_INK.secondary,
+          jitter: 'subtle',
+          seed: `skin-sub:${skinDef.id}`,
+        });
+        paintBmText(tearCanvas, TEAR_THEME_LABELS[skinDef.tear_theme] || TEAR_THEME_LABELS.red, {
+          scale: 0.58,
+          color: PANEL_INK.secondary,
+          jitter: 'subtle',
+          seed: `skin-tear:${skinDef.id}`,
+        });
 
-        const check = document.createElement('span');
-        check.className = 'skin-check hidden';
-        check.textContent = '当前';
+        info.appendChild(nameCanvas);
+        info.appendChild(subCanvas);
+        info.appendChild(tearCanvas);
 
-        card.appendChild(previewBox);
+        card.appendChild(cursor);
+        card.appendChild(previewCanvas);
         card.appendChild(info);
-        card.appendChild(check);
+
+        card.addEventListener('mouseenter', () => {
+          for (const entry of skinCards.values()) {
+            entry.card.classList.toggle('hovered', entry.card === card);
+          }
+          skinGridEl.classList.add('has-hover');
+        });
+
+        card.addEventListener('mouseleave', () => {
+          card.classList.remove('hovered');
+          if (!skinGridEl.querySelector('.skin-item.hovered')) {
+            skinGridEl.classList.remove('has-hover');
+          }
+        });
 
         card.addEventListener('click', () => {
           const prevIdx = skinOrder.indexOf(state.skin);
@@ -433,13 +563,15 @@
         });
 
         skinGridEl.appendChild(card);
-        skinCards.set(skinDef.id, { card, check, def: skinDef });
+        skinCards.set(skinDef.id, { card, nameCanvas, def: skinDef });
       }
+
+      skinGridEl.addEventListener('mouseleave', clearSkinHoverState);
     }
 
     buildSkinCards();
 
-    // 2. 构建金币补给按钮
+    // 2. 构建裸纸金币补给项
     const supplyButtons = new Map();
     function ensureSupplyButtons(supplies) {
       if (!supplyGridEl || !Array.isArray(supplies) || supplies.length === 0) return;
@@ -450,26 +582,38 @@
       for (const item of supplies) {
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = 'isaac-btn supply-btn';
+        btn.className = 'paper-action supply-btn';
         btn.dataset.supplyId = item.id;
 
-        const top = document.createElement('div');
-        top.className = 'supply-top';
-        const name = document.createElement('span');
-        name.className = 'supply-name';
-        name.textContent = item.name;
-        const cost = document.createElement('span');
-        cost.className = 'supply-cost';
-        cost.textContent = `${item.cost}¢`;
-        top.appendChild(name);
-        top.appendChild(cost);
+        const line = document.createElement('span');
+        line.className = 'action-line';
+        const cur = document.createElement('span');
+        cur.className = 'mini-cursor';
+        cur.setAttribute('aria-hidden', 'true');
+        const titleCanvas = document.createElement('canvas');
+        titleCanvas.className = 'bm-canvas';
+        paintBmText(titleCanvas, `${item.name} ${item.cost}¢`, {
+          scale: 0.66,
+          color: PANEL_INK.primary,
+          jitter: 'handwritten',
+          seed: `supply:${item.id}`,
+          padY: 1,
+        });
+        line.appendChild(cur);
+        line.appendChild(titleCanvas);
 
-        const desc = document.createElement('span');
-        desc.className = 'supply-desc';
-        desc.textContent = item.desc || '';
+        const descCanvas = document.createElement('canvas');
+        descCanvas.className = 'bm-canvas action-sub-canvas';
+        paintBmText(descCanvas, item.desc || '', {
+          scale: 0.52,
+          color: PANEL_INK.secondary,
+          jitter: 'subtle',
+          seed: `supply-desc:${item.id}`,
+          padY: 1,
+        });
 
-        btn.appendChild(top);
-        btn.appendChild(desc);
+        btn.appendChild(line);
+        btn.appendChild(descCanvas);
 
         btn.addEventListener('click', () => {
           playUiSfx('beep');
@@ -481,7 +625,37 @@
       }
     }
 
-    // 3. 定时显示
+    // 3. 11 帧 Adjustor1 音量竖杠渲染与点击/拖拽交互
+    function renderVolumeAdjustor(level) {
+      const normalizedVol = Math.min(10, Math.max(0, Math.round(Number.isFinite(level) ? level : 3)));
+      if (adjustorCanvas) {
+        adjustorCanvas.setAttribute('aria-valuenow', String(normalizedVol));
+        const ctx = adjustorCanvas.getContext('2d');
+        if (ctx) {
+          ctx.clearRect(0, 0, adjustorCanvas.width, adjustorCanvas.height);
+          if (typeof ns.drawAdjustor1Bar === 'function') {
+            ns.drawAdjustor1Bar(
+              ctx,
+              uiOptionsMenuImg,
+              normalizedVol,
+              0,
+              0,
+              adjustorCanvas.width,
+              adjustorCanvas.height,
+              { frames: adjustorFrames }
+            );
+          }
+        }
+      }
+      paintBmText(bmSfxVolume, `${normalizedVol}/10`, {
+        scale: 0.68,
+        color: PANEL_INK.secondary,
+        jitter: 'subtle',
+        seed: 'sfx-vol',
+      });
+    }
+
+    // 4. 定时显示
     function getLiveRemainingMs() {
       const pomo = state.pomodoro;
       if (!pomo || !pomo.running) return 0;
@@ -492,17 +666,27 @@
     }
 
     function updateCustomRewardPreview() {
-      if (!customRewardHintEl || !customMinutesInput) return;
+      if (!customMinutesInput) return;
       const check = validateMinutes(customMinutesInput.value);
       if (!check.valid) {
-        customRewardHintEl.textContent = '1～180 整数分钟';
+        paintBmText(bmCustomReward, '1~180 整数', {
+          scale: 0.64,
+          color: PANEL_INK.secondary,
+          jitter: 'subtle',
+          seed: 'custom-rew',
+        });
         return;
       }
       const coins =
         economyHelper && typeof economyHelper.computeTimerRewardCoins === 'function'
           ? economyHelper.computeTimerRewardCoins('custom', check.minutes)
           : Math.max(1, Math.ceil(check.minutes * 0.6));
-      customRewardHintEl.textContent = `完成奖 +${coins}¢`;
+      paintBmText(bmCustomReward, `完成奖 +${coins}¢`, {
+        scale: 0.64,
+        color: PANEL_INK.reward,
+        jitter: 'subtle',
+        seed: 'custom-rew',
+      });
     }
 
     function renderTimerDisplay() {
@@ -511,30 +695,38 @@
       const remMs = getLiveRemainingMs();
       const text = running ? formatCountdown(remMs) : '00:00';
 
-      if (timerCountdownEl) {
-        timerCountdownEl.textContent = text;
-        timerCountdownEl.classList.toggle('running', running);
-      }
-      if (timerStatusLabelEl) {
-        if (!running) {
-          timerStatusLabelEl.textContent = '未开启定时（完成后自动发币）';
-          timerStatusLabelEl.classList.remove('running');
-        } else {
-          let modeText = '定时运行中';
-          if (pomo.mode === 'test') modeText = '10秒测试 倒计时中';
-          else if (pomo.mode === '25m') modeText = '25分钟专注 倒计时中';
-          else if (pomo.mode === '45m') modeText = '45分钟专注 倒计时中';
-          else if (pomo.mode === 'custom' && Number.isFinite(pomo.customMinutes)) {
-            modeText = `自定义 ${pomo.customMinutes} 分钟 倒计时中`;
-          }
-          timerStatusLabelEl.textContent = modeText;
-          timerStatusLabelEl.classList.add('running');
+      paintBmText(bmTimerCountdown, text, {
+        scale: 1.9,
+        color: PANEL_INK.primary,
+        jitter: 'subtle',
+        seed: 'timer-clock',
+      });
+
+      let modeText = '未开启定时（完成后自动发币）';
+      if (running) {
+        modeText = '定时运行中';
+        if (pomo.mode === 'test') modeText = '10秒测试 倒计时中';
+        else if (pomo.mode === '25m') modeText = '25分钟专注 倒计时中';
+        else if (pomo.mode === '45m') modeText = '45分钟专注 倒计时中';
+        else if (pomo.mode === 'custom' && Number.isFinite(pomo.customMinutes)) {
+          modeText = `自定义 ${pomo.customMinutes} 分钟 倒计时中`;
         }
       }
+      paintBmText(bmTimerStatus, modeText, {
+        scale: 0.76,
+        color: running ? PANEL_INK.primary : PANEL_INK.secondary,
+        jitter: 'subtle',
+        seed: 'timer-status',
+      });
 
       if (badgeTimerEl) {
         if (running) {
-          badgeTimerEl.textContent = `定时 ${text}`;
+          paintBmText(bmBadgeTimer, `定时 ${text}`, {
+            scale: 0.66,
+            color: PANEL_INK.primary,
+            jitter: 'subtle',
+            seed: 'badge-timer',
+          });
           badgeTimerEl.classList.remove('hidden');
         } else {
           badgeTimerEl.classList.add('hidden');
@@ -542,24 +734,43 @@
       }
 
       for (const btn of timerPresetBtns) {
-        btn.classList.toggle('selected', running && pomo.mode === btn.dataset.mode);
+        const selected = running && pomo.mode === btn.dataset.mode;
+        btn.classList.toggle('selected', selected);
+        const c = btn.querySelector('.preset-bm');
+        const label = c ? c.getAttribute('data-preset-label') || '' : '';
+        paintBmText(c, label, {
+          scale: 0.86,
+          color: PANEL_INK.primary,
+          jitter: 'handwritten',
+          seed: `preset:${btn.dataset.mode}`,
+        });
       }
 
       if (cancelTimerBtn) {
         cancelTimerBtn.disabled = !running;
       }
+      paintBmText(bmCancelTimer, '取消定时', {
+        scale: 0.88,
+        color: running ? PANEL_INK.primary : PANEL_INK.secondary,
+        jitter: 'handwritten',
+        seed: 'cancel-timer',
+      });
     }
 
-    function applySwitchUi(btn, isOn) {
+    function applyBareToggleUi(btn, canvasEl, isOn, seedKey) {
       if (!btn) return;
       const on = Boolean(isOn);
       btn.classList.toggle('on', on);
       btn.setAttribute('aria-checked', String(on));
-      const fb = btn.querySelector('.switch-fallback');
-      if (fb) fb.textContent = on ? 'ON' : 'OFF';
+      paintBmText(canvasEl, on ? '开' : '关', {
+        scale: 1.12,
+        color: on ? PANEL_INK.primary : PANEL_INK.mutedOff,
+        jitter: 'handwritten',
+        seed: `${seedKey}:${on ? 'on' : 'off'}`,
+      });
     }
 
-    // 4. 渲染只读状态快照
+    // 5. 渲染只读状态快照
     function renderState() {
       const normalizedVol =
         typeof state.sfxVolume === 'number' && Number.isFinite(state.sfxVolume)
@@ -576,10 +787,6 @@
           ? spriteLoader.getSkinDef(skinId)
           : skinsManifest.skins[0];
 
-      if (formNameEl && skinDef) {
-        formNameEl.textContent = skinDef.name;
-      }
-
       const eco = state.economy && typeof state.economy === 'object' ? state.economy : {};
       const coins = Number.isFinite(eco.coins) ? eco.coins : 0;
       const level = Number.isFinite(eco.level) ? eco.level : 1;
@@ -595,41 +802,90 @@
       const totalEarned = Number.isFinite(eco.total_coins_earned) ? eco.total_coins_earned : coins;
       const checkedInToday = Boolean(eco.checkedInToday);
 
-      if (headerCoinValueEl) headerCoinValueEl.textContent = `${coins}¢`;
-      if (totalEarnedTextEl) totalEarnedTextEl.textContent = `累计 ${totalEarned}¢`;
-      if (badgeLevelEl) badgeLevelEl.textContent = `Lv.${level} ${title}`;
-      if (badgeLuckEl) badgeLuckEl.textContent = `LUCK +${effLuck}`;
+      paintBmText(bmFormName, skinDef ? skinDef.name : '糖梅宝宝', {
+        scale: 0.8,
+        color: PANEL_INK.primary,
+        jitter: 'handwritten',
+        seed: 'form-name',
+      });
+      paintBmText(bmLevelTag, `Lv.${level} ${title}`, {
+        scale: 0.62,
+        color: PANEL_INK.primary,
+        jitter: 'subtle',
+        seed: 'level-tag',
+      });
+      const stateText = STATE_BADGE_MAP[state.stateLabel] || state.stateLabel || '待机中';
+      paintBmText(bmStateLuck, `${stateText} · LUCK+${effLuck}`, {
+        scale: 0.56,
+        color: PANEL_INK.secondary,
+        jitter: 'subtle',
+        seed: 'state-luck',
+      });
+      paintBmText(bmCoinValue, `${coins}¢`, {
+        scale: 0.82,
+        color: PANEL_INK.primary,
+        jitter: 'subtle',
+        seed: 'coin-val',
+      });
+      paintBmText(bmTotalEarned, `累计 ${totalEarned}¢`, {
+        scale: 0.56,
+        color: PANEL_INK.secondary,
+        jitter: 'subtle',
+        seed: 'coin-total',
+      });
 
-      if (badgeStateEl) {
-        const badge = STATE_BADGE_MAP[state.stateLabel] || { text: state.stateLabel || '待机中', cls: 'tag-idle' };
-        badgeStateEl.textContent = badge.text;
-        badgeStateEl.className = `status-tag ${badge.cls}`;
-      }
-
-      if (xpTextEl) xpTextEl.textContent = `Lv.${level} · ${curXp} / ${nextXp} XP`;
-      if (xpBarFillEl) xpBarFillEl.style.width = `${Math.round(Math.min(1, Math.max(0, xpRatio)) * 100)}%`;
+      // 养成页
+      paintBmText(bmXpText, `Lv.${level} · ${curXp}/${nextXp} XP`, {
+        scale: 0.64,
+        color: PANEL_INK.secondary,
+        jitter: 'subtle',
+        seed: 'xp-text',
+      });
+      drawXpSketchBar(xpSketchCanvas, xpRatio);
 
       drawHeartMeter(heartsVitalityCanvas, vitality, 'red', uiHeartsImg);
       drawHeartMeter(heartsFullnessCanvas, fullness, 'coin', uiHeartsImg);
       drawHeartMeter(heartsMoodCanvas, mood, 'blue', uiHeartsImg);
-      if (valVitalityEl) valVitalityEl.textContent = String(Math.round(vitality));
-      if (valFullnessEl) valFullnessEl.textContent = String(Math.round(fullness));
-      if (valMoodEl) valMoodEl.textContent = String(Math.round(mood));
+      paintBmText(bmValVitality, String(Math.round(vitality)), {
+        scale: 0.7,
+        color: PANEL_INK.primary,
+        jitter: 'subtle',
+        seed: 'val-vit',
+      });
+      paintBmText(bmValFullness, String(Math.round(fullness)), {
+        scale: 0.7,
+        color: PANEL_INK.primary,
+        jitter: 'subtle',
+        seed: 'val-ful',
+      });
+      paintBmText(bmValMood, String(Math.round(mood)), {
+        scale: 0.7,
+        color: PANEL_INK.primary,
+        jitter: 'subtle',
+        seed: 'val-mood',
+      });
 
-      if (checkinStreakBadgeEl) checkinStreakBadgeEl.textContent = `连签 ${streak} 天`;
-      if (dailyCheckinBtn) {
-        dailyCheckinBtn.disabled = checkedInToday;
-      }
-      if (checkinMarkEl) {
-        checkinMarkEl.classList.toggle('hidden', !checkedInToday);
-      }
-      if (checkinTitleEl) {
-        checkinTitleEl.textContent = checkedInToday ? '今日已签到' : '每日签到';
-      }
-      if (checkinSubEl) {
-        const nextReward = Number.isFinite(eco.nextCheckinReward) ? eco.nextCheckinReward : 10;
-        checkinSubEl.textContent = checkedInToday ? '明日再来领币' : `今日可领 +${nextReward}¢`;
-      }
+      paintBmText(bmCheckinStreak, `连签 ${streak} 天`, {
+        scale: 0.64,
+        color: PANEL_INK.secondary,
+        jitter: 'subtle',
+        seed: 'checkin-streak',
+      });
+      if (dailyCheckinBtn) dailyCheckinBtn.disabled = checkedInToday;
+      if (checkinMarkEl) checkinMarkEl.classList.toggle('hidden', !checkedInToday);
+      paintBmText(bmCheckinTitle, checkedInToday ? '今日已签' : '每日签到', {
+        scale: 0.82,
+        color: checkedInToday ? PANEL_INK.mutedOff : PANEL_INK.primary,
+        jitter: 'handwritten',
+        seed: 'checkin-title',
+      });
+      const nextReward = Number.isFinite(eco.nextCheckinReward) ? eco.nextCheckinReward : 10;
+      paintBmText(bmCheckinSub, checkedInToday ? '明日再来' : `可领 +${nextReward}¢`, {
+        scale: 0.58,
+        color: PANEL_INK.reward,
+        jitter: 'subtle',
+        seed: 'checkin-sub',
+      });
 
       const supplies =
         Array.isArray(eco.supplies) && eco.supplies.length > 0
@@ -647,8 +903,12 @@
       if (careNoticeEl) {
         const notice = state.careNotice;
         if (notice && typeof notice.text === 'string' && notice.text.length > 0 && Date.now() - notice.timestamp < 15000) {
-          careNoticeEl.textContent = notice.text;
-          careNoticeEl.classList.toggle('warn', notice.ok === false);
+          paintBmText(bmCareNotice, notice.text, {
+            scale: 0.64,
+            color: notice.ok === false ? PANEL_INK.accent : PANEL_INK.primary,
+            jitter: 'subtle',
+            seed: 'care-notice',
+          });
           careNoticeEl.classList.remove('hidden');
         } else {
           careNoticeEl.classList.add('hidden');
@@ -658,7 +918,12 @@
       if (timerRewardBannerEl) {
         const notice = state.careNotice;
         if (notice && notice.reason === 'timer' && Date.now() - notice.timestamp < 30000) {
-          timerRewardBannerEl.textContent = notice.text;
+          paintBmText(bmTimerReward, notice.text, {
+            scale: 0.68,
+            color: PANEL_INK.primary,
+            jitter: 'subtle',
+            seed: 'timer-reward',
+          });
           timerRewardBannerEl.classList.remove('hidden');
         } else {
           timerRewardBannerEl.classList.add('hidden');
@@ -669,51 +934,69 @@
       for (const btn of skillBtns) {
         btn.disabled = !canTriggerSkill;
       }
-      if (interactHintEl) {
-        if (state.isSpared) {
-          interactHintEl.textContent = '收起态，需先吹笛召回';
-        } else if (!canTriggerSkill) {
-          interactHintEl.textContent = '招式演出中…';
-        } else {
-          interactHintEl.textContent = '待机立即可放';
-        }
-      }
+      const interactText = state.isSpared
+        ? '收起态，需先吹笛召回'
+        : !canTriggerSkill
+        ? '招式演出中...'
+        : '待机立即可放';
+      paintBmText(bmInteractHint, interactText, {
+        scale: 0.64,
+        color: PANEL_INK.secondary,
+        jitter: 'subtle',
+        seed: 'interact-hint',
+      });
+      paintBmText(bmFluteToggle, state.isSpared ? '吹响溜溜笛（召回）' : '放过它（和平收起）', {
+        scale: 0.78,
+        color: PANEL_INK.accent,
+        jitter: 'handwritten',
+        seed: 'flute-toggle',
+      });
 
-      if (fluteToggleBtn) {
-        fluteToggleBtn.textContent = state.isSpared ? '吹响溜溜笛（召回）' : '放过它（和平收起）';
-      }
-
+      // 换肤与体型（全炭黑墨色，选中态靠 ► 与炭黑下划线区分）
       for (const [id, entry] of skinCards.entries()) {
         const active = id === skinId;
         entry.card.classList.toggle('selected', active);
-        entry.check.classList.toggle('hidden', !active);
+        paintBmText(entry.nameCanvas, entry.def.name, {
+          scale: 0.78,
+          color: PANEL_INK.primary,
+          jitter: 'handwritten',
+          seed: `skin-name:${id}`,
+        });
       }
 
       const currentScale = Number(state.scale) || 2;
       for (const btn of scaleBtns) {
         const btnScale = Number(btn.dataset.scale);
-        btn.classList.toggle('selected', Math.abs(btnScale - currentScale) < 1e-6);
+        const active = Math.abs(btnScale - currentScale) < 1e-6;
+        btn.classList.toggle('selected', active);
+        const c = btn.querySelector('.scale-bm');
+        const label = c ? c.getAttribute('data-scale-label') || '' : '';
+        paintBmText(c, label, {
+          scale: 0.72,
+          color: PANEL_INK.primary,
+          jitter: 'handwritten',
+          seed: `scale:${btn.dataset.scale}`,
+        });
       }
 
-      applySwitchUi(muteSwitchBtn, Boolean(state.muted));
-      if (sfxVolumeRange) {
-        sfxVolumeRange.value = String(normalizedVol);
-      }
-      if (sfxVolumeValEl) {
-        sfxVolumeValEl.textContent = `${normalizedVol} / 10`;
-      }
-      applySwitchUi(tearsSwitchBtn, state.tearsEnabled !== false);
-      applySwitchUi(coinDropSwitchBtn, state.coinDropEnabled !== false);
-      applySwitchUi(hudSwitchBtn, Boolean(state.hudVisible));
+      // 系统设置
+      applyBareToggleUi(muteSwitchBtn, bmToggleMute, Boolean(state.muted), 'mute');
+      renderVolumeAdjustor(normalizedVol);
+      applyBareToggleUi(tearsSwitchBtn, bmToggleTears, state.tearsEnabled !== false, 'tears');
+      applyBareToggleUi(coinDropSwitchBtn, bmToggleCoinDrop, state.coinDropEnabled !== false, 'coin-drop');
+      applyBareToggleUi(hudSwitchBtn, bmToggleHud, Boolean(state.hudVisible), 'hud');
 
-      if (appVersionEl && state.version) {
-        appVersionEl.textContent = `v${state.version}`;
-      }
+      paintBmText(bmAppVersion, `版本 v${state.version || '0.1.0'}`, {
+        scale: 0.66,
+        color: PANEL_INK.secondary,
+        jitter: 'subtle',
+        seed: 'app-ver',
+      });
 
       renderTimerDisplay();
     }
 
-    // 5. 动态像素小头像（30 FPS）
+    // 6. 动态像素小头像（30 FPS）
     let avatarTick = 0;
     let lastAvatarTime = performance.now();
 
@@ -740,8 +1023,8 @@
 
         if (frame && img) {
           const isFamiliar = frame.width <= 32;
-          const baseScale = isFamiliar ? 1.5 : 0.84;
-          const bobY = Number.isFinite(frame.centerRelY) ? (frame.centerRelY - -28) * 0.7 : 0;
+          const baseScale = isFamiliar ? 1.25 : 0.7;
+          const bobY = Number.isFinite(frame.centerRelY) ? (frame.centerRelY - -28) * 0.56 : 0;
           avatarCtx.save();
           avatarCtx.imageSmoothingEnabled = false;
           avatarCtx.translate(w / 2, h / 2 + bobY + (isFamiliar ? 0 : 2));
@@ -760,18 +1043,18 @@
           avatarCtx.restore();
         } else {
           avatarCtx.fillStyle = '#941f24';
-          avatarCtx.fillRect(14, 14, 28, 28);
+          avatarCtx.fillRect(10, 10, 24, 24);
         }
       }
 
       window.requestAnimationFrame(drawAvatarFrame);
     }
 
-    // 6. 绑定交互与纸张/菜单音效
-    let activeTabId = 'nurture';
+    // 7. 绑定交互与纸张/菜单音效
     function switchTab(tabId) {
       if (tabId === activeTabId) return;
       activeTabId = tabId;
+      clearSkinHoverState();
       playUiSfx('book_page_turn');
       for (const btn of tabBtns) {
         const active = btn.dataset.tab === tabId;
@@ -781,6 +1064,7 @@
       for (const pane of tabPanes) {
         pane.classList.toggle('active', pane.id === `tab-${tabId}`);
       }
+      renderTabLabels();
     }
 
     for (const btn of tabBtns) {
@@ -859,7 +1143,12 @@
       const check = validateMinutes(customMinutesInput ? customMinutesInput.value : '');
       if (!check.valid) {
         if (customTimerErrorEl) {
-          customTimerErrorEl.textContent = check.error;
+          paintBmText(bmCustomError, check.error, {
+            scale: 0.66,
+            color: PANEL_INK.accent,
+            jitter: 'subtle',
+            seed: 'custom-err',
+          });
           customTimerErrorEl.classList.remove('hidden');
         }
         return;
@@ -904,23 +1193,85 @@
       });
     }
 
-    if (sfxVolumeRange) {
-      const handleVolumeInput = (shouldBeep) => {
-        const nextVol = Math.min(10, Math.max(0, Math.round(Number(sfxVolumeRange.value))));
-        state.sfxVolume = nextVol;
-        if (sfxVolumeValEl) {
-          sfxVolumeValEl.textContent = `${nextVol} / 10`;
-        }
+    // 原版 11 帧 Adjustor1 点击/拖拽/键盘调节 0–10 档
+    if (adjustorCanvas) {
+      let draggingAdjustor = false;
+
+      const computeLevelFromClientX = (clientX) => {
+        const rect = adjustorCanvas.getBoundingClientRect();
+        if (!rect || rect.width <= 0) return state.sfxVolume;
+        const rel = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+        return Math.round(rel * 10);
+      };
+
+      const applyVolumeLevel = (nextVol, shouldBeep) => {
+        const clamped = Math.min(10, Math.max(0, Math.round(nextVol)));
+        const changed = clamped !== state.sfxVolume;
+        state.sfxVolume = clamped;
+        renderVolumeAdjustor(clamped);
         if (uiAudio) {
-          uiAudio.setVolume(nextVol);
-          if (shouldBeep && !state.muted && nextVol > 0) {
+          uiAudio.setVolume(clamped);
+          if (shouldBeep && !state.muted && clamped > 0) {
             playUiSfx('beep');
           }
         }
-        if (bridge) bridge.sendCommand('volume:set', nextVol);
+        if (changed && bridge) {
+          bridge.sendCommand('volume:set', clamped);
+        }
       };
-      sfxVolumeRange.addEventListener('input', () => handleVolumeInput(false));
-      sfxVolumeRange.addEventListener('change', () => handleVolumeInput(true));
+
+      adjustorCanvas.addEventListener('pointerdown', (event) => {
+        if (event.button !== 0) return;
+        draggingAdjustor = true;
+        try {
+          adjustorCanvas.setPointerCapture(event.pointerId);
+        } catch (_err) {
+          /* ignore */
+        }
+        applyVolumeLevel(computeLevelFromClientX(event.clientX), true);
+      });
+
+      adjustorCanvas.addEventListener('pointermove', (event) => {
+        if (!draggingAdjustor) return;
+        const nextVol = computeLevelFromClientX(event.clientX);
+        if (nextVol !== state.sfxVolume) {
+          applyVolumeLevel(nextVol, false);
+        }
+      });
+
+      const stopDrag = (event) => {
+        if (!draggingAdjustor) return;
+        draggingAdjustor = false;
+        try {
+          if (adjustorCanvas.hasPointerCapture(event.pointerId)) {
+            adjustorCanvas.releasePointerCapture(event.pointerId);
+          }
+        } catch (_err) {
+          /* ignore */
+        }
+        if (!state.muted && state.sfxVolume > 0) {
+          playUiSfx('beep');
+        }
+      };
+
+      adjustorCanvas.addEventListener('pointerup', stopDrag);
+      adjustorCanvas.addEventListener('pointercancel', stopDrag);
+
+      adjustorCanvas.addEventListener('keydown', (event) => {
+        if (event.key === 'ArrowLeft') {
+          event.preventDefault();
+          applyVolumeLevel(state.sfxVolume - 1, true);
+        } else if (event.key === 'ArrowRight') {
+          event.preventDefault();
+          applyVolumeLevel(state.sfxVolume + 1, true);
+        } else if (event.key === 'Home') {
+          event.preventDefault();
+          applyVolumeLevel(0, false);
+        } else if (event.key === 'End') {
+          event.preventDefault();
+          applyVolumeLevel(10, true);
+        }
+      });
     }
 
     if (tearsSwitchBtn) {
@@ -961,6 +1312,14 @@
         }
       });
     }
+
+    // 暴露轻量只读状态查询（便于端到端核验 BMFont 加载状态与 Tab 切换）
+    root.BabyPlum = root.BabyPlum || {};
+    root.BabyPlum.panelInspect = {
+      getBmFontStatus: () => (bmfont ? bmfont.getStatus() : null),
+      getActiveTab: () => activeTabId,
+      switchTab,
+    };
 
     window.setInterval(renderTimerDisplay, 250);
     updateCustomRewardPreview();

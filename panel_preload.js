@@ -19,6 +19,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 const PANEL_CHANNELS = Object.freeze({
   PANEL_GET_STATE: 'baby-plum:panel-get-state',
   PANEL_GET_ASSETS: 'baby-plum:panel-get-assets',
+  GET_BMFONT_BYTES: 'baby-plum:get-bmfont-bytes',
   PANEL_STATE_UPDATE: 'baby-plum:panel-state-update',
   PANEL_COMMAND: 'baby-plum:panel-command',
   PANEL_HIDE: 'baby-plum:panel-hide',
@@ -65,6 +66,10 @@ const babyPlumPanelApi = Object.freeze({
 
   getAssetBundle() {
     return ipcRenderer.invoke(PANEL_CHANNELS.PANEL_GET_ASSETS);
+  },
+
+  getBmFontBytes() {
+    return ipcRenderer.invoke(PANEL_CHANNELS.GET_BMFONT_BYTES);
   },
 
   sendCommand(action, value = null) {

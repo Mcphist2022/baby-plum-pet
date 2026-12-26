@@ -26,6 +26,7 @@ const CHANNELS = Object.freeze({
   SET_IGNORE_MOUSE: 'baby-plum:set-ignore-mouse',
   GET_SKILLS_CONFIG: 'baby-plum:get-skills-config',
   GET_ASSET_BUNDLE: 'baby-plum:get-asset-bundle',
+  GET_BMFONT_BYTES: 'baby-plum:get-bmfont-bytes',
   GET_CONFIG: 'baby-plum:get-config',
   SAVE_CONFIG: 'baby-plum:save-config',
   GET_AGENT_QUOTA: 'baby-plum:get-agent-quota',
@@ -108,6 +109,14 @@ const babyPlumApi = Object.freeze({
    */
   getAssetBundle() {
     return ipcRenderer.invoke(CHANNELS.GET_ASSET_BUNDLE);
+  },
+
+  /**
+   * 只读获取已缓存的官中 BMFont v3 二进制字节（缺失返回 null 触发安全回退）。
+   * @returns {Promise<Uint8Array|null>}
+   */
+  getBmFontBytes() {
+    return ipcRenderer.invoke(CHANNELS.GET_BMFONT_BYTES);
   },
 
   /**

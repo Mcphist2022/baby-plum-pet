@@ -16,15 +16,26 @@
 (function (root, factory) {
   'use strict';
   if (typeof module === 'object' && module.exports) {
-    module.exports = factory();
+    let bmfontLib = null;
+    try {
+      bmfontLib = require('../core/isaac_bmfont.js');
+    } catch (_err) {
+      bmfontLib = null;
+    }
+    module.exports = factory(bmfontLib);
   } else {
-    const api = factory();
+    const api = factory(root.BabyPlum || null);
     root.BabyPlum = root.BabyPlum || {};
     root.BabyPlum.Renderer = api.Renderer;
     root.BabyPlum.computeParchmentRect = api.computeParchmentRect;
   }
-})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (bmfontLib) {
   'use strict';
+
+  const INK_PRIMARY = (bmfontLib && bmfontLib.INK_COLORS && bmfontLib.INK_COLORS.primary) || '#2b2420';
+  const INK_ACCENT = (bmfontLib && bmfontLib.INK_COLORS && bmfontLib.INK_COLORS.accent) || '#7a231d';
+  const INK_SECONDARY = (bmfontLib && bmfontLib.INK_COLORS && bmfontLib.INK_COLORS.secondary) || '#5a4e46';
+  const PARCHMENT_TILT_RAD = (-1.8 * Math.PI) / 180;
 
   // 缺图兜底占位点阵（仅无 babyplum.png 或无头单测时使用）
   const PLACEHOLDER_GRID = Object.freeze([
@@ -1022,7 +1033,8 @@
     }
 
     /**
-     * 层 4D：双击桌宠唤出的以撒风小羊皮纸 3-Agent 看板（100% 纯鼠标穿透、高度随活跃条目自适应）。
+     * 层 4D：双击桌宠唤出的以撒风小羊皮纸 3-Agent 看板（100% 纯鼠标穿透、有机微倾、16px 官中 BMFont、
+     * 原版 11 帧 Adjustor1 手绘炭黑竖杠刻度条、高度随活跃条目按需动态伸缩）。
      */
     _drawAgentParchment(parchment, pet, viewport, workArea, assets) {
       if (!parchment || !parchment.visible) return;
@@ -1031,39 +1043,97 @@
       const rawAgents = Array.isArray(parchment.agents) ? parchment.agents : [];
       const agents = rawAgents.filter((a) => a && typeof a === 'object');
       const loading = Boolean(parchment.loading && agents.length === 0);
+      const bmfont = assets && assets.bmfont && typeof assets.bmfont.drawText === 'function' ? assets.bmfont : null;
+      const optionsMenuImg = assets && assets.uiOptionsMenuImage ? assets.uiOptionsMenuImage : null;
+      const adjustorFrames =
+        (assets && assets.adjustor1Frames) ||
+        (bmfontLib && bmfontLib.DEFAULT_ADJUSTOR1_FRAMES) ||
+        null;
 
-      const cardWidth = 278;
-      const padX = 22;
+      const cardWidth = 340;
+      const padX = 24;
       const padTop = 20;
       const padBottom = 18;
-      const headerHeight = 20;
-      const rowHeight = 18;
-      const agentHeaderHeight = 18;
-      const agentGap = 7;
+      const headerHeight = 28;
+      const pctRowHeight = 24;
+      const balanceRowHeight = 28;
+      const agentHeaderHeight = 24;
+      const agentGap = 9;
 
       let contentHeight = 0;
       if (loading || agents.length === 0) {
-        contentHeight = 22;
+        contentHeight = 26;
       } else {
         for (let i = 0; i < agents.length; i += 1) {
           const rawLines = Array.isArray(agents[i].lines) ? agents[i].lines : [];
-          const validLinesCount = rawLines.filter((l) => l && typeof l === 'object').length;
-          contentHeight += agentHeaderHeight + validLinesCount * rowHeight;
+          const validLines = rawLines.filter((l) => l && typeof l === 'object');
+          contentHeight += agentHeaderHeight;
+          for (let k = 0; k < validLines.length; k += 1) {
+            const hasPct = typeof validLines[k].pct === 'number' && Number.isFinite(validLines[k].pct);
+            contentHeight += hasPct ? pctRowHeight : balanceRowHeight;
+          }
           if (i < agents.length - 1) contentHeight += agentGap;
         }
       }
 
-      const cardHeight = Math.max(66, padTop + headerHeight + contentHeight + padBottom);
+      const cardHeight = Math.max(82, padTop + headerHeight + contentHeight + padBottom);
       const rect = computeParchmentRect(pet, cardWidth, cardHeight, viewport, workArea);
       const x = rect.x;
       const y = rect.y;
 
-      const pixelFont = '"IsaacPixelCJK", "Microsoft YaHei UI", "PingFang SC", sans-serif';
-      const monoFont = '"IsaacPixelCJK", Consolas, "Courier New", monospace';
+      const fallbackFont = '"IsaacPixelCJK", "Microsoft YaHei UI", "PingFang SC", sans-serif';
+      const drawInkText = (text, tx, ty, opts = {}) => {
+        const str = text === null || text === undefined ? '' : String(text);
+        if (str.length === 0) return;
+        const scale = Number.isFinite(opts.scale) ? opts.scale : 0.82;
+        const color = opts.color || INK_PRIMARY;
+        const align = opts.align || 'left';
+        const jitter = opts.jitter || 'subtle';
+        const seed = opts.seed !== undefined ? opts.seed : str;
+
+        if (bmfont) {
+          bmfont.drawText(ctx, str, tx, ty, { scale, color, align, jitter, seed });
+          return;
+        }
+        ctx.save();
+        ctx.font = `700 ${Math.max(10, Math.round(16 * scale))}px ${fallbackFont}`;
+        ctx.fillStyle = color;
+        ctx.textAlign = align;
+        ctx.textBaseline = 'top';
+        ctx.fillText(str, Math.round(tx), Math.round(ty));
+        ctx.restore();
+      };
+
+      const drawAdjustor = (pct, bx, by, bw, bh) => {
+        const level =
+          bmfontLib && typeof bmfontLib.mapPercentToAdjustorLevel === 'function'
+            ? bmfontLib.mapPercentToAdjustorLevel(pct)
+            : Math.min(10, Math.max(0, Math.round((pct / 100) * 10)));
+        if (bmfontLib && typeof bmfontLib.drawAdjustor1Bar === 'function') {
+          bmfontLib.drawAdjustor1Bar(ctx, optionsMenuImg, level, bx, by, bw, bh, {
+            frames: adjustorFrames,
+            activeColor: INK_PRIMARY,
+          });
+          return;
+        }
+        const step = bw / 10;
+        for (let t = 0; t < 10; t += 1) {
+          ctx.fillStyle = t < level ? INK_PRIMARY : 'rgba(90, 78, 70, 0.28)';
+          ctx.fillRect(Math.round(bx + t * step + 1), Math.round(by + 1), Math.max(2, Math.floor(step * 0.5)), bh - 2);
+        }
+      };
 
       ctx.save();
       try {
-        ctx.globalAlpha = 0.94;
+        ctx.globalAlpha = 0.96;
+        ctx.imageSmoothingEnabled = false;
+
+        // 整体轻微有机倾角（-1.8°），围绕纸面中心旋转并保持硬边像素质感
+        const cx = Math.round(x + cardWidth / 2);
+        const cyCenter = Math.round(y + cardHeight / 2);
+        ctx.translate(cx, cyCenter);
+        ctx.rotate(PARCHMENT_TILT_RAD);
+        ctx.translate(-cx, -cyCenter);
 
         const paperImg = assets && assets.uiPromptRebirthImage ? assets.uiPromptRebirthImage : null;
         drawTornPaperNineSlice(ctx, paperImg, x, y, cardWidth, cardHeight);
@@ -1077,39 +1147,45 @@
         if (pinDrawable && typeof ctx.drawImage === 'function') {
           try {
             ctx.imageSmoothingEnabled = false;
-            ctx.drawImage(pinImg, 480, 0, 32, 32, Math.round(x + cardWidth / 2 - 9), Math.round(y - 6), 18, 18);
+            ctx.drawImage(pinImg, 480, 0, 32, 32, Math.round(x + cardWidth / 2 - 10), Math.round(y - 7), 20, 20);
           } catch (_err) {
             /* 忽略图钉破损图异常 */
           }
         }
 
-        ctx.textBaseline = 'top';
-        ctx.textAlign = 'left';
-
-        // 极简纸面标题
+        // 手写主标题（handwritten 微歪）
         let cy = y + padTop;
-        ctx.font = `12px ${pixelFont}`;
-        ctx.fillStyle = '#3b241d';
-        ctx.fillText('活跃 AGENT 看板', x + padX, cy);
+        drawInkText('活跃 AGENT 看板', x + padX, cy, {
+          scale: 0.94,
+          color: INK_PRIMARY,
+          jitter: 'handwritten',
+          seed: 'parchment-title',
+        });
 
-        // 细虚分隔线
-        cy += 16;
-        ctx.strokeStyle = 'rgba(59, 36, 29, 0.35)';
-        ctx.lineWidth = 1;
+        // 柔和炭笔手绘分隔线
+        cy += 22;
+        ctx.strokeStyle = 'rgba(43, 36, 32, 0.32)';
+        ctx.lineWidth = 1.5;
         ctx.beginPath();
         ctx.moveTo(x + padX, Math.round(cy) + 0.5);
         ctx.lineTo(x + cardWidth - padX, Math.round(cy) + 0.5);
         ctx.stroke();
-        cy += 6;
+        cy += 7;
 
         if (loading) {
-          ctx.font = `12px ${pixelFont}`;
-          ctx.fillStyle = '#6b534a';
-          ctx.fillText('正在读取活跃额度...', x + padX, cy);
+          drawInkText('正在读取活跃额度...', x + padX, cy, {
+            scale: 0.78,
+            color: INK_SECONDARY,
+            jitter: 'subtle',
+            seed: 'parchment-loading',
+          });
         } else if (agents.length === 0) {
-          ctx.font = `12px ${pixelFont}`;
-          ctx.fillStyle = '#6b534a';
-          ctx.fillText('当前无活跃 Agent', x + padX, cy);
+          drawInkText('当前无活跃 Agent', x + padX, cy, {
+            scale: 0.78,
+            color: INK_SECONDARY,
+            jitter: 'subtle',
+            seed: 'parchment-empty',
+          });
         } else {
           const innerW = cardWidth - padX * 2;
           for (let i = 0; i < agents.length; i += 1) {
@@ -1118,55 +1194,73 @@
               (l) => l && typeof l === 'object'
             );
 
-            // 活跃 Agent 名称（带像素菱形/方标）
-            ctx.fillStyle = '#8f1d24';
-            ctx.fillRect(x + padX, cy + 3, 5, 5);
-            ctx.font = `12px ${pixelFont}`;
-            ctx.fillStyle = '#261712';
-            ctx.fillText(String(agent.name || agent.id || ''), x + padX + 9, cy);
+            // 活跃 Agent 标题（暗红炭墨 + 像素方标）
+            ctx.fillStyle = INK_ACCENT;
+            ctx.fillRect(Math.round(x + padX), Math.round(cy + 6), 6, 6);
+            drawInkText(String(agent.name || agent.id || ''), x + padX + 11, cy, {
+              scale: 0.88,
+              color: INK_ACCENT,
+              jitter: 'handwritten',
+              seed: `agent:${agent.id || i}`,
+            });
             cy += agentHeaderHeight;
 
             for (let k = 0; k < lines.length; k += 1) {
               const line = lines[k];
               const label = String(line.label || '');
               const valueText = String(line.valueText || '');
-              const resetText = typeof line.resetText === 'string' && line.resetText.length > 0 ? line.resetText : '';
+              const resetText =
+                typeof line.resetText === 'string' && line.resetText.length > 0 ? line.resetText : '';
               const hasPct = typeof line.pct === 'number' && Number.isFinite(line.pct);
 
-              ctx.font = `11px ${pixelFont}`;
-              ctx.fillStyle = '#4a352e';
-              ctx.textAlign = 'left';
-              ctx.fillText(label, x + padX + 4, cy + 1);
-
               if (hasPct) {
-                // 像素风进度条
-                const barW = 54;
-                const barH = 6;
-                const barX = x + padX + 92;
-                const barY = cy + 4;
-                ctx.fillStyle = 'rgba(43, 28, 23, 0.16)';
-                ctx.fillRect(barX, barY, barW, barH);
-                ctx.strokeStyle = '#3b241d';
-                ctx.lineWidth = 1;
-                ctx.strokeRect(barX + 0.5, barY + 0.5, barW - 1, barH - 1);
-                const fillW = Math.max(0, Math.min(barW - 2, Math.round(((barW - 2) * line.pct) / 100)));
-                ctx.fillStyle = line.pct <= 20 ? '#b91c1c' : line.pct <= 50 ? '#b45309' : '#2f6f3e';
-                if (fillW > 0) ctx.fillRect(barX + 1, barY + 1, fillW, barH - 2);
+                drawInkText(label, x + padX + 2, cy + 1, {
+                  scale: 0.72,
+                  color: INK_SECONDARY,
+                  jitter: 'subtle',
+                  seed: `lbl:${i}:${k}`,
+                });
+
+                // 原版 11 帧 Adjustor1 手绘炭黑竖杠刻度条（替代现代绿色平直进度条）
+                const barW = 64;
+                const barH = 16;
+                const barX = x + padX + 118;
+                const barY = cy + 3;
+                drawAdjustor(line.pct, barX, barY, barW, barH);
+
+                const rightText = resetText ? `${valueText} ${resetText}` : valueText;
+                drawInkText(rightText, x + padX + innerW, cy + 1, {
+                  scale: 0.72,
+                  color: INK_PRIMARY,
+                  align: 'right',
+                  jitter: 'subtle',
+                  seed: `val:${i}:${k}`,
+                });
+                cy += pctRowHeight;
+              } else {
+                // 余额类条目（如 DeepSeek Harness CNY 12.34）：直接以裸墨大字清晰展示
+                drawInkText(label, x + padX + 2, cy + 4, {
+                  scale: 0.76,
+                  color: INK_SECONDARY,
+                  jitter: 'subtle',
+                  seed: `bal-lbl:${i}:${k}`,
+                });
+                const rightText = resetText ? `${valueText} ${resetText}` : valueText;
+                drawInkText(rightText, x + padX + innerW, cy + 1, {
+                  scale: 0.96,
+                  color: INK_PRIMARY,
+                  align: 'right',
+                  jitter: 'subtle',
+                  seed: `bal-val:${i}:${k}`,
+                });
+                cy += balanceRowHeight;
               }
-
-              const rightText = resetText ? `${valueText} ${resetText}` : valueText;
-              ctx.font = `11px ${monoFont}`;
-              ctx.fillStyle = '#261712';
-              ctx.textAlign = 'right';
-              ctx.fillText(rightText, x + padX + innerW, cy + 1);
-              ctx.textAlign = 'left';
-
-              cy += rowHeight;
             }
 
             if (i < agents.length - 1) {
               cy += 2;
-              ctx.strokeStyle = 'rgba(59, 36, 29, 0.2)';
+              ctx.strokeStyle = 'rgba(43, 36, 32, 0.2)';
+              ctx.lineWidth = 1;
               ctx.beginPath();
               ctx.moveTo(x + padX, Math.round(cy) + 0.5);
               ctx.lineTo(x + cardWidth - padX, Math.round(cy) + 0.5);
