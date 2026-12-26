@@ -864,3 +864,294 @@ test('M6-B6 Electron 系统代理适配：优先调用 electron.net.fetch，支�
   assert.match(mainSrc, /const\s*\{[\s\S]*?\bnet\b[\s\S]*?\}\s*=\s*require\('electron'\)/);
   assert.match(mainSrc, /new\s+UpdateService\s*\(\s*\{[\s\S]*?\bnet\b/);
 });
+
+test('M6-C.1-1 data/update_sources.json 清单契约与 parseLatestYml（合法解析 + HTML 脏页/缺字段/非法版本/冲突 sha512 拦截）', () => {
+  const sourcesFile = path.join(ROOT, 'data', 'update_sources.json');
+  assert.equal(fs.existsSync(sourcesFile), true, 'data/update_sources.json must exist');
+  const rawSources = JSON.parse(fs.readFileSync(sourcesFile, 'utf8'));
+  assert.equal(Array.isArray(rawSources), true);
+  assert.equal(rawSources.length, 4);
+  assert.equal(rawSources[0].id, 'github-official');
+  assert.equal(rawSources[0].trusted, true);
+  for (const s of rawSources) {
+    assert.equal(typeof s.feedUrl, 'string');
+    assert.ok(s.feedUrl.startsWith('https://'), `feedUrl must be https: ${s.feedUrl}`);
+    assert.ok(s.feedUrl.endsWith('/'), `feedUrl must end with /: ${s.feedUrl}`);
+  }
+
+  const loadedDefault = updaterMod.loadUpdateSources({ env: {} });
+  assert.equal(loadedDefault.length, 4);
+  assert.equal(loadedDefault[0].trusted, true);
+
+  const loadedOverride = updaterMod.loadUpdateSources({
+    env: {
+      BABY_PLUM_UPDATE_SOURCES_JSON: JSON.stringify([
+        { id: 'custom', label: 'Custom', trusted: true, feedUrl: 'http://127.0.0.1:9999/dl' },
+      ]),
+    },
+  });
+  assert.equal(loadedOverride.length, 1);
+  assert.equal(loadedOverride[0].feedUrl, 'http://127.0.0.1:9999/dl/');
+
+  // 合法 latest.yml 解析
+  const validYml = [
+    'version: 1.0.1',
+    'files:',
+    '  - url: BabyPlumPet-Setup-1.0.1.exe',
+    '    sha512: OHR+LraBGKDGCbRhPYylvPGEcZTiQrsCOIesRG3FJU+wThIAJzr/Wy+JDvLs8JGhPH7BYbLW3ywzlnBKoU8RAA==',
+    '    size: 123164967',
+    'path: BabyPlumPet-Setup-1.0.1.exe',
+    'sha512: OHR+LraBGKDGCbRhPYylvPGEcZTiQrsCOIesRG3FJU+wThIAJzr/Wy+JDvLs8JGhPH7BYbLW3ywzlnBKoU8RAA==',
+    "releaseDate: '2026-12-27T00:00:00.000Z'",
+  ].join('\n');
+  assert.deepEqual(updaterMod.parseLatestYml(validYml), {
+    version: '1.0.1',
+    path: 'BabyPlumPet-Setup-1.0.1.exe',
+    url: 'BabyPlumPet-Setup-1.0.1.exe',
+    sha512: 'OHR+LraBGKDGCbRhPYylvPGEcZTiQrsCOIesRG3FJU+wThIAJzr/Wy+JDvLs8JGhPH7BYbLW3ywzlnBKoU8RAA==',
+  });
+
+  // 仅 files 首项含 url/sha512 也可解析
+  const filesOnlyYml = [
+    "version: 'v1.2.3'",
+    'files:',
+    '  - url: "BabyPlumPet-Setup-1.2.3.exe"',
+    '    sha512: "validSha512TokenFor1234567890=="',
+  ].join('\r\n');
+  assert.deepEqual(updaterMod.parseLatestYml(filesOnlyYml), {
+    version: '1.2.3',
+    path: 'BabyPlumPet-Setup-1.2.3.exe',
+    url: 'BabyPlumPet-Setup-1.2.3.exe',
+    sha512: 'validSha512TokenFor1234567890==',
+  });
+
+  // 严格拦截 HTML 脏页、空响应、缺字段、非法版本、路径穿越、sha512 冲突
+  const invalidPayloads = [
+    '',
+    '   \n  ',
+    '<!DOCTYPE html><html><body>502 Bad Gateway</body></html>',
+    '<html><head><title>403 Forbidden</title></head></html>',
+    'version: 1.0.1\npath: BabyPlumPet-Setup-1.0.1.exe\n', // 缺 sha512
+    'version: 1.0.1\nsha512: validSha512TokenFor1234567890==\n', // 缺 path
+    'version: not-a-version\npath: a.exe\nsha512: validSha512TokenFor1234567890==\n',
+    'version: 1.0.1\npath: ../evil.exe\nsha512: validSha512TokenFor1234567890==\n',
+    'version: 1.0.1\nfiles:\n  - url: a.exe\n    sha512: shaAAAAAAAAAAAAAAAAAAA==\npath: a.exe\nsha512: shaBBBBBBBBBBBBBBBBBBB==\n',
+  ];
+  for (const bad of invalidPayloads) {
+    assert.equal(updaterMod.parseLatestYml(bad), null, `must reject invalid latest.yml: ${bad.slice(0, 40)}`);
+  }
+});
+
+test('M6-C.1-2 四路并发竞速 + 500ms 宽限窗（高版本胜过快但旧）+ 可信源 sha512 防篡改 + 全 404 归为 up-to-date', async () => {
+  const makeYml = (ver, sha) =>
+    `version: ${ver}\nfiles:\n  - url: BabyPlumPet-Setup-${ver}.exe\n    sha512: ${sha}\npath: BabyPlumPet-Setup-${ver}.exe\nsha512: ${sha}\n`;
+
+  const VALID_SHA_101 = 'ValidSha512ForV101ReleaseAAAAAAAAAAAAAAAAAAAA==';
+  const TAMPERED_SHA = 'TamperedSha512EvilMirrorXXXXXXXXXXXXXXXXXXXXX==';
+  const VALID_SHA_102 = 'ValidSha512ForV102ReleaseBBBBBBBBBBBBBBBBBBBB==';
+
+  // 场景 1：A 路 502 故障 + B 路篡改 sha512（15ms）+ C 路最快合法镜像（30ms）+ D 路 trusted 权威源（100ms）
+  const sources1 = [
+    { id: 'src-a', label: 'A', trusted: false, feedUrl: 'https://a.example/dl/' },
+    { id: 'src-b', label: 'B-tampered', trusted: false, feedUrl: 'https://b.example/dl/' },
+    { id: 'src-c', label: 'C-fast', trusted: false, feedUrl: 'https://c.example/dl/' },
+    { id: 'src-d', label: 'D-trusted', trusted: true, feedUrl: 'https://d.example/dl/' },
+  ];
+  const svc1 = new updaterMod.UpdateService({
+    currentVersion: '1.0.0',
+    updateSources: sources1,
+    graceWindowMs: 250,
+    sourceTimeoutMs: 1000,
+    logger: { warn() {} },
+    fetchImpl: async (url) => {
+      if (url.startsWith('https://a.example/')) {
+        return { status: 502, text: async () => '<html>502 Bad Gateway</html>' };
+      }
+      if (url.startsWith('https://b.example/')) {
+        await new Promise((r) => setTimeout(r, 15));
+        return { status: 200, text: async () => makeYml('1.0.1', TAMPERED_SHA) };
+      }
+      if (url.startsWith('https://c.example/')) {
+        await new Promise((r) => setTimeout(r, 35));
+        return { status: 200, text: async () => makeYml('1.0.1', VALID_SHA_101) };
+      }
+      if (url.startsWith('https://d.example/')) {
+        await new Promise((r) => setTimeout(r, 95));
+        return { status: 200, text: async () => makeYml('1.0.1', VALID_SHA_101) };
+      }
+      return { status: 404, text: async () => 'Not Found' };
+    },
+  });
+
+  const st1 = await svc1.checkForUpdates();
+  assert.equal(st1.status, 'available');
+  assert.equal(st1.hasUpdate, true);
+  assert.equal(st1.latestVersion, '1.0.1');
+  // B 路篡改源被剔除，C 路最快合法镜像排第 1，D 路可信源排第 2 备胎
+  assert.deepEqual(st1.rankedFeedUrls, ['https://c.example/dl/', 'https://d.example/dl/']);
+  svc1.dispose();
+
+  // 场景 2：防“快但旧”选优 — 快镜像 15ms 返回旧版 v1.0.1，权威源 90ms（500ms 宽限窗内）返回新版 v1.0.2
+  const sources2 = [
+    { id: 'fast-stale', label: 'FastStale', trusted: false, feedUrl: 'https://stale.example/dl/' },
+    { id: 'slow-newer', label: 'SlowNewer', trusted: true, feedUrl: 'https://newer.example/dl/' },
+  ];
+  const svc2 = new updaterMod.UpdateService({
+    currentVersion: '1.0.0',
+    updateSources: sources2,
+    graceWindowMs: 250,
+    sourceTimeoutMs: 1000,
+    fetchImpl: async (url) => {
+      if (url.startsWith('https://stale.example/')) {
+        await new Promise((r) => setTimeout(r, 15));
+        return { status: 200, text: async () => makeYml('1.0.1', VALID_SHA_101) };
+      }
+      await new Promise((r) => setTimeout(r, 85));
+      return { status: 200, text: async () => makeYml('1.0.2', VALID_SHA_102) };
+    },
+  });
+  const st2 = await svc2.checkForUpdates();
+  assert.equal(st2.status, 'available');
+  assert.equal(st2.latestVersion, '1.0.2');
+  assert.deepEqual(st2.rankedFeedUrls, ['https://newer.example/dl/']);
+  svc2.dispose();
+
+  // 场景 3：四路全部 404（尚未发版）优雅归为 up-to-date（无红点、不进入 error）
+  const svc404 = new updaterMod.UpdateService({
+    currentVersion: '1.0.0',
+    updateSources: sources1,
+    graceWindowMs: 100,
+    sourceTimeoutMs: 500,
+    fetchImpl: async () => ({ status: 404, text: async () => 'Not Found' }),
+  });
+  const st404 = await svc404.checkForUpdates({ silent: false });
+  assert.equal(st404.status, 'up-to-date');
+  assert.equal(st404.hasUpdate, false);
+  assert.equal(st404.errorCode, null);
+  assert.deepEqual(st404.rankedFeedUrls, []);
+  svc404.dispose();
+});
+
+test('M6-C.1-3 下载中途断流自动切备胎（setFeedURL 逐源尝试）+ 保留 800ms 自动静默重启闭环 + 全败降级', async () => {
+  const tmp = makeTempDir('baby-plum-m6c1-failover-');
+  try {
+    fs.writeFileSync(path.join(tmp, 'app-update.yml'), 'provider: github\nowner: Mcphist2022\nrepo: baby-plum-pet\n');
+    const validYml =
+      'version: 1.0.1\nfiles:\n  - url: BabyPlumPet-Setup-1.0.1.exe\n    sha512: ValidSha512FailoverTokenAAAAAAAAAAAAAAAAAAA==\npath: BabyPlumPet-Setup-1.0.1.exe\nsha512: ValidSha512FailoverTokenAAAAAAAAAAAAAAAAAAA==\n';
+
+    class FailoverMockAutoUpdater extends EventEmitter {
+      constructor(failUrls) {
+        super();
+        this.failUrls = new Set(failUrls);
+        this.autoDownload = true;
+        this.autoInstallOnAppQuit = false;
+        this.currentFeed = null;
+        this.feedHistory = [];
+        this.quitCalls = [];
+      }
+      setFeedURL(opts) {
+        this.currentFeed = opts;
+        this.feedHistory.push(opts);
+      }
+      async checkForUpdates() {
+        this.emit('update-available', { version: '1.0.1' });
+        return { updateInfo: { version: '1.0.1' } };
+      }
+      async downloadUpdate() {
+        const url = this.currentFeed ? this.currentFeed.url : '';
+        if (this.failUrls.has(url)) {
+          this.emit('download-progress', { percent: 28 });
+          const err = new Error(`stream reset on ${url}`);
+          this.emit('error', err);
+          throw err;
+        }
+        this.emit('download-progress', { percent: 55 });
+        this.emit('download-progress', { percent: 100 });
+        this.emit('update-downloaded', { version: '1.0.1' });
+        return ['installer.exe'];
+      }
+      quitAndInstall(isSilent, isForceRunAfter) {
+        this.quitCalls.push([isSilent, isForceRunAfter]);
+      }
+    }
+
+    const sources = [
+      { id: 'fast-flaky', label: 'FastFlaky', trusted: false, feedUrl: 'https://flaky.example/dl/' },
+      { id: 'backup-ok', label: 'BackupOK', trusted: true, feedUrl: 'https://backup.example/dl/' },
+    ];
+    const mockAuto = new FailoverMockAutoUpdater(['https://flaky.example/dl/']);
+    const beforeQuitCalls = [];
+
+    const svc = new updaterMod.UpdateService({
+      currentVersion: '1.0.0',
+      app: { isPackaged: true },
+      resourcesPath: tmp,
+      autoUpdater: mockAuto,
+      updateSources: sources,
+      graceWindowMs: 200,
+      sourceTimeoutMs: 1000,
+      autoInstallDelayMs: 30,
+      onBeforeQuitAndInstall: () => beforeQuitCalls.push('before'),
+      logger: { warn() {} },
+      fetchImpl: async (url) => {
+        if (url.startsWith('https://flaky.example/')) {
+          await new Promise((r) => setTimeout(r, 10));
+          return { status: 200, text: async () => validYml };
+        }
+        await new Promise((r) => setTimeout(r, 50));
+        return { status: 200, text: async () => validYml };
+      },
+    });
+
+    const stAvail = await svc.checkForUpdates();
+    assert.equal(stAvail.status, 'available');
+    assert.deepEqual(stAvail.rankedFeedUrls, ['https://flaky.example/dl/', 'https://backup.example/dl/']);
+
+    // 点击更新：优先走 flaky 源并在 28% 断流，无缝切至 backup 源完成下载，随后自动静默重启安装
+    const dlRes = await svc.triggerUpdateAction();
+    assert.equal(dlRes.ok, true);
+    assert.equal(dlRes.feedUrl, 'https://backup.example/dl/');
+    assert.deepEqual(mockAuto.feedHistory, [
+      { provider: 'generic', url: 'https://flaky.example/dl/' },
+      { provider: 'generic', url: 'https://backup.example/dl/' },
+    ]);
+    assert.equal(svc.getState().status, 'downloaded');
+    assert.equal(svc.getState().canAutoInstall, true);
+
+    await new Promise((r) => setTimeout(r, 80));
+    assert.deepEqual(beforeQuitCalls, ['before']);
+    assert.deepEqual(mockAuto.quitCalls, [[true, true]]);
+    svc.dispose();
+
+    // 全源均下载失败 -> 降级保留 releaseUrl 供用户打开 Release 页
+    const allFailAuto = new FailoverMockAutoUpdater(['https://flaky.example/dl/', 'https://backup.example/dl/']);
+    const openedUrls = [];
+    const svcAllFail = new updaterMod.UpdateService({
+      currentVersion: '1.0.0',
+      app: { isPackaged: true },
+      resourcesPath: tmp,
+      autoUpdater: allFailAuto,
+      shell: { openExternal: async (u) => openedUrls.push(u) },
+      updateSources: sources,
+      graceWindowMs: 200,
+      sourceTimeoutMs: 1000,
+      logger: { warn() {} },
+      fetchImpl: async () => ({ status: 200, text: async () => validYml }),
+    });
+    await svcAllFail.checkForUpdates();
+    const failRes = await svcAllFail.triggerUpdateAction();
+    assert.equal(failRes.ok, false);
+    assert.equal(failRes.state.status, 'error');
+    assert.equal(failRes.state.canAutoInstall, false);
+    assert.equal(failRes.state.hasUpdate, true);
+    assert.equal(failRes.state.releaseUrl, 'https://github.com/Mcphist2022/baby-plum-pet/releases/tag/v1.0.1');
+
+    const fallbackClick = await svcAllFail.triggerUpdateAction();
+    assert.equal(fallbackClick.ok, true);
+    assert.equal(fallbackClick.action, 'open_external');
+    assert.deepEqual(openedUrls, ['https://github.com/Mcphist2022/baby-plum-pet/releases/tag/v1.0.1']);
+    svcAllFail.dispose();
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

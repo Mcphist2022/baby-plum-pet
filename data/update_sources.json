@@ -1,0 +1,26 @@
+[
+  {
+    "id": "github-official",
+    "label": "GitHub",
+    "trusted": true,
+    "feedUrl": "https://github.com/Mcphist2022/baby-plum-pet/releases/latest/download/"
+  },
+  {
+    "id": "mirror-gh-proxy",
+    "label": "gh-proxy",
+    "trusted": false,
+    "feedUrl": "https://gh-proxy.com/https://github.com/Mcphist2022/baby-plum-pet/releases/latest/download/"
+  },
+  {
+    "id": "mirror-ghfast",
+    "label": "ghfast",
+    "trusted": false,
+    "feedUrl": "https://ghfast.top/https://github.com/Mcphist2022/baby-plum-pet/releases/latest/download/"
+  },
+  {
+    "id": "mirror-ghproxy-net",
+    "label": "ghproxy-net",
+    "trusted": false,
+    "feedUrl": "https://ghproxy.net/https://github.com/Mcphist2022/baby-plum-pet/releases/latest/download/"
+  }
+]
