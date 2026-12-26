@@ -26,6 +26,11 @@
   'use strict';
 
   const DEEP_POCKETS_ITEM_ID = itemCatalog ? itemCatalog.DEEP_POCKETS_ITEM_ID : 416;
+  const EXCLUDED_POOL_ITEM_IDS =
+    itemCatalog && Array.isArray(itemCatalog.EXCLUDED_POOL_ITEM_IDS)
+      ? itemCatalog.EXCLUDED_POOL_ITEM_IDS
+      : Object.freeze([515]);
+  const EXCLUDED_POOL_SET = new Set(EXCLUDED_POOL_ITEM_IDS);
   const SHOP_OPEN_KEY_COST = 1;
   const TREASURE_OPEN_KEY_COST = 1;
   const DICE_OPEN_KEY_COST = 2;
@@ -168,7 +173,7 @@
     const set = new Set();
     for (let i = 0; i < rawIds.length; i += 1) {
       const num = Number(rawIds[i]);
-      if (Number.isSafeInteger(num) && num > 0) {
+      if (Number.isSafeInteger(num) && num > 0 && !EXCLUDED_POOL_SET.has(num)) {
         set.add(num);
       }
     }
@@ -178,7 +183,7 @@
   function appendCollectedId(collectedIds, itemId) {
     const list = sanitizeCollectedIds(collectedIds);
     const numericId = Number(itemId);
-    if (!Number.isSafeInteger(numericId) || numericId <= 0) {
+    if (!Number.isSafeInteger(numericId) || numericId <= 0 || EXCLUDED_POOL_SET.has(numericId)) {
       return { ids: list, isNew: false };
     }
     if (list.includes(numericId)) {
@@ -662,10 +667,12 @@
       });
     }
 
-    // 槽 1–4：严格只从 NORMAL_ITEM_POOL 随机抽取 4 件（同架不重、未收集优先）
-    const normalPool = Array.isArray(catalog.normalItemPool)
-      ? catalog.normalItemPool
-      : catalog.items.filter((it) => !itemCatalog.SPECIAL_ITEM_POOL.includes(it.id));
+    // 槽 1–4：严格只从 NORMAL_ITEM_POOL 随机抽取 4 件（同架不重、未收集优先、剔除 EXCLUDED_POOL_ITEM_IDS）
+    const normalPool = (
+      Array.isArray(catalog.normalItemPool)
+        ? catalog.normalItemPool
+        : catalog.items.filter((it) => !itemCatalog.SPECIAL_ITEM_POOL.includes(it.id))
+    ).filter((it) => !EXCLUDED_POOL_SET.has(it.id));
 
     for (let idx = 1; idx < SHOP_KEY_SLOT_INDEX; idx += 1) {
       const candidates = normalPool.filter((it) => !usedIds.has(it.id));
@@ -1141,8 +1148,9 @@
   }
 
   function pickTreasureItem(catalog, collectedSet, rng) {
+    const pool = catalog.items.filter((item) => !EXCLUDED_POOL_SET.has(item.id));
     return pickWeighted(
-      catalog.items.map((item) => {
+      pool.map((item) => {
         const qualityWeight = TREASURE_QUALITY_WEIGHTS[item.quality] || 1;
         const collectWeight = collectedSet.has(item.id) ? COLLECTED_ITEM_WEIGHT : UNCOLLECTED_ITEM_WEIGHT;
         return { item, weight: qualityWeight * collectWeight };
@@ -1414,7 +1422,7 @@
   }
 
   function pickDiceGiftItem(catalog, collectedSet, rng, highQualityOnly) {
-    const allItems = catalog.items;
+    const allItems = catalog.items.filter((it) => !EXCLUDED_POOL_SET.has(it.id));
     const tiers = highQualityOnly
       ? [
           allItems.filter((it) => it.quality >= 3 && !collectedSet.has(it.id)),
@@ -1806,6 +1814,10 @@
         cooldownMs: TREASURE_COOLDOWN_MS,
         cooldownRemainingMs: treasureCooldownRemainingMs,
         lastOpenTs: basement.treasure_last_open_ts,
+        mysteryGiftSprite:
+          itemCatalog && typeof itemCatalog.getMysteryGiftSpriteMeta === 'function'
+            ? itemCatalog.getMysteryGiftSpriteMeta(catalog)
+            : null,
         room: treasureView,
       },
       dice: {
@@ -1816,8 +1828,26 @@
     };
   }
 
+  function getMysteryGiftSpriteMeta(catalogInput) {
+    if (itemCatalog && typeof itemCatalog.getMysteryGiftSpriteMeta === 'function') {
+      return itemCatalog.getMysteryGiftSpriteMeta(catalogInput);
+    }
+    return Object.freeze({
+      id: 515,
+      name_en: 'Mystery Gift',
+      name_zh: '神秘礼物',
+      atlas_col: 31,
+      atlas_row: 15,
+      atlas_x: 992,
+      atlas_y: 480,
+      width: 32,
+      height: 32,
+    });
+  }
+
   return {
     DEEP_POCKETS_ITEM_ID,
+    EXCLUDED_POOL_ITEM_IDS,
     SHOP_OPEN_KEY_COST,
     TREASURE_OPEN_KEY_COST,
     DICE_OPEN_KEY_COST,
@@ -1859,5 +1889,6 @@
     closeDiceRoom,
     queryCollection,
     buildBasementView,
+    getMysteryGiftSpriteMeta,
   };
 });

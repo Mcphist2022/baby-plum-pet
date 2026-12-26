@@ -380,7 +380,10 @@
                     </button>
                   </div>
                   <div class="basement-collection-line">
-                    <canvas id="bm-basement-collection" class="bm-canvas" aria-label="图鉴进度"></canvas>
+                    <button id="btn-open-codex" class="basement-codex-entry-btn" type="button" aria-label="打开道具图鉴">
+                      <span class="mini-cursor" aria-hidden="true"></span>
+                      <canvas id="bm-basement-collection" class="bm-canvas" aria-label="图鉴进度"></canvas>
+                    </button>
                   </div>
                 </div>
 
@@ -426,14 +429,14 @@
                   </div>
                 </div>
 
-                <!-- 阶段 3B：宝箱房（纯羊皮纸 + 底座 + 饱满原版绯红问号，翻开仅显道具名） -->
+                <!-- 阶段 3B：宝箱房（纯羊皮纸 + 底座 + 神秘礼物原图，翻开仅显道具名） -->
                 <div id="basement-stage-treasure" class="basement-stage" data-stage="treasure">
                   <button id="btn-treasure-back" class="basement-corner-back" type="button" aria-label="入口">
                     <span class="mini-cursor" aria-hidden="true"></span>
                     <canvas class="bm-canvas back-bm" data-back-label="入口" aria-hidden="true"></canvas>
                   </button>
                   <div class="basement-center-col">
-                    <button id="btn-treasure-pedestal" class="treasure-canvas-btn" type="button" aria-label="点击底座问号揭晓道具">
+                    <button id="btn-treasure-pedestal" class="treasure-canvas-btn" type="button" aria-label="点击神秘礼物揭晓道具">
                       <canvas id="treasure-pedestal-canvas" width="128" height="116"></canvas>
                     </button>
                     <div class="basement-minimal-line" role="status">
@@ -455,6 +458,52 @@
                     <div class="basement-minimal-line" role="status">
                       <canvas id="bm-dice-result" class="bm-canvas"></canvas>
                     </div>
+                  </div>
+                </div>
+
+                <!-- 阶段 3D：单图集像素道具图鉴（纯羊皮纸无框零滚动条） -->
+                <div id="basement-stage-codex" class="basement-stage" data-stage="codex">
+                  <div class="codex-topbar">
+                    <button id="btn-codex-back" class="codex-back-btn" type="button" aria-label="入口">
+                      <span class="mini-cursor" aria-hidden="true"></span>
+                      <canvas class="bm-canvas back-bm" data-back-label="入口" aria-hidden="true"></canvas>
+                    </button>
+                    <div class="codex-filters" role="group" aria-label="图鉴筛选">
+                      <button class="codex-filter-btn active" data-codex-status="all" type="button" aria-label="全部">
+                        <canvas class="bm-canvas codex-status-bm" data-label="全部" aria-hidden="true"></canvas>
+                        <span class="codex-dot" aria-hidden="true"></span>
+                      </button>
+                      <button class="codex-filter-btn" data-codex-status="collected" type="button" aria-label="已收">
+                        <canvas class="bm-canvas codex-status-bm" data-label="已收" aria-hidden="true"></canvas>
+                        <span class="codex-dot" aria-hidden="true"></span>
+                      </button>
+                      <button class="codex-filter-btn" data-codex-status="uncollected" type="button" aria-label="未收">
+                        <canvas class="bm-canvas codex-status-bm" data-label="未收" aria-hidden="true"></canvas>
+                        <span class="codex-dot" aria-hidden="true"></span>
+                      </button>
+                      <button id="btn-codex-quality" class="codex-filter-btn codex-quality-btn" type="button" aria-label="品质筛选">
+                        <canvas id="bm-codex-quality" class="bm-canvas" aria-hidden="true"></canvas>
+                        <span class="codex-dot" aria-hidden="true"></span>
+                      </button>
+                    </div>
+                    <canvas id="bm-codex-count" class="bm-canvas codex-count-bm" aria-label="图鉴计数"></canvas>
+                  </div>
+                  <div class="codex-canvas-wrap">
+                    <canvas id="codex-grid-canvas" width="288" height="160" aria-label="道具图鉴网格"></canvas>
+                  </div>
+                  <div class="codex-pager" aria-label="图鉴翻页">
+                    <button id="btn-codex-prev" class="codex-pager-btn" type="button" aria-label="上一页">
+                      <canvas id="bm-codex-prev" class="bm-canvas" aria-hidden="true"></canvas>
+                    </button>
+                    <canvas id="bm-codex-page" class="bm-canvas codex-page-bm" aria-label="当前页码"></canvas>
+                    <button id="btn-codex-next" class="codex-pager-btn" type="button" aria-label="下一页">
+                      <canvas id="bm-codex-next" class="bm-canvas" aria-hidden="true"></canvas>
+                    </button>
+                  </div>
+                  <div class="codex-detail" role="status" aria-live="polite">
+                    <canvas id="bm-codex-detail-title" class="bm-canvas codex-detail-line"></canvas>
+                    <canvas id="bm-codex-detail-desc1" class="bm-canvas codex-detail-line"></canvas>
+                    <canvas id="bm-codex-detail-desc2" class="bm-canvas codex-detail-line"></canvas>
                   </div>
                 </div>
               </section>

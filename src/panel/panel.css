@@ -1041,6 +1041,29 @@ html.no-paper-sprites .stage-sheet {
   justify-content: center;
 }
 
+.basement-codex-entry-btn {
+  border: none;
+  background: transparent;
+  padding: 0 11px 0 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  cursor: pointer;
+  transition: transform 80ms ease;
+}
+
+.basement-codex-entry-btn:hover {
+  transform: translateX(2px) scale(1.03);
+}
+
+.basement-codex-entry-btn:hover .mini-cursor {
+  visibility: visible;
+}
+
+.basement-codex-entry-btn:active {
+  transform: translateX(1px) scale(0.97);
+}
+
 /* 阶段 2 / 3B / 3C 居中纯羊皮纸容器 */
 .basement-center-col {
   flex: 1;
@@ -1346,4 +1369,165 @@ html.no-paper-sprites .stage-sheet {
 
 .shop-collect-all-btn:hover .mini-cursor {
   visibility: visible;
+}
+
+/* ==================== 阶段 3D：单图集 Canvas 道具图鉴（纯羊皮纸极简 · 零框零横线零滚动条） ==================== */
+#basement-stage-codex {
+  justify-content: flex-start;
+  align-items: stretch;
+  gap: 0;
+}
+
+.codex-topbar {
+  height: 22px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
+  overflow: hidden;
+}
+
+.codex-back-btn {
+  border: none;
+  background: transparent;
+  padding: 0 2px 0 0;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  cursor: pointer;
+  transition: transform 80ms ease;
+}
+
+.codex-back-btn:hover {
+  transform: translateX(2px);
+}
+
+.codex-back-btn:hover .mini-cursor {
+  visibility: visible;
+}
+
+.codex-filters {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.codex-filter-btn {
+  position: relative;
+  border: none;
+  background: transparent;
+  padding: 0 1px 3px 1px;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform 70ms ease;
+}
+
+.codex-filter-btn:hover {
+  transform: translateY(-1px);
+}
+
+.codex-filter-btn:active {
+  transform: scale(0.95);
+}
+
+.codex-dot {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 3px;
+  height: 2px;
+  background: var(--ink-accent);
+  visibility: hidden;
+}
+
+.codex-filter-btn.active .codex-dot {
+  visibility: visible;
+}
+
+.codex-count-bm {
+  flex-shrink: 0;
+}
+
+.codex-canvas-wrap {
+  height: 150px;
+  margin: 2px 0 1px 0;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+#codex-grid-canvas {
+  width: 270px;
+  height: 150px;
+  display: block;
+  cursor: pointer;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+.codex-pager {
+  height: 18px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  overflow: hidden;
+}
+
+.codex-pager-btn {
+  border: none;
+  background: transparent;
+  padding: 0 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform 70ms ease;
+}
+
+.codex-pager-btn:hover:not(:disabled) {
+  transform: scale(1.06);
+}
+
+.codex-pager-btn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.codex-pager-btn:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.codex-page-bm {
+  flex-shrink: 0;
+}
+
+.codex-detail {
+  flex: 1;
+  min-height: 0;
+  max-height: 60px;
+  padding: 2px 3px 0 3px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 1px;
+  overflow: hidden;
+}
+
+.codex-detail-line {
+  max-width: 100%;
+  flex-shrink: 0;
 }

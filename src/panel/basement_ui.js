@@ -1,9 +1,10 @@
 /**
- * 糖梅宝宝桌宠 · 地下室纯羊皮纸三段式 UI 像素渲染模块（M5.2-B）
+ * 糖梅宝宝桌宠 · 地下室纯羊皮纸三段式 UI 与单图集图鉴像素渲染模块（M5.2-B / M5.2-C）
  *
  * 职责：
- *   - 集中定义原版《以撒》三房间门锁、补货机、宝箱底座、盲视绯红问号（14×16 精确像素矩阵，3× 缩放至 42×48）与
- *     1–6 点骰面地板的精确裁切表与整数像素 Canvas 绘制函数（全量 imageSmoothingEnabled = false）。
+ *   - 集中定义原版《以撒》三房间门锁、补货机、宝箱底座、神秘礼物（#515 原图裁切 + 像素红丝带礼盒兜底）、
+ *     1–6 点骰面地板与单图集 9×5 像素图鉴网格（含离屏 source-in 剪影）的精确裁切表与整数像素 Canvas 绘制函数
+ *     （全量 imageSmoothingEnabled = false）。
  *   - 零 assets/raw/ 安全降级：任意贴图缺失或未就绪时自动走纯 Canvas 像素兜底绘图，零异常、零 console.error。
  *   - UMD 导出，供 panel.js 与 Node 单元测试共用。
  */
@@ -128,32 +129,32 @@
   // 宝箱底座（源自 005.100_collectible.anm2 Layer 5 Frame 0）
   const ALTAR_CROP = Object.freeze([0, 0, 32, 32]);
 
-  // 盲视诅咒绯红问号调色板与 14×16 精确像素矩阵（O=深棕黑描边、H=左上高光/水滴亮芯、R=主绯红、D=右下暗部、.=透明）
-  const BLIND_QUESTION_PALETTE = Object.freeze({
-    O: '#240d0b',
-    H: '#dc3628',
-    R: '#c9241b',
-    D: '#8c1410',
+  // 宝箱房未揭晓态「神秘礼物」默认图集坐标（实查自 assets/raw/items/items_catalog.json #515 Mystery Gift）
+  const DEFAULT_MYSTERY_GIFT_SPEC = Object.freeze({
+    id: 515,
+    name_en: 'Mystery Gift',
+    name_zh: '神秘礼物',
+    atlas_col: 31,
+    atlas_row: 15,
+    atlas_x: 992,
+    atlas_y: 480,
+    width: 32,
+    height: 32,
   });
 
-  const BLIND_QUESTION_MARK_14X16 = Object.freeze([
-    '....OOOOOO....',
-    '..OOHHHHHRRO..',
-    '.OHHHRRRRRRRO.',
-    '.OHHROOOORRRO.',
-    '.ORRO...ORRRDO',
-    '.OODO...ORRRDO',
-    '..OO...ORRRDO.',
-    '......ORRRDO..',
-    '.....ORRRDO...',
-    '.....ORRDO....',
-    '....OOHRDO....',
-    '....OORDO.....',
-    '.....OOO......',
-    '..............',
-    '....OOHRO.....',
-    '.....ODO......',
-  ]);
+  // 单图集 Canvas 图鉴网格规格（9 列 × 5 行 = 每页 45 格，720 / 45 = 16 页，每格 32×32）
+  const CODEX_GRID_SPEC = Object.freeze({
+    cols: 9,
+    rows: 5,
+    pageSize: 45,
+    cellSize: 32,
+    canvasWidth: 288,
+    canvasHeight: 160,
+    silhouetteColor: '#3b2f2a',
+    silhouetteAlpha: 0.5,
+  });
+
+  const silhouetteAtlasCache = typeof WeakMap === 'function' ? new WeakMap() : null;
 
   // 骰子房 1–6 点鼠标悬停效果说明
   const DICE_FACE_EFFECT_HINTS = Object.freeze({
@@ -679,22 +680,43 @@
   }
 
   /**
-   * 绘制 14×16 原版绯红盲视问号精确像素矩阵到指定位置（默认 3× 整数倍即 42×48 清晰渲染）。
+   * 零 assets/raw/ 降级兜底：在 32×32 逻辑像素网格中绘制纯 Canvas 像素红丝带礼盒（按 pixelScale 整数倍放大）。
    */
-  function drawBlindQuestionMarkMatrix(ctx, dx, dy, pixelScale = 3) {
+  function drawFallbackMysteryGiftBox(ctx, dx, dy, pixelScale = 2) {
     if (!ctx) return;
-    const s = Math.max(1, Math.round(pixelScale || 3));
+    const s = Math.max(1, Math.round(pixelScale || 2));
     ctx.imageSmoothingEnabled = false;
-    for (let row = 0; row < BLIND_QUESTION_MARK_14X16.length; row += 1) {
-      const line = BLIND_QUESTION_MARK_14X16[row];
-      for (let col = 0; col < line.length; col += 1) {
-        const ch = line[col];
-        const color = BLIND_QUESTION_PALETTE[ch];
-        if (!color) continue;
-        ctx.fillStyle = color;
-        ctx.fillRect(Math.round(dx + col * s), Math.round(dy + row * s), s, s);
-      }
-    }
+    const p = (x, y, rw, rh, color) => {
+      ctx.fillStyle = color;
+      ctx.fillRect(Math.round(dx + x * s), Math.round(dy + y * s), Math.round(rw * s), Math.round(rh * s));
+    };
+
+    // 蝴蝶结轮廓与绯红丝带环
+    p(9, 4, 6, 5, '#241412');
+    p(17, 4, 6, 5, '#241412');
+    p(13, 6, 6, 4, '#241412');
+    p(10, 5, 4, 3, '#c9241b');
+    p(18, 5, 4, 3, '#c9241b');
+    p(11, 5, 2, 1, '#e85b4f');
+    p(19, 5, 2, 1, '#e85b4f');
+    p(14, 7, 4, 2, '#9e1913');
+
+    // 盒盖与盒身描边
+    p(5, 9, 22, 6, '#241412');
+    p(6, 15, 20, 12, '#241412');
+
+    // 暖羊皮纸米白盒盖与盒身
+    p(6, 10, 20, 4, '#efe4d2');
+    p(6, 10, 20, 1, '#fbf5ea');
+    p(7, 15, 18, 11, '#dfd0bc');
+    p(7, 24, 18, 2, '#bda991');
+
+    // 十字红丝带（竖带 + 横带 + 高光）
+    p(14, 10, 4, 16, '#c9241b');
+    p(15, 10, 1, 15, '#e85b4f');
+    p(7, 18, 18, 3, '#c9241b');
+    p(7, 18, 18, 1, '#e85b4f');
+    p(14, 18, 4, 3, '#9e1913');
   }
 
   function drawFallbackPedestal(ctx, dx, dy, pixelScale) {
@@ -717,8 +739,8 @@
   /**
    * 绘制阶段 3B 宝箱房底座场景（默认 128×116 Canvas）：
    *   - 下方居中以 2× 整数倍绘制底座 levelitem_001_itemaltar.png [0,0,32,32]（64×64，顶缘位于 y=66px）；
-   *   - 未翻开态：在石底座顶部凹槽正上方以 3× 整数倍（42×48）居中绘制 14×16 绯红盲视问号，
-   *     明确留出 8–10px 悬空缝隙（bob ∈ [-1, 1] 时底缘位于 y=56..58px，与底座顶缘 66px 相距 8..10px）；
+   *   - 未翻开态：从 items_atlas.png 按「神秘礼物」(#515, 992, 480, 32, 32) 裁切，以与翻开后道具完全一致的
+   *     整数倍缩放（2× 即 64×64）居中悬浮在石底座正上方留出清晰空隙并轻缓上下浮动；零 raw 降级为像素红丝带礼盒；
    *   - 翻开态：居中悬浮显示真实 32×32 道具图标（2× 即 64×64）。
    */
   function drawTreasurePedestalScene(canvasEl, options = {}) {
@@ -751,29 +773,44 @@
     }
 
     const pedestalTopY = altarDy + 5 * altarScale;
+    const spriteSize = 32 * altarScale;
+    const spriteDx = Math.floor((w - spriteSize) / 2);
 
     if (!revealed) {
-      // 2. 14×16 绯红盲视问号按 3× 整数倍（42×48）悬浮在底座顶部正上方，严格留出 8–10px 悬空缝隙
-      const qScale = Math.max(1, Math.round(1.5 * altarScale));
-      const qW = BLIND_QUESTION_MARK_14X16[0].length * qScale;
-      const qH = BLIND_QUESTION_MARK_14X16.length * qScale;
-      const qDx = Math.floor((w - qW) / 2);
-      const restGapPx = Math.round(4.5 * altarScale); // altarScale=2 -> 9px，配合 bobPx∈[-1,1] 精确落在 8–10px
-      const qDy = Math.max(0, pedestalTopY - restGapPx - qH + bobPx);
+      // 2. 未揭晓态：神秘礼物原图按 2×（64×64，与翻开后道具完全一致）居中悬浮于石底座正上方，留出清晰空隙
+      const giftMeta =
+        options.mysteryGiftSprite && typeof options.mysteryGiftSprite === 'object'
+          ? options.mysteryGiftSprite
+          : DEFAULT_MYSTERY_GIFT_SPEC;
+      const giftDy = Math.max(0, pedestalTopY - spriteSize + bobPx);
 
-      if (isImageReady(images.questionMark)) {
-        const qw = images.questionMark.naturalWidth || images.questionMark.width || qW;
-        const qh = images.questionMark.naturalHeight || images.questionMark.height || qH;
-        safeDrawImage(ctx, images.questionMark, 0, 0, qw, qh, qDx, qDy, qW, qH);
-      } else {
-        drawBlindQuestionMarkMatrix(ctx, qDx, qDy, qScale);
+      if (
+        isImageReady(images.itemsAtlas) &&
+        Number.isFinite(giftMeta.atlas_x) &&
+        Number.isFinite(giftMeta.atlas_y)
+      ) {
+        const sw = Number.isFinite(giftMeta.width) && giftMeta.width > 0 ? giftMeta.width : 32;
+        const sh = Number.isFinite(giftMeta.height) && giftMeta.height > 0 ? giftMeta.height : 32;
+        safeDrawImage(
+          ctx,
+          images.itemsAtlas,
+          giftMeta.atlas_x,
+          giftMeta.atlas_y,
+          sw,
+          sh,
+          spriteDx,
+          giftDy,
+          spriteSize,
+          spriteSize
+        );
+        return true;
       }
+
+      drawFallbackMysteryGiftBox(ctx, spriteDx, giftDy, altarScale);
       return true;
     }
 
     // 3. 翻开态：2× 整数倍道具图标居中悬浮于底座上方
-    const spriteSize = 32 * altarScale;
-    const spriteDx = Math.floor((w - spriteSize) / 2);
     const spriteDy = Math.max(0, pedestalTopY - spriteSize + 2 * altarScale + bobPx);
 
     if (
@@ -877,6 +914,250 @@
     return true;
   }
 
+  /**
+   * 图鉴列表纯分页工具（默认每页 45 格 = 9×5，720 件道具共 16 页）。
+   */
+  function paginateCodexItems(itemsInput, pageInput = 1, pageSizeInput = CODEX_GRID_SPEC.pageSize) {
+    const list = Array.isArray(itemsInput) ? itemsInput : [];
+    const pageSize =
+      Number.isFinite(pageSizeInput) && pageSizeInput > 0 ? Math.floor(pageSizeInput) : CODEX_GRID_SPEC.pageSize;
+    const totalItems = list.length;
+    const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+    const safePage = Math.min(totalPages, Math.max(1, Math.floor(Number(pageInput) || 1)));
+    const startIndex = (safePage - 1) * pageSize;
+    return {
+      page: safePage,
+      totalPages,
+      pageSize,
+      totalItems,
+      startIndex,
+      items: totalItems > 0 ? list.slice(startIndex, startIndex + pageSize) : [],
+    };
+  }
+
+  /**
+   * 计算鼠标在图鉴 Canvas 上命中的当前页格子索引（未命中返回 -1）。
+   */
+  function getCodexCellIndexFromPoint(offsetX, offsetY, rectWidth, rectHeight, pageItemsLength = CODEX_GRID_SPEC.pageSize) {
+    if (!Number.isFinite(offsetX) || !Number.isFinite(offsetY) || !Number.isFinite(rectWidth) || !Number.isFinite(rectHeight)) {
+      return -1;
+    }
+    if (rectWidth <= 0 || rectHeight <= 0) return -1;
+    if (offsetX < 0 || offsetY < 0 || offsetX >= rectWidth || offsetY >= rectHeight) return -1;
+    const col = Math.floor((offsetX / rectWidth) * CODEX_GRID_SPEC.cols);
+    const row = Math.floor((offsetY / rectHeight) * CODEX_GRID_SPEC.rows);
+    if (col < 0 || col >= CODEX_GRID_SPEC.cols || row < 0 || row >= CODEX_GRID_SPEC.rows) return -1;
+    const idx = row * CODEX_GRID_SPEC.cols + col;
+    return idx >= 0 && idx < pageItemsLength ? idx : -1;
+  }
+
+  /**
+   * 离屏 Canvas source-in 剪影图集构建器（整张 items_atlas 仅染一次并 WeakMap 缓存，切页/悬停零 GC 零重算）。
+   */
+  function getOrBuildSilhouetteAtlas(atlasImg, tintColor, createOffscreenCanvas) {
+    if (!isImageReady(atlasImg)) return null;
+    if (silhouetteAtlasCache && silhouetteAtlasCache.has(atlasImg)) {
+      return silhouetteAtlasCache.get(atlasImg);
+    }
+    const factory =
+      typeof createOffscreenCanvas === 'function'
+        ? createOffscreenCanvas
+        : typeof document !== 'undefined' && typeof document.createElement === 'function'
+        ? (w, h) => {
+            const c = document.createElement('canvas');
+            c.width = w;
+            c.height = h;
+            return c;
+          }
+        : null;
+    if (!factory) return null;
+    try {
+      const aw = atlasImg.naturalWidth || atlasImg.width;
+      const ah = atlasImg.naturalHeight || atlasImg.height;
+      const off = factory(aw, ah);
+      if (!off) return null;
+      const octx = off.getContext('2d');
+      if (!octx) return null;
+      octx.imageSmoothingEnabled = false;
+      octx.clearRect(0, 0, aw, ah);
+      octx.globalCompositeOperation = 'source-over';
+      octx.drawImage(atlasImg, 0, 0, aw, ah);
+      octx.globalCompositeOperation = 'source-in';
+      octx.fillStyle = tintColor || CODEX_GRID_SPEC.silhouetteColor;
+      octx.fillRect(0, 0, aw, ah);
+      octx.globalCompositeOperation = 'source-over';
+      if (silhouetteAtlasCache) {
+        silhouetteAtlasCache.set(atlasImg, off);
+      }
+      return off;
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  function drawCodexFallbackTile(ctx, dx, dy, cellSize, item) {
+    const quality = item && Number.isFinite(item.quality) ? Math.min(4, Math.max(0, Math.round(item.quality))) : 1;
+    const qStyle = QUALITY_COLORS[quality] || QUALITY_COLORS[1];
+    const collected = Boolean(item && item.collected);
+    const m = 4;
+    const inner = cellSize - m * 2;
+
+    if (collected) {
+      // 清晰像素圆角轮廓（切四角 2px）+ 品质底色 + 中心像素高光点
+      ctx.fillStyle = qStyle.border;
+      ctx.fillRect(dx + m + 2, dy + m, inner - 4, inner);
+      ctx.fillRect(dx + m, dy + m + 2, inner, inner - 4);
+      ctx.fillStyle = qStyle.bg;
+      ctx.fillRect(dx + m + 3, dy + m + 2, inner - 6, inner - 4);
+      ctx.fillRect(dx + m + 2, dy + m + 3, inner - 4, inner - 6);
+      // 品质亮芯点
+      ctx.fillStyle = '#fff9f0';
+      ctx.fillRect(dx + m + 5, dy + m + 5, 4, 4);
+      ctx.fillRect(dx + cellSize - m - 7, dy + cellSize - m - 7, 3, 3);
+    } else {
+      // 未收集兜底：轻深墨像素圆角轮廓 + 右下极小品质点
+      ctx.save();
+      ctx.globalAlpha = 0.42;
+      ctx.fillStyle = CODEX_GRID_SPEC.silhouetteColor;
+      ctx.fillRect(dx + m + 3, dy + m + 1, inner - 6, 2);
+      ctx.fillRect(dx + m + 3, dy + cellSize - m - 3, inner - 6, 2);
+      ctx.fillRect(dx + m + 1, dy + m + 3, 2, inner - 6);
+      ctx.fillRect(dx + cellSize - m - 3, dy + m + 3, 2, inner - 6);
+      ctx.fillRect(dx + m + 2, dy + m + 2, 1, 1);
+      ctx.fillRect(dx + cellSize - m - 3, dy + m + 2, 1, 1);
+      ctx.fillRect(dx + m + 2, dy + cellSize - m - 3, 1, 1);
+      ctx.fillRect(dx + cellSize - m - 3, dy + cellSize - m - 3, 1, 1);
+      ctx.restore();
+      ctx.fillStyle = qStyle.border;
+      ctx.fillRect(dx + cellSize - m - 6, dy + cellSize - m - 6, 3, 3);
+    }
+  }
+
+  function drawCodexCornerHighlight(ctx, dx, dy, cellSize, isSelected) {
+    const inset = 1;
+    const arm = isSelected ? 6 : 5;
+    const thick = isSelected ? 2 : 1;
+    const x0 = dx + inset;
+    const y0 = dy + inset;
+    const x1 = dx + cellSize - inset;
+    const y1 = dy + cellSize - inset;
+
+    ctx.save();
+    ctx.fillStyle = isSelected ? '#7d2922' : '#2b2420';
+    ctx.globalAlpha = isSelected ? 0.92 : 0.62;
+    // 左上角标
+    ctx.fillRect(x0, y0, arm, thick);
+    ctx.fillRect(x0, y0, thick, arm);
+    // 右上角标
+    ctx.fillRect(x1 - arm, y0, arm, thick);
+    ctx.fillRect(x1 - thick, y0, thick, arm);
+    // 左下角标
+    ctx.fillRect(x0, y1 - thick, arm, thick);
+    ctx.fillRect(x0, y1 - arm, thick, arm);
+    // 右下角标
+    ctx.fillRect(x1 - arm, y1 - thick, arm, thick);
+    ctx.fillRect(x1 - thick, y1 - arm, thick, arm);
+    ctx.restore();
+  }
+
+  /**
+   * M5.2-C 单图集 Canvas 道具图鉴整页渲染（9×5 = 45 格，每格 32×32，imageSmoothingEnabled = false）：
+   *   - 已收集：items_atlas.png 全彩清晰原图；
+   *   - 未收集：离屏 Canvas source-in 精确 alpha 深墨剪影（#3b2f2a 50% 透明度）；
+   *   - 零 assets/raw/ 时降级为清晰像素圆角轮廓/品质点；
+   *   - 悬停/选中格子绘制四角轻像素角标高亮（无厚重边框）。
+   */
+  function drawCodexGridPage(canvasEl, options = {}) {
+    if (!canvasEl) return { rendered: 0, usedAtlas: false, usedSilhouette: false };
+    const ctx = canvasEl.getContext('2d');
+    if (!ctx) return { rendered: 0, usedAtlas: false, usedSilhouette: false };
+
+    const w = canvasEl.width;
+    const h = canvasEl.height;
+    ctx.clearRect(0, 0, w, h);
+    ctx.imageSmoothingEnabled = false;
+
+    const items = Array.isArray(options.items) ? options.items : [];
+    const images = options.images || {};
+    const atlasImg = images && images.itemsAtlas;
+    const hasAtlas = isImageReady(atlasImg);
+    const silhouetteAtlas = hasAtlas
+      ? getOrBuildSilhouetteAtlas(atlasImg, CODEX_GRID_SPEC.silhouetteColor, options.createOffscreenCanvas)
+      : null;
+
+    const cols = CODEX_GRID_SPEC.cols;
+    const rows = CODEX_GRID_SPEC.rows;
+    const maxCells = cols * rows;
+    const cellW = Math.floor(w / cols);
+    const cellH = Math.floor(h / rows);
+    const cellSize = Math.min(cellW, cellH);
+    const hoverIndex = Number.isSafeInteger(options.hoverIndex) ? options.hoverIndex : -1;
+    const selectedIndex = Number.isSafeInteger(options.selectedIndex) ? options.selectedIndex : -1;
+
+    let rendered = 0;
+    let usedAtlas = false;
+    let usedSilhouette = false;
+
+    const count = Math.min(maxCells, items.length);
+    for (let i = 0; i < count; i += 1) {
+      const item = items[i];
+      if (!item) continue;
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const dx = col * cellW;
+      const dy = row * cellH;
+      const collected = Boolean(item.collected);
+      const hasCoords = Number.isFinite(item.atlas_x) && Number.isFinite(item.atlas_y);
+
+      if (hasAtlas && hasCoords) {
+        const sw = Number.isFinite(item.width) && item.width > 0 ? item.width : 32;
+        const sh = Number.isFinite(item.height) && item.height > 0 ? item.height : 32;
+        if (collected) {
+          if (safeDrawImage(ctx, atlasImg, item.atlas_x, item.atlas_y, sw, sh, dx, dy, cellSize, cellSize)) {
+            usedAtlas = true;
+          } else {
+            drawCodexFallbackTile(ctx, dx, dy, cellSize, item);
+          }
+        } else if (silhouetteAtlas) {
+          ctx.save();
+          ctx.imageSmoothingEnabled = false;
+          ctx.globalAlpha = CODEX_GRID_SPEC.silhouetteAlpha;
+          const ok = safeDrawImage(ctx, silhouetteAtlas, item.atlas_x, item.atlas_y, sw, sh, dx, dy, cellSize, cellSize);
+          ctx.restore();
+          if (ok) {
+            usedAtlas = true;
+            usedSilhouette = true;
+          } else {
+            drawCodexFallbackTile(ctx, dx, dy, cellSize, item);
+          }
+        } else {
+          // 兼容无 document 的纯 Node 测试或离屏创建失败：保留半透明原图降级或兜底
+          ctx.save();
+          ctx.imageSmoothingEnabled = false;
+          ctx.globalAlpha = 0.28;
+          const ok = safeDrawImage(ctx, atlasImg, item.atlas_x, item.atlas_y, sw, sh, dx, dy, cellSize, cellSize);
+          ctx.restore();
+          if (ok) {
+            usedAtlas = true;
+          } else {
+            drawCodexFallbackTile(ctx, dx, dy, cellSize, item);
+          }
+        }
+      } else {
+        drawCodexFallbackTile(ctx, dx, dy, cellSize, item);
+      }
+
+      if (i === selectedIndex) {
+        drawCodexCornerHighlight(ctx, dx, dy, cellSize, true);
+      } else if (i === hoverIndex) {
+        drawCodexCornerHighlight(ctx, dx, dy, cellSize, false);
+      }
+      rendered += 1;
+    }
+
+    return { rendered, usedAtlas, usedSilhouette };
+  }
+
   return {
     QUALITY_COLORS,
     DOOR_SPECS,
@@ -884,8 +1165,8 @@
     SHOP_DROP_COIN_SPEC,
     SHOPKEEPER_SPEC,
     ALTAR_CROP,
-    BLIND_QUESTION_PALETTE,
-    BLIND_QUESTION_MARK_14X16,
+    DEFAULT_MYSTERY_GIFT_SPEC,
+    CODEX_GRID_SPEC,
     DICE_FACE_EFFECT_HINTS,
     DICE_FLOOR_LAYOUT,
     isImageReady,
@@ -897,8 +1178,11 @@
     drawRestockExplosionFrame,
     drawShopDropCoin,
     drawShopkeeperStatue,
-    drawBlindQuestionMarkMatrix,
+    drawFallbackMysteryGiftBox,
     drawTreasurePedestalScene,
     drawDiceRoomFloor,
+    paginateCodexItems,
+    getCodexCellIndexFromPoint,
+    drawCodexGridPage,
   };
 });

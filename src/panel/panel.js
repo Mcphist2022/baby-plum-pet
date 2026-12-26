@@ -471,6 +471,7 @@
       shop: document.getElementById('basement-stage-shop'),
       treasure: document.getElementById('basement-stage-treasure'),
       dice: document.getElementById('basement-stage-dice'),
+      codex: document.getElementById('basement-stage-codex'),
     };
     const roomBtns = {
       shop: document.getElementById('btn-room-shop'),
@@ -491,6 +492,7 @@
     const bmEntryTreasureCd = document.getElementById('bm-entry-treasure-cd');
     const quickRefreshBtn = document.getElementById('btn-basement-quick-refresh');
     const bmQuickRefresh = document.getElementById('bm-basement-quick-refresh');
+    const openCodexBtn = document.getElementById('btn-open-codex');
     const bmBasementCollection = document.getElementById('bm-basement-collection');
 
     // 阶段 2 门锁控件
@@ -523,7 +525,23 @@
     const diceFloorCanvas = document.getElementById('dice-floor-canvas');
     const bmDiceResult = document.getElementById('bm-dice-result');
 
-    const basementBackBtns = [doorBackBtn, shopBackBtn, treasureBackBtn, diceBackBtn].filter(Boolean);
+    // 阶段 3D 单图集像素道具图鉴控件
+    const codexBackBtn = document.getElementById('btn-codex-back');
+    const codexStatusBtns = Array.from(document.querySelectorAll('[data-codex-status]'));
+    const codexQualityBtn = document.getElementById('btn-codex-quality');
+    const bmCodexQuality = document.getElementById('bm-codex-quality');
+    const bmCodexCount = document.getElementById('bm-codex-count');
+    const codexGridCanvas = document.getElementById('codex-grid-canvas');
+    const codexPrevBtn = document.getElementById('btn-codex-prev');
+    const bmCodexPrev = document.getElementById('bm-codex-prev');
+    const bmCodexPage = document.getElementById('bm-codex-page');
+    const codexNextBtn = document.getElementById('btn-codex-next');
+    const bmCodexNext = document.getElementById('bm-codex-next');
+    const bmCodexDetailTitle = document.getElementById('bm-codex-detail-title');
+    const bmCodexDetailDesc1 = document.getElementById('bm-codex-detail-desc1');
+    const bmCodexDetailDesc2 = document.getElementById('bm-codex-detail-desc2');
+
+    const basementBackBtns = [doorBackBtn, shopBackBtn, treasureBackBtn, diceBackBtn, codexBackBtn].filter(Boolean);
 
     let state = {
       skin: 'classic',
@@ -559,7 +577,7 @@
       basement: {
         today: '',
         collected_item_ids: [],
-        collectionStats: { total: 721, collected: 0, uncollected: 721, ratio: 0 },
+        collectionStats: { total: 720, collected: 0, uncollected: 720, ratio: 0 },
         shop: {
           unlockedToday: false,
           openKeyCost: 1,
@@ -1347,8 +1365,24 @@
     let lastTreasureBobKey = '';
     let quickRefreshBusy = false;
     let quickRefreshHovered = false;
+    let codexEntryHovered = false;
     let hadActiveBasementCooldown = false;
     let hoveredEntryRoom = null;
+
+    // 图鉴子页状态（单图集 Canvas 9×5 网格，零 DOM 堆叠）
+    const CODEX_QUALITY_CYCLE = Object.freeze(['all', 0, 1, 2, 3, 4]);
+    let codexFilterStatus = 'all';
+    let codexQualityIdx = 0;
+    let codexPage = 1;
+    let codexTotalPages = 1;
+    let codexFilteredItems = [];
+    let codexPageItems = [];
+    let codexStats = { total: 720, collected: 0, uncollected: 720 };
+    let codexHoverIndex = -1;
+    let codexSelectedItem = null;
+    let codexRequestSeq = 0;
+    let codexLastCollectedSig = null;
+    let codexDetailTexts = { title: '', desc1: '', desc2: '' };
 
     const DICE_EFFECT_HINT_FALLBACK = Object.freeze({
       1: '商店免费重随并打折',
@@ -1370,11 +1404,14 @@
         const c = btn.querySelector('.back-bm');
         if (!c) continue;
         const hovered = btn.matches(':hover');
+        const isCompact = btn.id === 'btn-codex-back';
         paintBmText(c, '入口', {
-          scale: 0.68,
+          scale: isCompact ? 0.54 : 0.68,
           color: hovered ? PANEL_INK.accent : PANEL_INK.primary,
           jitter: 'handwritten',
           seed: `back:${btn.id}`,
+          padX: isCompact ? 3 : undefined,
+          padY: isCompact ? 1 : undefined,
         });
       }
     }
@@ -1443,7 +1480,7 @@
       return state.basement && typeof state.basement === 'object'
         ? state.basement
         : {
-            collectionStats: { total: 721, collected: 0, uncollected: 721 },
+            collectionStats: { total: 720, collected: 0, uncollected: 720 },
             shop: {
               unlockedToday: false,
               openKeyCost: 1,
@@ -1647,6 +1684,38 @@
       }
     }
 
+    function paintCodexEntryLabel(b) {
+      if (!bmBasementCollection) return;
+      const stats = (b && b.collectionStats) || { collected: 0, total: 720 };
+      const displayTotal = Number.isFinite(stats.total) && stats.total > 0 ? stats.total : 720;
+      paintBmText(bmBasementCollection, `图鉴 ${stats.collected || 0}/${displayTotal}`, {
+        scale: 0.62,
+        color: codexEntryHovered ? PANEL_INK.accent : PANEL_INK.secondary,
+        jitter: 'handwritten',
+        seed: 'basement-collection',
+        padY: 1,
+      });
+    }
+
+    if (openCodexBtn) {
+      openCodexBtn.addEventListener('mouseenter', () => {
+        codexEntryHovered = true;
+        paintCodexEntryLabel(getBasementData());
+      });
+      openCodexBtn.addEventListener('mouseleave', () => {
+        codexEntryHovered = false;
+        paintCodexEntryLabel(getBasementData());
+      });
+      openCodexBtn.addEventListener('click', () => {
+        playUiSfx('book_page_turn');
+        codexPage = 1;
+        codexHoverIndex = -1;
+        codexSelectedItem = null;
+        codexLastCollectedSig = null;
+        setBasementStage('codex');
+      });
+    }
+
     function renderBasementEntry(b, images) {
       if (basementUi) {
         basementUi.drawRoomEntryIcon(entryIconCanvases.shop, 'shop', images);
@@ -1656,15 +1725,7 @@
       paintEntryRowLabels();
       paintQuickRefreshLabel();
       renderBasementEntryCountdowns(b);
-
-      const stats = b.collectionStats || { collected: 0, total: 721 };
-      const displayTotal = Number.isFinite(stats.total) && stats.total >= 721 ? stats.total : 721;
-      paintBmText(bmBasementCollection, `图鉴 ${stats.collected || 0}/${displayTotal}`, {
-        scale: 0.62,
-        color: PANEL_INK.secondary,
-        jitter: 'handwritten',
-        seed: 'basement-collection',
-      });
+      paintCodexEntryLabel(b);
     }
 
     function getLiveRestockCooldownMs(b) {
@@ -1924,13 +1985,17 @@
       const room = b.treasure && b.treasure.room ? b.treasure.room : null;
       const revealed = Boolean(room && room.revealed);
       const item = revealed && room.item ? room.item : null;
-      const key = `${revealed ? item && item.id : 'blind'}|${bobLogicalPx}`;
+      const mysteryGiftSprite =
+        b.treasure && b.treasure.mysteryGiftSprite ? b.treasure.mysteryGiftSprite : null;
+      const giftSig = mysteryGiftSprite ? `${mysteryGiftSprite.atlas_x},${mysteryGiftSprite.atlas_y}` : 'def';
+      const key = `${revealed ? item && item.id : `gift:${giftSig}`}|${bobLogicalPx}`;
       if (key === lastTreasureBobKey) return;
       lastTreasureBobKey = key;
       basementUi.drawTreasurePedestalScene(treasurePedestalCanvas, {
         images: getBasementImages(),
         revealed,
         item,
+        mysteryGiftSprite,
         bobLogicalPx,
       });
     }
@@ -2002,6 +2067,313 @@
       }
     }
 
+    function measureBmTextWidth(text, scale) {
+      if (!text) return 0;
+      if (bmfont && typeof bmfont.measureText === 'function') {
+        const m = bmfont.measureText(text, { scale, jitter: 'subtle', seed: text });
+        if (m && Number.isFinite(m.width)) return m.width;
+      }
+      let approx = 0;
+      for (let i = 0; i < text.length; i += 1) {
+        approx += text.charCodeAt(i) < 128 ? 9 * scale : 16 * scale;
+      }
+      return approx;
+    }
+
+    function truncateBmSingleLine(text, maxWidthPx, scale) {
+      const str = String(text || '').trim();
+      if (!str) return '';
+      if (measureBmTextWidth(str, scale) <= maxWidthPx) return str;
+      const ellipsis = '...';
+      let cut = str.length;
+      while (cut > 1 && measureBmTextWidth(str.slice(0, cut) + ellipsis, scale) > maxWidthPx) {
+        cut -= 1;
+      }
+      return str.slice(0, Math.max(1, cut)) + ellipsis;
+    }
+
+    function wrapCodexDescLines(text, maxWidthPx, maxLines, scale) {
+      const clean = String(text || '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!clean) return [];
+      const lines = [];
+      let cursor = 0;
+      while (cursor < clean.length && lines.length < maxLines) {
+        if (lines.length === maxLines - 1) {
+          lines.push(truncateBmSingleLine(clean.slice(cursor), maxWidthPx, scale));
+          break;
+        }
+        let end = cursor + 1;
+        while (end <= clean.length && measureBmTextWidth(clean.slice(cursor, end), scale) <= maxWidthPx) {
+          end += 1;
+        }
+        const splitAt = Math.max(cursor + 1, end - 1);
+        lines.push(clean.slice(cursor, splitAt).trim());
+        cursor = splitAt;
+        while (cursor < clean.length && clean[cursor] === ' ') cursor += 1;
+      }
+      return lines.filter(Boolean);
+    }
+
+    function getCodexCurrentQuality() {
+      return CODEX_QUALITY_CYCLE[codexQualityIdx] !== undefined ? CODEX_QUALITY_CYCLE[codexQualityIdx] : 'all';
+    }
+
+    function renderCodexTopbar() {
+      const quality = getCodexCurrentQuality();
+      for (const btn of codexStatusBtns) {
+        const st = btn.dataset.codexStatus;
+        const active = st === codexFilterStatus;
+        const hovered = btn.matches(':hover');
+        btn.classList.toggle('active', active);
+        const c = btn.querySelector('.codex-status-bm');
+        const label = c ? c.getAttribute('data-label') || '' : '';
+        paintBmText(c, label, {
+          scale: 0.48,
+          color: active || hovered ? PANEL_INK.accent : PANEL_INK.primary,
+          jitter: 'subtle',
+          seed: `codex-st:${st}`,
+          padX: 3,
+          padY: 1,
+        });
+      }
+
+      if (codexQualityBtn && bmCodexQuality) {
+        const qActive = quality !== 'all';
+        const qHovered = codexQualityBtn.matches(':hover');
+        const qLabel = qActive ? `Q${quality}` : '全品';
+        codexQualityBtn.classList.toggle('active', qActive);
+        paintBmText(bmCodexQuality, qLabel, {
+          scale: 0.48,
+          color: qActive || qHovered ? PANEL_INK.accent : PANEL_INK.primary,
+          jitter: 'subtle',
+          seed: `codex-q:${qLabel}`,
+          padX: 3,
+          padY: 1,
+        });
+      }
+
+      if (bmCodexCount) {
+        const total = Number.isFinite(codexStats.total) && codexStats.total > 0 ? codexStats.total : 720;
+        const isFiltered = codexFilterStatus !== 'all' || quality !== 'all';
+        const num = isFiltered ? codexFilteredItems.length : codexStats.collected || 0;
+        const countText = `${num}/${total}`;
+        paintBmText(bmCodexCount, countText, {
+          scale: 0.48,
+          color: PANEL_INK.secondary,
+          jitter: 'subtle',
+          seed: `codex-cnt:${countText}`,
+          padX: 3,
+          padY: 1,
+        });
+      }
+    }
+
+    function renderCodexDetail() {
+      const hoveredItem =
+        codexHoverIndex >= 0 && codexHoverIndex < codexPageItems.length ? codexPageItems[codexHoverIndex] : null;
+      const activeItem = codexSelectedItem || hoveredItem;
+
+      if (!activeItem) {
+        codexDetailTexts = { title: '', desc1: '', desc2: '' };
+        clearBmCanvas(bmCodexDetailTitle);
+        clearBmCanvas(bmCodexDetailDesc1);
+        clearBmCanvas(bmCodexDetailDesc2);
+        return;
+      }
+
+      const quality = Number.isFinite(activeItem.quality) ? activeItem.quality : 0;
+      if (activeItem.collected) {
+        const rawTitle = `#${activeItem.id} ${activeItem.name_zh || activeItem.name_en || ''} · Q${quality}`;
+        const titleText = truncateBmSingleLine(rawTitle, 266, 0.52);
+        const rawDesc = activeItem.description_zh || activeItem.desc_zh || '';
+        const descLines = wrapCodexDescLines(rawDesc, 266, 2, 0.46);
+        const desc1 = descLines[0] || '';
+        const desc2 = descLines[1] || '';
+
+        codexDetailTexts = { title: titleText, desc1, desc2 };
+        paintBmText(bmCodexDetailTitle, titleText, {
+          scale: 0.52,
+          color: PANEL_INK.primary,
+          jitter: 'subtle',
+          seed: `codex-dt:${activeItem.id}:c`,
+          padX: 3,
+          padY: 1,
+        });
+        if (desc1) {
+          paintBmText(bmCodexDetailDesc1, desc1, {
+            scale: 0.46,
+            color: PANEL_INK.secondary,
+            jitter: 'subtle',
+            seed: `codex-dd1:${activeItem.id}:${desc1}`,
+            padX: 3,
+            padY: 1,
+          });
+        } else {
+          clearBmCanvas(bmCodexDetailDesc1);
+        }
+        if (desc2) {
+          paintBmText(bmCodexDetailDesc2, desc2, {
+            scale: 0.46,
+            color: PANEL_INK.secondary,
+            jitter: 'subtle',
+            seed: `codex-dd2:${activeItem.id}:${desc2}`,
+            padX: 3,
+            padY: 1,
+          });
+        } else {
+          clearBmCanvas(bmCodexDetailDesc2);
+        }
+      } else {
+        const titleText = `#${activeItem.id} ??? · Q${quality}`;
+        codexDetailTexts = { title: titleText, desc1: '', desc2: '' };
+        paintBmText(bmCodexDetailTitle, titleText, {
+          scale: 0.52,
+          color: PANEL_INK.secondary,
+          jitter: 'subtle',
+          seed: `codex-dt:${activeItem.id}:u`,
+          padX: 3,
+          padY: 1,
+        });
+        clearBmCanvas(bmCodexDetailDesc1);
+        clearBmCanvas(bmCodexDetailDesc2);
+      }
+    }
+
+    function renderCodexCanvasAndPager() {
+      const pageSize = basementUi && basementUi.CODEX_GRID_SPEC ? basementUi.CODEX_GRID_SPEC.pageSize : 45;
+      const paged =
+        basementUi && typeof basementUi.paginateCodexItems === 'function'
+          ? basementUi.paginateCodexItems(codexFilteredItems, codexPage, pageSize)
+          : {
+              page: 1,
+              totalPages: Math.max(1, Math.ceil(codexFilteredItems.length / pageSize)),
+              items: codexFilteredItems.slice(0, pageSize),
+            };
+      codexPage = paged.page;
+      codexTotalPages = paged.totalPages;
+      codexPageItems = paged.items;
+
+      if (codexHoverIndex >= codexPageItems.length) {
+        codexHoverIndex = -1;
+      }
+
+      const selectedIndex = codexSelectedItem
+        ? codexPageItems.findIndex((it) => it && it.id === codexSelectedItem.id)
+        : -1;
+
+      if (basementUi && typeof basementUi.drawCodexGridPage === 'function' && codexGridCanvas) {
+        basementUi.drawCodexGridPage(codexGridCanvas, {
+          items: codexPageItems,
+          images: getBasementImages(),
+          hoverIndex: codexHoverIndex,
+          selectedIndex,
+        });
+      }
+
+      const canPrev = codexPage > 1;
+      const canNext = codexPage < codexTotalPages;
+      if (codexPrevBtn) codexPrevBtn.disabled = !canPrev;
+      if (codexNextBtn) codexNextBtn.disabled = !canNext;
+
+      paintBmText(bmCodexPrev, '上页', {
+        scale: 0.52,
+        color: canPrev ? (codexPrevBtn && codexPrevBtn.matches(':hover') ? PANEL_INK.accent : PANEL_INK.primary) : PANEL_INK.mutedOff,
+        jitter: 'subtle',
+        seed: 'codex-prev',
+        padX: 3,
+        padY: 1,
+      });
+      paintBmText(bmCodexPage, `${codexPage}/${codexTotalPages}`, {
+        scale: 0.52,
+        color: PANEL_INK.secondary,
+        jitter: 'subtle',
+        seed: `codex-page:${codexPage}/${codexTotalPages}`,
+        padX: 3,
+        padY: 1,
+      });
+      paintBmText(bmCodexNext, '下页', {
+        scale: 0.52,
+        color: canNext ? (codexNextBtn && codexNextBtn.matches(':hover') ? PANEL_INK.accent : PANEL_INK.primary) : PANEL_INK.mutedOff,
+        jitter: 'subtle',
+        seed: 'codex-next',
+        padX: 3,
+        padY: 1,
+      });
+
+      renderCodexDetail();
+    }
+
+    function renderBasementCodex(b) {
+      const idsSig = Array.isArray(b && b.collected_item_ids) ? b.collected_item_ids.join(',') : '';
+      if (b && b.collectionStats && typeof b.collectionStats === 'object') {
+        codexStats = Object.assign({}, codexStats, b.collectionStats);
+      }
+      if (idsSig !== codexLastCollectedSig) {
+        codexLastCollectedSig = idsSig;
+        loadCodexData({ resetPage: false, clearSelection: false });
+      }
+      renderCodexTopbar();
+      renderCodexCanvasAndPager();
+    }
+
+    async function loadCodexData(options = {}) {
+      if (options.resetPage) {
+        codexPage = 1;
+        codexHoverIndex = -1;
+      }
+      if (options.clearSelection) {
+        codexSelectedItem = null;
+      }
+      const curBasement = getBasementData();
+      codexLastCollectedSig = Array.isArray(curBasement.collected_item_ids)
+        ? curBasement.collected_item_ids.join(',')
+        : '';
+      renderCodexTopbar();
+
+      if (!bridge || typeof bridge.queryBasementCollection !== 'function') {
+        renderCodexCanvasAndPager();
+        return;
+      }
+
+      const seq = (codexRequestSeq += 1);
+      const quality = getCodexCurrentQuality();
+      try {
+        const res = await bridge.queryBasementCollection({
+          status: codexFilterStatus,
+          quality,
+        });
+        if (seq !== codexRequestSeq || !res || typeof res !== 'object') return;
+        codexFilteredItems = Array.isArray(res.items) ? res.items : [];
+        if (res.stats && typeof res.stats === 'object') {
+          codexStats = res.stats;
+        }
+        if (codexSelectedItem) {
+          const refreshed = codexFilteredItems.find((it) => it && it.id === codexSelectedItem.id) || null;
+          codexSelectedItem = refreshed;
+        }
+        if (basementStage === 'codex') {
+          renderCodexTopbar();
+          renderCodexCanvasAndPager();
+        }
+      } catch (_err) {
+        if (seq === codexRequestSeq && basementStage === 'codex') {
+          renderCodexTopbar();
+          renderCodexCanvasAndPager();
+        }
+      }
+    }
+
+    function stepCodexPage(delta) {
+      const next = Math.min(codexTotalPages, Math.max(1, codexPage + delta));
+      if (next === codexPage) return;
+      codexPage = next;
+      codexHoverIndex = -1;
+      playUiSfx('book_page_turn');
+      renderCodexCanvasAndPager();
+    }
+
     function renderBasement() {
       const b = getBasementData();
       const images = getBasementImages();
@@ -2028,6 +2400,8 @@
           return;
         }
         renderBasementDice(b, images);
+      } else if (basementStage === 'codex') {
+        renderBasementCodex(b);
       }
     }
 
@@ -2333,6 +2707,100 @@
           renderBasementDice(getBasementData(), getBasementImages());
         }
       });
+    }
+
+    // 图鉴子页交互绑定：返回入口、状态/品质筛选、滚轮与按钮翻页、单 Canvas 格子悬停与点击锁定
+    if (codexBackBtn) {
+      codexBackBtn.addEventListener('click', () => {
+        playUiSfx('book_page_turn');
+        setBasementStage('entry');
+      });
+    }
+    for (const btn of codexStatusBtns) {
+      btn.addEventListener('mouseenter', renderCodexTopbar);
+      btn.addEventListener('mouseleave', renderCodexTopbar);
+      btn.addEventListener('click', () => {
+        const nextStatus = btn.dataset.codexStatus;
+        if (!nextStatus || nextStatus === codexFilterStatus) return;
+        codexFilterStatus = nextStatus;
+        playUiSfx('menu_scroll');
+        loadCodexData({ resetPage: true, clearSelection: true });
+      });
+    }
+    if (codexQualityBtn) {
+      codexQualityBtn.addEventListener('mouseenter', renderCodexTopbar);
+      codexQualityBtn.addEventListener('mouseleave', renderCodexTopbar);
+      codexQualityBtn.addEventListener('click', () => {
+        codexQualityIdx = (codexQualityIdx + 1) % CODEX_QUALITY_CYCLE.length;
+        playUiSfx('menu_scroll');
+        loadCodexData({ resetPage: true, clearSelection: true });
+      });
+    }
+    if (codexPrevBtn) {
+      codexPrevBtn.addEventListener('mouseenter', renderCodexCanvasAndPager);
+      codexPrevBtn.addEventListener('mouseleave', renderCodexCanvasAndPager);
+      codexPrevBtn.addEventListener('click', () => stepCodexPage(-1));
+    }
+    if (codexNextBtn) {
+      codexNextBtn.addEventListener('mouseenter', renderCodexCanvasAndPager);
+      codexNextBtn.addEventListener('mouseleave', renderCodexCanvasAndPager);
+      codexNextBtn.addEventListener('click', () => stepCodexPage(1));
+    }
+    if (codexGridCanvas) {
+      const hitTestCodexEvent = (event) => {
+        if (!basementUi || typeof basementUi.getCodexCellIndexFromPoint !== 'function') return -1;
+        const rect = codexGridCanvas.getBoundingClientRect();
+        if (!rect || rect.width <= 0 || rect.height <= 0) return -1;
+        return basementUi.getCodexCellIndexFromPoint(
+          event.clientX - rect.left,
+          event.clientY - rect.top,
+          rect.width,
+          rect.height,
+          codexPageItems.length
+        );
+      };
+
+      codexGridCanvas.addEventListener('mousemove', (event) => {
+        if (basementStage !== 'codex') return;
+        const idx = hitTestCodexEvent(event);
+        if (idx !== codexHoverIndex) {
+          codexHoverIndex = idx;
+          renderCodexCanvasAndPager();
+        }
+      });
+
+      codexGridCanvas.addEventListener('mouseleave', () => {
+        if (codexHoverIndex !== -1) {
+          codexHoverIndex = -1;
+          if (basementStage === 'codex') {
+            renderCodexCanvasAndPager();
+          }
+        }
+      });
+
+      codexGridCanvas.addEventListener('click', (event) => {
+        if (basementStage !== 'codex') return;
+        const idx = hitTestCodexEvent(event);
+        if (idx >= 0 && codexPageItems[idx]) {
+          codexSelectedItem = codexPageItems[idx];
+          playUiSfx('beep');
+          renderCodexCanvasAndPager();
+        }
+      });
+
+      codexGridCanvas.addEventListener(
+        'wheel',
+        (event) => {
+          if (basementStage !== 'codex') return;
+          event.preventDefault();
+          if (event.deltaY > 0) {
+            stepCodexPage(1);
+          } else if (event.deltaY < 0) {
+            stepCodexPage(-1);
+          }
+        },
+        { passive: false }
+      );
     }
 
     // 6. 动态像素小头像（30 FPS）
@@ -2692,7 +3160,7 @@
       });
     }
 
-    // 暴露轻量只读状态查询（便于端到端核验 BMFont 加载状态、Tab 切换与地下室三段式界面）
+    // 暴露轻量只读状态查询（便于端到端核验 BMFont 加载状态、Tab 切换、地下室三段式与单图集图鉴界面）
     root.BabyPlum = root.BabyPlum || {};
     root.BabyPlum.panelInspect = {
       getBmFontStatus: () => (bmfont ? bmfont.getStatus() : null),
@@ -2700,6 +3168,20 @@
       switchTab,
       getBasementStage: () => basementStage,
       getBasementDoorRoom: () => basementDoorRoom,
+      getCodexState: () => ({
+        status: codexFilterStatus,
+        quality: getCodexCurrentQuality(),
+        page: codexPage,
+        totalPages: codexTotalPages,
+        filteredCount: codexFilteredItems.length,
+        pageItemCount: codexPageItems.length,
+        stats: Object.assign({}, codexStats),
+        selectedItemId: codexSelectedItem ? codexSelectedItem.id : null,
+        selectedCollected: codexSelectedItem ? Boolean(codexSelectedItem.collected) : null,
+        detailTitle: codexDetailTexts.title,
+        detailDesc1: codexDetailTexts.desc1,
+        detailDesc2: codexDetailTexts.desc2,
+      }),
     };
 
     function tickBasementCooldowns() {

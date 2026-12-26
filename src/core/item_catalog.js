@@ -1,8 +1,11 @@
 /**
- * 糖梅宝宝桌宠 · 721 道具目录加载器与兼容特色池构建器（M5.2-A）
+ * 糖梅宝宝桌宠 · 720 可收集道具目录加载器与兼容特色池构建器（M5.2-A / M5.2-C）
  *
  * 单一职责：
- *   - 只读解析 assets/raw/items/items_catalog.json（721 条道具元数据），严禁触碰任何 PNG/WAV 二进制资产。
+ *   - 只读解析 assets/raw/items/items_catalog.json（721 条原始元数据，剔除 #515 神秘礼物后为 720 件可收集道具），
+ *     严禁触碰任何 PNG/WAV 二进制资产。
+ *   - 将 #515 神秘礼物（Mystery Gift）移出商店/宝箱/骰子抽池与可收集图鉴，并保留只读 getMysteryGiftSpriteMeta()
+ *     供宝箱房底座裁切原图。
  *   - 无 assets/raw/ 或目录缺失/损坏时，安全降级为内置最小兜底目录（10 条道具，含 #3/#104/#221/#416/#418），
  *     确保零素材仓库零报错、全量单测稳定通过。
  *   - 构建「兼容特色池（featuredCompatiblePool）」：自动收录全部 interactive_tier === 'planned_interactive'
@@ -24,6 +27,21 @@
   'use strict';
 
   const DEEP_POCKETS_ITEM_ID = 416;
+  // #515 神秘礼物专用于宝箱房未揭晓底座图标，彻底移出商店/宝箱/骰子抽池与图鉴可收集总数
+  const MYSTERY_GIFT_ITEM_ID = 515;
+  const EXCLUDED_POOL_ITEM_IDS = Object.freeze([MYSTERY_GIFT_ITEM_ID]);
+  const EXCLUDED_POOL_SET = new Set(EXCLUDED_POOL_ITEM_IDS);
+  const DEFAULT_MYSTERY_GIFT_SPRITE_META = Object.freeze({
+    id: MYSTERY_GIFT_ITEM_ID,
+    name_en: 'Mystery Gift',
+    name_zh: '神秘礼物',
+    atlas_col: 31,
+    atlas_row: 15,
+    atlas_x: 992,
+    atlas_y: 480,
+    width: 32,
+    height: 32,
+  });
   // 独立特殊道具池（商店槽 0 专属，便于后续版本持续追加编号）
   const SPECIAL_ITEM_POOL = Object.freeze([416, 3, 221, 104, 418]);
   const FEATURED_COMPATIBLE_WHITELIST = SPECIAL_ITEM_POOL;
@@ -313,11 +331,30 @@
       : [];
 
     const byId = new Map();
+    let mysteryGiftSprite = null;
     for (let i = 0; i < rawItems.length; i += 1) {
       const normalized = normalizeItemRecord(rawItems[i]);
-      if (normalized && !byId.has(normalized.id)) {
+      if (!normalized) continue;
+      if (normalized.id === MYSTERY_GIFT_ITEM_ID && !mysteryGiftSprite) {
+        mysteryGiftSprite = Object.freeze({
+          id: normalized.id,
+          name_en: normalized.name_en,
+          name_zh: normalized.name_zh,
+          atlas_col: normalized.atlas_col,
+          atlas_row: normalized.atlas_row,
+          atlas_x: normalized.atlas_x,
+          atlas_y: normalized.atlas_y,
+          width: normalized.width,
+          height: normalized.height,
+        });
+      }
+      if (EXCLUDED_POOL_SET.has(normalized.id)) continue;
+      if (!byId.has(normalized.id)) {
         byId.set(normalized.id, normalized);
       }
+    }
+    if (!mysteryGiftSprite) {
+      mysteryGiftSprite = DEFAULT_MYSTERY_GIFT_SPRITE_META;
     }
 
     const items = Array.from(byId.values()).sort((a, b) => a.id - b.id);
@@ -358,6 +395,9 @@
       totalCount: items.length,
       items: Object.freeze(items),
       byId,
+      excludedItemIds: EXCLUDED_POOL_ITEM_IDS,
+      excludedItemSet: EXCLUDED_POOL_SET,
+      mysteryGiftSprite,
       specialItemIds: Object.freeze(specialItemIds),
       specialItemSet,
       specialItemPool: Object.freeze(specialItemPool),
@@ -455,6 +495,24 @@
     return catalog.normalItemPool.slice();
   }
 
+  function getMysteryGiftSpriteMeta(catalog) {
+    const src =
+      catalog && catalog.mysteryGiftSprite && typeof catalog.mysteryGiftSprite === 'object'
+        ? catalog.mysteryGiftSprite
+        : DEFAULT_MYSTERY_GIFT_SPRITE_META;
+    return Object.freeze({
+      id: src.id,
+      name_en: src.name_en,
+      name_zh: src.name_zh,
+      atlas_col: src.atlas_col,
+      atlas_row: src.atlas_row,
+      atlas_x: src.atlas_x,
+      atlas_y: src.atlas_y,
+      width: src.width,
+      height: src.height,
+    });
+  }
+
   function getCatalogSummary(catalog) {
     const items = getAllItems(catalog);
     const featuredIds = getFeaturedCompatibleIds(catalog);
@@ -486,6 +544,8 @@
       source: catalog && catalog.source === 'file' ? 'file' : 'fallback',
       schemaVersion: catalog && Number.isFinite(catalog.schemaVersion) ? catalog.schemaVersion : 2,
       totalItems: items.length,
+      excludedItemIds: EXCLUDED_POOL_ITEM_IDS.slice(),
+      mysteryGiftSprite: getMysteryGiftSpriteMeta(catalog),
       plannedInteractiveCount,
       featuredCompatibleCount: featuredIds.length,
       featuredCompatibleIds: featuredIds,
@@ -498,6 +558,9 @@
 
   return {
     DEEP_POCKETS_ITEM_ID,
+    MYSTERY_GIFT_ITEM_ID,
+    EXCLUDED_POOL_ITEM_IDS,
+    DEFAULT_MYSTERY_GIFT_SPRITE_META,
     SPECIAL_ITEM_POOL,
     FEATURED_COMPATIBLE_WHITELIST,
     CATALOG_RELATIVE_PATH,
@@ -511,6 +574,7 @@
     getNormalItemIds,
     getSpecialItemPool,
     getNormalItemPool,
+    getMysteryGiftSpriteMeta,
     getFeaturedCompatibleIds,
     getCatalogSummary,
   };

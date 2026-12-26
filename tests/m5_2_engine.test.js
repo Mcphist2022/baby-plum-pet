@@ -104,24 +104,42 @@ test('M5.2-A1 每日签到固定追加 +3 钥匙、99 封顶、同日防重与 s
   assert.equal(economyCore.formatPickupCount(synced.coins, economyCore.getCoinCap(synced)), '350');
 });
 
-test('M5.2-A2 721 真实道具目录加载、兼容特色池强制白名单与零 raw 安全降级', () => {
-  // 1. 真实底库加载（assets/raw/items/items_catalog.json）
+test('M5.2-A2 720 可收集道具目录加载（剔除 #515 神秘礼物）、兼容特色池白名单与零 raw 安全降级', () => {
+  // 1. 真实底库加载（assets/raw/items/items_catalog.json 原始 721 条，剔除 #515 神秘礼物后可收集总数为 720）
   const realCatalog = itemCatalogCore.loadItemCatalog(ROOT);
   assert.equal(realCatalog.source, 'file');
-  assert.equal(realCatalog.totalCount, 721);
-  assert.equal(itemCatalogCore.getAllItems(realCatalog).length, 721);
+  assert.equal(realCatalog.totalCount, 720);
+  assert.equal(itemCatalogCore.getAllItems(realCatalog).length, 720);
+
+  // 核验 #515 神秘礼物已彻底移出道具池与可收集目录，同时保留只读 sprite 元数据查询
+  assert.deepEqual([...itemCatalogCore.EXCLUDED_POOL_ITEM_IDS], [515]);
+  assert.equal(itemCatalogCore.getItemById(realCatalog, 515), null);
+  assert.equal(realCatalog.normalItemSet.has(515), false);
+  assert.equal(realCatalog.specialItemSet.has(515), false);
+  assert.equal(realCatalog.featuredCompatibleSet.has(515), false);
+
+  const giftMeta = itemCatalogCore.getMysteryGiftSpriteMeta(realCatalog);
+  assert.equal(giftMeta.id, 515);
+  assert.equal(giftMeta.name_en, 'Mystery Gift');
+  assert.equal(giftMeta.name_zh, '神秘礼物');
+  assert.equal(giftMeta.atlas_col, 31);
+  assert.equal(giftMeta.atlas_row, 15);
+  assert.equal(giftMeta.atlas_x, 992);
+  assert.equal(giftMeta.atlas_y, 480);
+  assert.equal(giftMeta.width, 32);
+  assert.equal(giftMeta.height, 32);
 
   const featuredIds = itemCatalogCore.getFeaturedCompatibleIds(realCatalog);
   const plannedCount = realCatalog.items.filter((it) => it.interactive_tier === 'planned_interactive').length;
-  assert.equal(plannedCount, 62);
-  // #416 深口袋本身为 collectible_only，强制并入兼容特色池后共 63 件
-  assert.equal(featuredIds.length, 63);
+  assert.equal(plannedCount, 61);
+  // #416 深口袋本身为 collectible_only，强制并入兼容特色池后共 62 件（剔除 #515 后）
+  assert.equal(featuredIds.length, 62);
 
-  // 精确核验独立特殊池 SPECIAL_ITEM_POOL 与普通池 NORMAL_ITEM_POOL 彻底分离
+  // 精确核验独立特殊池 SPECIAL_ITEM_POOL 与普通池 NORMAL_ITEM_POOL 彻底分离（720 - 5 = 715）
   assert.deepEqual([...itemCatalogCore.SPECIAL_ITEM_POOL], [416, 3, 221, 104, 418]);
   assert.deepEqual([...itemCatalogCore.FEATURED_COMPATIBLE_WHITELIST], [416, 3, 221, 104, 418]);
   assert.equal(realCatalog.specialItemIds.length, 5);
-  assert.equal(realCatalog.normalItemIds.length, 716);
+  assert.equal(realCatalog.normalItemIds.length, 715);
   for (const sid of itemCatalogCore.SPECIAL_ITEM_POOL) {
     assert.equal(realCatalog.specialItemSet.has(sid), true);
     assert.equal(realCatalog.normalItemSet.has(sid), false, `special #${sid} must NOT appear in NORMAL_ITEM_POOL`);
@@ -177,15 +195,19 @@ test('M5.2-A2 721 真实道具目录加载、兼容特色池强制白名单与�
   assert.equal(featuredIds.includes(418), true);
 
   const summary = itemCatalogCore.getCatalogSummary(realCatalog);
-  assert.equal(summary.totalItems, 721);
-  assert.equal(summary.featuredCompatibleCount, 63);
+  assert.equal(summary.totalItems, 720);
+  assert.deepEqual(summary.excludedItemIds, [515]);
+  assert.equal(summary.mysteryGiftSprite.id, 515);
+  assert.equal(summary.mysteryGiftSprite.atlas_x, 992);
+  assert.equal(summary.mysteryGiftSprite.atlas_y, 480);
+  assert.equal(summary.featuredCompatibleCount, 62);
   assert.equal(summary.whitelistItems.length, 5);
   assert.deepEqual(
     summary.whitelistItems.map((it) => it.id),
     [416, 3, 221, 104, 418]
   );
 
-  // 2. 零 raw 安全降级（缺失目录 / 损坏 JSON 均零报错回退 >= 8 条兜底目录，且同步包含 5 件核心白名单）
+  // 2. 零 raw 安全降级（缺失目录 / 损坏 JSON 均零报错回退 >= 8 条兜底目录，且同步包含 5 件核心白名单与神秘礼物坐标）
   const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'baby-plum-no-raw-'));
   try {
     const fallback1 = itemCatalogCore.loadItemCatalog(emptyDir);
@@ -193,6 +215,11 @@ test('M5.2-A2 721 真实道具目录加载、兼容特色池强制白名单与�
     assert.ok(fallback1.totalCount >= 8);
     assert.equal(fallback1.specialItemIds.length, 5);
     assert.equal(fallback1.normalItemIds.length, fallback1.totalCount - 5);
+    assert.equal(itemCatalogCore.getItemById(fallback1, 515), null);
+    const fbGift = itemCatalogCore.getMysteryGiftSpriteMeta(fallback1);
+    assert.equal(fbGift.id, 515);
+    assert.equal(fbGift.atlas_x, 992);
+    assert.equal(fbGift.atlas_y, 480);
     for (const reqId of [416, 3, 221, 104, 418]) {
       assert.ok(itemCatalogCore.getItemById(fallback1, reqId), `fallback missing #${reqId}`);
       assert.equal(fallback1.normalItemSet.has(reqId), false);
@@ -726,28 +753,87 @@ test('M5.2-A5 双锁骰子房两段式流转（2 钥匙开锁 -> 展示 1–6 �
   );
 });
 
-test('M5.2-A6 721 收集册筛选统计、老存档无缝迁移（零丢失 + #416 联动）与主进程/Preload IPC 契约校验', () => {
+test('M5.2-A6 720 收集册筛选分页统计、#515 抽池彻底隔离、老存档无缝迁移与主进程/Preload IPC 契约校验', () => {
   const catalog = itemCatalogCore.loadItemCatalog(ROOT);
+  const basementUi = require('../src/panel/basement_ui.js');
+  // 清洗 collected_item_ids 时自动剔除排除项 #515
   const baseWithItems = basementCore.sanitizeBasementState({
-    collected_item_ids: [418, 104, 118, 104, 416],
+    collected_item_ids: [418, 104, 118, 515, 104, 416],
   });
   assert.deepEqual(baseWithItems.collected_item_ids, [104, 118, 416, 418]);
 
+  // 高频抽样核验：商店货架 / 宝箱房 / 骰子房（4 点与 6 点）绝不刷出 #515 神秘礼物
+  const sweepDay = new Date(2026, 11, 26, 15, 0, 0).getTime();
+  const richEco = economyCore.sanitizeEconomyState({ coins: 500, keys: 99 });
+  for (let step = 0; step < 120; step += 1) {
+    const u = (step + 0.37) / 120;
+    const rng = () => u;
+    const slots = basementCore.generateShopSlots(catalog, [], { rng });
+    for (let i = 0; i < 5; i += 1) {
+      assert.notEqual(slots[i].itemId, 515, 'shop slot must NEVER draw #515 Mystery Gift');
+    }
+    const tr = basementCore.openTreasureRoom(richEco, DEFAULT_BASEMENT, catalog, { now: sweepDay, rng });
+    assert.equal(tr.ok, true);
+    assert.notEqual(tr.basement.treasure_room.itemId, 515, 'treasure room must NEVER draw #515 Mystery Gift');
+
+    for (const forcePips of [4, 6]) {
+      const dOpen = basementCore.openDiceRoom(richEco, DEFAULT_BASEMENT, catalog, { now: sweepDay, forcePips });
+      const dTrig = basementCore.triggerDiceRoom(dOpen.economy, dOpen.basement, catalog, { now: sweepDay, rng });
+      assert.equal(dTrig.ok, true);
+      assert.ok(dTrig.grantedItem && dTrig.grantedItem.id !== 515, `dice ${forcePips} must NEVER grant #515 Mystery Gift`);
+    }
+  }
+
+  // buildBasementView 透出神秘礼物图集坐标，便于宝箱房直接裁切
+  const viewWithGift = basementCore.buildBasementView(baseWithItems, catalog, { now: sweepDay });
+  assert.equal(viewWithGift.collectionStats.total, 720);
+  assert.equal(viewWithGift.treasure.mysteryGiftSprite.id, 515);
+  assert.equal(viewWithGift.treasure.mysteryGiftSprite.atlas_x, 992);
+  assert.equal(viewWithGift.treasure.mysteryGiftSprite.atlas_y, 480);
+
   const allQ = basementCore.queryCollection(catalog, baseWithItems, { status: 'all' });
-  assert.equal(allQ.stats.total, 721);
+  assert.equal(allQ.stats.total, 720);
   assert.equal(allQ.stats.collected, 4);
-  assert.equal(allQ.stats.uncollected, 717);
-  assert.equal(allQ.stats.featuredTotal, 63);
+  assert.equal(allQ.stats.uncollected, 716);
+  assert.equal(allQ.stats.featuredTotal, 62);
   assert.equal(allQ.stats.featuredCollected, 4);
+  assert.equal(allQ.items.some((i) => i.id === 515), false, 'collection list must exclude #515');
 
   const collectedOnly = basementCore.queryCollection(catalog, baseWithItems, { status: 'collected' });
   assert.deepEqual(collectedOnly.items.map((i) => i.id), [104, 118, 416, 418]);
+
+  const uncollectedOnly = basementCore.queryCollection(catalog, baseWithItems, { status: 'uncollected' });
+  assert.equal(uncollectedOnly.items.length, 716);
+
+  // Q0–Q4 全品质筛选准确且总和严格等于 720
+  let qualitySum = 0;
+  for (let q = 0; q <= 4; q += 1) {
+    const qAll = basementCore.queryCollection(catalog, baseWithItems, { status: 'all', quality: q });
+    assert.equal(qAll.items.length, allQ.stats.byQuality[q].total);
+    assert.equal(qAll.items.every((it) => it.quality === q), true);
+    qualitySum += qAll.items.length;
+  }
+  assert.equal(qualitySum, 720);
 
   const q4Collected = basementCore.queryCollection(catalog, baseWithItems, { status: 'collected', quality: 4 });
   assert.deepEqual(q4Collected.items.map((i) => i.id), [118]);
 
   const uncollectedQ4 = basementCore.queryCollection(catalog, baseWithItems, { status: 'uncollected', quality: 4 });
   assert.equal(uncollectedQ4.items.length, allQ.stats.byQuality[4].total - 1);
+
+  // 图鉴分页核验：720 / 45 = 16 整页，首页与末页各 45 格，页码越界自动钳位
+  const p1 = basementUi.paginateCodexItems(allQ.items, 1, 45);
+  assert.equal(p1.page, 1);
+  assert.equal(p1.totalPages, 16);
+  assert.equal(p1.items.length, 45);
+  const p16 = basementUi.paginateCodexItems(allQ.items, 16, 45);
+  assert.equal(p16.page, 16);
+  assert.equal(p16.items.length, 45);
+  assert.equal(basementUi.paginateCodexItems(allQ.items, 99, 45).page, 16);
+  assert.equal(basementUi.paginateCodexItems(allQ.items, 0, 45).page, 1);
+  const pCollected = basementUi.paginateCodexItems(collectedOnly.items, 1, 45);
+  assert.equal(pCollected.totalPages, 1);
+  assert.equal(pCollected.items.length, 4);
 
   // 老版本 M5.1 config.json 无缝迁移（不含 basement 字段）+ 含 #416 自动解锁深口袋
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'baby-plum-m52-migrate-'));
@@ -935,6 +1021,16 @@ test('M5.2-B1 控制面板 Preload 地下室桥接契约与 5-Tab 导航顺序�
   assert.equal(basementHtmlSection.includes('restock-btn-label'), false, 'restock machine must NOT render fixed price label');
   assert.match(basementHtmlSection, /id="restock-machine-canvas"[^>]*width="64"\s+height="64"/, 'restock machine canvas should be 64x64');
   assert.match(basementHtmlSection, /id="shopkeeper-canvas"[^>]*width="72"\s+height="72"/, 'shopkeeper canvas should be 72x72');
+  // 单图集图鉴入口与子页控件核验（零 DOM 卡片堆叠、统一「入口」返回）
+  assert.equal(basementHtmlSection.includes('id="btn-open-codex"'), true, 'entry collection progress must be clickable codex trigger');
+  assert.equal(basementHtmlSection.includes('id="basement-stage-codex"'), true, 'basement must include codex stage');
+  assert.equal(basementHtmlSection.includes('id="btn-codex-back"'), true, 'codex must include 入口 back button');
+  assert.equal(basementHtmlSection.includes('id="btn-codex-quality"'), true, 'codex must include quality cycle button');
+  assert.match(basementHtmlSection, /id="codex-grid-canvas"[^>]*width="288"\s+height="160"/, 'codex canvas must be 288x160 (9x5 x 32x32)');
+  assert.equal(basementHtmlSection.includes('id="btn-codex-prev"'), true, 'codex must include prev page button');
+  assert.equal(basementHtmlSection.includes('id="btn-codex-next"'), true, 'codex must include next page button');
+  assert.equal(basementHtmlSection.includes('id="bm-codex-detail-title"'), true, 'codex must include detail title canvas');
+  assert.equal(basementHtmlSection.includes('id="bm-codex-detail-desc1"'), true, 'codex must include detail description canvas');
 
   // 4. 养成页每日签到副文案：+10 硬币图标 +3 钥匙图标（替代旧版「可领 +10¢」）
   assert.equal(panelJs.includes('可领 +'), false, 'checkin subtext must replace legacy 可领 +N¢ with coin+key icon row');
@@ -951,7 +1047,7 @@ test('M5.2-B1 控制面板 Preload 地下室桥接契约与 5-Tab 导航顺序�
   assert.match(panelJs, /diceFloorCanvas\.addEventListener\('mouseleave'/);
 });
 
-test('M5.2-B2 地下室纯羊皮纸三段式精确裁切表、14×16 精确盲视问号（3× 42×48 + 8–10px 悬空）、骰子悬停说明与零 assets/raw 安全降级', () => {
+test('M5.2-B2 地下室纯羊皮纸三段式裁切表、宝箱房神秘礼物替换、单图集 Canvas 图鉴渲染与零 assets/raw 安全降级', () => {
   const basementUi = require('../src/panel/basement_ui.js');
 
   // 1. 商店门走与宝箱房同模板的原生钥匙锁门扇 [64,96,64,48]（严禁 grid_locks.png 或投币锁 [128,96,64,48]）；
@@ -994,95 +1090,148 @@ test('M5.2-B2 地下室纯羊皮纸三段式精确裁切表、14×16 精确盲�
     ]
   );
 
-  // 3. 14×16 盲视绯红问号：精确 4 色调色板（O/H/R/D）+ 精确点阵 + 上下分体（钩身与底部圆点由全透明第 13 行分隔）
-  const expectedMatrix = [
-    '....OOOOOO....',
-    '..OOHHHHHRRO..',
-    '.OHHHRRRRRRRO.',
-    '.OHHROOOORRRO.',
-    '.ORRO...ORRRDO',
-    '.OODO...ORRRDO',
-    '..OO...ORRRDO.',
-    '......ORRRDO..',
-    '.....ORRRDO...',
-    '.....ORRDO....',
-    '....OOHRDO....',
-    '....OORDO.....',
-    '.....OOO......',
-    '..............',
-    '....OOHRO.....',
-    '.....ODO......',
-  ];
-  const matrix = basementUi.BLIND_QUESTION_MARK_14X16;
-  assert.deepEqual([...matrix], expectedMatrix);
-  assert.equal(basementUi.BLIND_QUESTION_PALETTE.O, '#240d0b');
-  assert.equal(basementUi.BLIND_QUESTION_PALETTE.H, '#dc3628');
-  assert.equal(basementUi.BLIND_QUESTION_PALETTE.R, '#c9241b');
-  assert.equal(basementUi.BLIND_QUESTION_PALETTE.D, '#8c1410');
+  // 3. 宝箱房未揭晓态：移除旧版红问号，改为从 items_atlas.png 裁切「神秘礼物」(#515, 992, 480, 32, 32)
+  //    以与翻开后道具完全一致的 2× 整数倍（64×64）居中悬浮在石底座正上方，零 raw 时降级为像素红丝带礼盒
+  assert.equal(basementUi.BLIND_QUESTION_MARK_14X16, undefined, 'legacy blind question mark matrix must be removed');
+  assert.deepEqual(basementUi.DEFAULT_MYSTERY_GIFT_SPEC, {
+    id: 515,
+    name_en: 'Mystery Gift',
+    name_zh: '神秘礼物',
+    atlas_col: 31,
+    atlas_row: 15,
+    atlas_x: 992,
+    atlas_y: 480,
+    width: 32,
+    height: 32,
+  });
 
-  const solidCoords = [];
-  for (let r = 0; r < 16; r += 1) {
-    assert.equal(matrix[r].length, 14, `question mark row ${r} must have length 14`);
-    for (let c = 0; c < 14; c += 1) {
-      if (matrix[r][c] !== '.') solidCoords.push(`${r},${c}`);
-    }
-  }
-  assert.equal(solidCoords.length, 107);
-  assert.equal(matrix[13], '..............', 'row 13 must be a full transparent gap between hook and dot');
-
-  // 校验恰好 2 个连通分量（上方钩身 + 下方圆点）
-  const solidSet = new Set(solidCoords);
-  const visited = new Set();
-  const componentSizes = [];
-  for (const start of solidCoords) {
-    if (visited.has(start)) continue;
-    let size = 0;
-    const queue = [start];
-    visited.add(start);
-    while (queue.length > 0) {
-      const [r, c] = queue.shift().split(',').map(Number);
-      size += 1;
-      for (const [dr, dc] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
-        const k = `${r + dr},${c + dc}`;
-        if (solidSet.has(k) && !visited.has(k)) {
-          visited.add(k);
-          queue.push(k);
-        }
-      }
-    }
-    componentSizes.push(size);
-  }
-  assert.deepEqual(componentSizes.sort((a, b) => b - a), [99, 8], 'blind question mark must split cleanly into hook (99px) and dot (8px)');
-
-  // 3B. 验证宝箱房 3× 缩放（42×48）且与底座顶缘（y=66）严格保留 8–10px 悬空缝隙
   for (const bob of [-1, 0, 1]) {
-    const rects = [];
+    const draws = [];
+    let smoothing = true;
     const mockCanvas = {
       width: 128,
       height: 116,
       getContext: () => ({
-        imageSmoothingEnabled: true,
+        get imageSmoothingEnabled() {
+          return smoothing;
+        },
+        set imageSmoothingEnabled(v) {
+          smoothing = v;
+        },
         fillStyle: '',
         clearRect() {},
-        drawImage() {},
-        fillRect(x, y, rw, rh) {
-          rects.push({ x, y, rw, rh });
+        fillRect() {},
+        drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh) {
+          draws.push({ img, sx, sy, sw, sh, dx, dy, dw, dh });
         },
       }),
     };
     const fakeAltarImg = { complete: true, naturalWidth: 160, naturalHeight: 160 };
+    const fakeAtlasImg = { complete: true, naturalWidth: 1024, naturalHeight: 736 };
     basementUi.drawTreasurePedestalScene(mockCanvas, {
-      images: { itemAltar: fakeAltarImg, questionMark: null },
+      images: { itemAltar: fakeAltarImg, itemsAtlas: fakeAtlasImg },
       revealed: false,
       bobLogicalPx: bob,
     });
-    assert.equal(rects.length, 107);
-    assert.equal(rects.every((r) => r.rw === 3 && r.rh === 3), true, 'question mark must render at 3x integer scale');
-    const minY = Math.min(...rects.map((r) => r.y));
-    const maxBottomY = Math.max(...rects.map((r) => r.y + r.rh));
-    assert.equal(maxBottomY - minY, 48, 'question mark rendered height must be 48px (16 * 3)');
-    const gapToPedestalTop = 66 - maxBottomY;
-    assert.ok(gapToPedestalTop >= 8 && gapToPedestalTop <= 10, `expected 8-10px gap, got ${gapToPedestalTop}px for bob=${bob}`);
+    assert.equal(smoothing, false);
+    assert.equal(draws.length, 2, 'must draw stone altar + Mystery Gift sprite from itemsAtlas');
+    const giftDraw = draws[1];
+    assert.equal(giftDraw.img, fakeAtlasImg);
+    assert.equal(giftDraw.sx, 992);
+    assert.equal(giftDraw.sy, 480);
+    assert.equal(giftDraw.sw, 32);
+    assert.equal(giftDraw.sh, 32);
+    assert.equal(giftDraw.dx, 32);
+    assert.equal(giftDraw.dw, 64, 'Mystery Gift must scale 2x (64x64) matching revealed item');
+    assert.equal(giftDraw.dh, 64);
+    assert.equal(giftDraw.dy, 2 + bob, 'Mystery Gift must hover above stone pedestal with bobbing');
+  }
+
+  // 3B. 单图集图鉴网格渲染（有图集：已收全彩 + 未收离屏 source-in 深墨剪影 50% 透明度 + 四角像素高亮；命中测试准确）
+  assert.deepEqual(basementUi.CODEX_GRID_SPEC, {
+    cols: 9,
+    rows: 5,
+    pageSize: 45,
+    cellSize: 32,
+    canvasWidth: 288,
+    canvasHeight: 160,
+    silhouetteColor: '#3b2f2a',
+    silhouetteAlpha: 0.5,
+  });
+  assert.equal(basementUi.getCodexCellIndexFromPoint(0, 0, 270, 150, 45), 0);
+  assert.equal(basementUi.getCodexCellIndexFromPoint(269, 149, 270, 150, 45), 44);
+  assert.equal(basementUi.getCodexCellIndexFromPoint(35, 35, 270, 150, 45), 10);
+  assert.equal(basementUi.getCodexCellIndexFromPoint(269, 149, 270, 150, 10), -1);
+  assert.equal(basementUi.getCodexCellIndexFromPoint(-1, 10, 270, 150, 45), -1);
+
+  {
+    const fakeAtlas = { complete: true, naturalWidth: 1024, naturalHeight: 736 };
+    const offscreenOps = [];
+    const mainDraws = [];
+    const mainFillRects = [];
+    const createMockOffscreen = (w, h) => ({
+      width: w,
+      height: h,
+      complete: true,
+      naturalWidth: w,
+      naturalHeight: h,
+      getContext: () => ({
+        imageSmoothingEnabled: true,
+        globalCompositeOperation: 'source-over',
+        fillStyle: '',
+        clearRect() {},
+        drawImage(...args) {
+          offscreenOps.push({ op: 'drawImage', gco: this.globalCompositeOperation, args });
+        },
+        fillRect(...args) {
+          offscreenOps.push({ op: 'fillRect', gco: this.globalCompositeOperation, color: this.fillStyle, args });
+        },
+      }),
+    });
+    const codexCanvas = {
+      width: 288,
+      height: 160,
+      getContext: () => ({
+        imageSmoothingEnabled: true,
+        globalAlpha: 1,
+        fillStyle: '',
+        _alphaStack: [],
+        save() {
+          this._alphaStack.push(this.globalAlpha);
+        },
+        restore() {
+          this.globalAlpha = this._alphaStack.length > 0 ? this._alphaStack.pop() : 1;
+        },
+        clearRect() {},
+        drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh) {
+          mainDraws.push({ img, sx, sy, sw, sh, dx, dy, dw, dh, alpha: this.globalAlpha });
+        },
+        fillRect(x, y, rw, rh) {
+          mainFillRects.push({ x, y, rw, rh, color: this.fillStyle, alpha: this.globalAlpha });
+        },
+      }),
+    };
+    const samplePage = [
+      { id: 1, quality: 3, atlas_x: 0, atlas_y: 0, width: 32, height: 32, collected: true },
+      { id: 2, quality: 2, atlas_x: 32, atlas_y: 0, width: 32, height: 32, collected: false },
+    ];
+    const renderRes = basementUi.drawCodexGridPage(codexCanvas, {
+      items: samplePage,
+      images: { itemsAtlas: fakeAtlas },
+      hoverIndex: 1,
+      selectedIndex: 0,
+      createOffscreenCanvas: createMockOffscreen,
+    });
+    assert.equal(renderRes.rendered, 2);
+    assert.equal(renderRes.usedAtlas, true);
+    assert.equal(renderRes.usedSilhouette, true);
+    assert.equal(offscreenOps.some((o) => o.op === 'fillRect' && o.gco === 'source-in' && o.color === '#3b2f2a'), true);
+    assert.equal(mainDraws.length, 2);
+    assert.equal(mainDraws[0].img, fakeAtlas);
+    assert.equal(mainDraws[0].alpha, 1);
+    assert.notEqual(mainDraws[1].img, fakeAtlas, 'uncollected item must draw from offscreen silhouette atlas');
+    assert.equal(mainDraws[1].alpha, 0.5);
+    assert.equal(mainFillRects.length, 16, 'selected + hovered cell should draw 8 corner highlight rects each');
   }
 
   // 4. 1–6 点骰面地板精确点位与 Info 图标坐标 + 悬停效果说明核验
@@ -1101,7 +1250,7 @@ test('M5.2-B2 地下室纯羊皮纸三段式精确裁切表、14×16 精确盲�
 
   // 5. 零 assets/raw/ 安全降级：空贴图与破损贴图下全部 Canvas 渲染函数零抛错、关闭平滑并执行降级绘制
   function createMockCanvas(width, height) {
-    const ops = { fillRect: 0, fillText: 0, drawImage: 0, smoothing: true };
+    const ops = { fillRect: 0, fillText: 0, drawImage: 0, smoothing: true, colors: [] };
     const ctx = {
       get imageSmoothingEnabled() {
         return ops.smoothing;
@@ -1110,12 +1259,16 @@ test('M5.2-B2 地下室纯羊皮纸三段式精确裁切表、14×16 精确盲�
         ops.smoothing = v;
       },
       fillStyle: '',
+      globalAlpha: 1,
       font: '',
       textAlign: '',
       textBaseline: '',
+      save() {},
+      restore() {},
       clearRect() {},
       fillRect() {
         ops.fillRect += 1;
+        ops.colors.push(this.fillStyle);
       },
       fillText() {
         ops.fillText += 1;
@@ -1196,8 +1349,31 @@ test('M5.2-B2 地下室纯羊皮纸三段式精确裁切表、14×16 精确盲�
       })
     );
     assert.equal(tc.ops.smoothing, false);
-    assert.ok(revealed ? tc.ops.fillRect >= 10 && tc.ops.fillText === 1 : tc.ops.fillRect > 80);
+    assert.equal(tc.ops.drawImage, 0);
+    if (revealed) {
+      assert.ok(tc.ops.fillRect >= 10 && tc.ops.fillText === 1);
+    } else {
+      assert.ok(tc.ops.fillRect >= 20, 'unrevealed zero-raw fallback must draw pixel gift box + pedestal');
+      assert.ok(tc.ops.colors.includes('#c9241b'), 'gift box fallback must include red ribbon');
+    }
   }
+
+  // 图鉴零 assets/raw 安全降级：已收与未收均纯 Canvas 绘制像素圆角轮廓/品质点，零 drawImage、零抛错
+  const codexFallbackCanvas = createMockCanvas(288, 160);
+  const codexFallbackRes = basementUi.drawCodexGridPage(codexFallbackCanvas, {
+    items: [
+      { id: 1, quality: 3, atlas_x: 0, atlas_y: 0, collected: true },
+      { id: 2, quality: 1, atlas_x: 32, atlas_y: 0, collected: false },
+    ],
+    images: brokenImages,
+    hoverIndex: 1,
+    selectedIndex: 0,
+  });
+  assert.equal(codexFallbackRes.rendered, 2);
+  assert.equal(codexFallbackRes.usedAtlas, false);
+  assert.equal(codexFallbackCanvas.ops.smoothing, false);
+  assert.equal(codexFallbackCanvas.ops.drawImage, 0);
+  assert.ok(codexFallbackCanvas.ops.fillRect >= 20);
 
   for (let p = 1; p <= 6; p += 1) {
     const dc = createMockCanvas(160, 160);
