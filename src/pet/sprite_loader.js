@@ -1086,6 +1086,18 @@
         uiPromptRebirth: null,
         uiCharacterMenuBg: null,
         uiSeedWidget: null,
+        itemsAtlas: null,
+        doorShop: null,
+        doorTreasure: null,
+        doorDice: null,
+        doorDoubleLock: null,
+        gridLocks: null,
+        restockMachine: null,
+        shopkeepers: null,
+        itemAltar: null,
+        questionMark: null,
+        diceRoomProps: null,
+        minimapIcons: null,
       };
 
       // 启动期一次性离屏烘焙的乳白 / 梅紫三件套缓存（运行期零逐像素计算）
@@ -1160,6 +1172,18 @@
         'uiPromptRebirth',
         'uiCharacterMenuBg',
         'uiSeedWidget',
+        'itemsAtlas',
+        'doorShop',
+        'doorTreasure',
+        'doorDice',
+        'doorDoubleLock',
+        'gridLocks',
+        'restockMachine',
+        'shopkeepers',
+        'itemAltar',
+        'questionMark',
+        'diceRoomProps',
+        'minimapIcons',
       ];
       const results = await Promise.all(
         keys.map((key) => (typeof urls[key] === 'string' && urls[key].length > 0 ? this._imageLoader(urls[key]) : null))

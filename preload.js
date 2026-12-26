@@ -45,6 +45,7 @@ const CHANNELS = Object.freeze({
   TOGGLE_HUD: 'baby-plum:toggle-hud',
   FORCE_THROUGH: 'baby-plum:force-through',
   WATCHDOG_CURSOR: 'baby-plum:watchdog-cursor',
+  WATCHDOG_READY: 'baby-plum:watchdog-ready',
   PARCHMENT_STATE: 'baby-plum:parchment-state',
   PARCHMENT_CLOSE: 'baby-plum:parchment-close',
   BASEMENT_GET_STATE: 'baby-plum:basement-get-state',
@@ -52,6 +53,8 @@ const CHANNELS = Object.freeze({
   BASEMENT_OPEN_SHOP: 'baby-plum:basement-open-shop',
   BASEMENT_BUY_SHOP_SLOT: 'baby-plum:basement-buy-shop-slot',
   BASEMENT_RESTOCK_SHOP: 'baby-plum:basement-restock-shop',
+  BASEMENT_COLLECT_RESTOCK_DROP: 'baby-plum:basement-collect-restock-drop',
+  BASEMENT_REFRESH_COOLDOWNS: 'baby-plum:basement-refresh-cooldowns',
   BASEMENT_OPEN_TREASURE: 'baby-plum:basement-open-treasure',
   BASEMENT_CLAIM_TREASURE: 'baby-plum:basement-claim-treasure',
   BASEMENT_CLOSE_TREASURE: 'baby-plum:basement-close-treasure',
@@ -413,6 +416,13 @@ const babyPlumApi = Object.freeze({
   },
 
   /**
+   * 渲染层完成 WATCHDOG_CURSOR 订阅后通知主进程重置 THROUGH 去重坐标并补发一次同步，防止启动加载期丢包导致穿透卡死。
+   */
+  notifyWatchdogReady() {
+    ipcRenderer.send(CHANNELS.WATCHDOG_READY);
+  },
+
+  /**
    * 同步小羊皮纸显隐与宠物当前命中圆给主进程（仅展开期间启用轻量纯只读外部点击检测）。
    * @param {{ visible: boolean, pet?: { x: number, y: number, hitRadius: number } | null }} state
    */
@@ -481,10 +491,31 @@ const babyPlumApi = Object.freeze({
   },
 
   /**
-   * 使用商店补货机（5¢ 重生成全套 6 格）。
+   * 使用商店补货机（随机投币 1–5¢ 重生成全套 6 格）。
    */
   restockBasementShop() {
     return ipcRenderer.invoke(CHANNELS.BASEMENT_RESTOCK_SHOP);
+  },
+
+  /**
+   * 拾取商店补货机炸毁散落在地的硬币（单枚 dropId 或 'all'/null 一键拾取）。
+   * @param {string|null} [dropId]
+   */
+  collectShopRestockDrop(dropId = null) {
+    const safeId =
+      dropId === null || dropId === undefined || dropId === ''
+        ? 'all'
+        : typeof dropId === 'string'
+        ? dropId.slice(0, 32)
+        : 'all';
+    return ipcRenderer.invoke(CHANNELS.BASEMENT_COLLECT_RESTOCK_DROP, safeId);
+  },
+
+  /**
+   * 一键立即刷新补货机残骸/冷却与宝箱房冷却。
+   */
+  refreshBasementCooldowns() {
+    return ipcRenderer.invoke(CHANNELS.BASEMENT_REFRESH_COOLDOWNS);
   },
 
   /**

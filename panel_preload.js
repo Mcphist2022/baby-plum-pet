@@ -23,6 +23,20 @@ const PANEL_CHANNELS = Object.freeze({
   PANEL_STATE_UPDATE: 'baby-plum:panel-state-update',
   PANEL_COMMAND: 'baby-plum:panel-command',
   PANEL_HIDE: 'baby-plum:panel-hide',
+  BASEMENT_GET_STATE: 'baby-plum:basement-get-state',
+  BASEMENT_GET_CATALOG_META: 'baby-plum:basement-get-catalog-meta',
+  BASEMENT_OPEN_SHOP: 'baby-plum:basement-open-shop',
+  BASEMENT_BUY_SHOP_SLOT: 'baby-plum:basement-buy-shop-slot',
+  BASEMENT_RESTOCK_SHOP: 'baby-plum:basement-restock-shop',
+  BASEMENT_COLLECT_RESTOCK_DROP: 'baby-plum:basement-collect-restock-drop',
+  BASEMENT_REFRESH_COOLDOWNS: 'baby-plum:basement-refresh-cooldowns',
+  BASEMENT_OPEN_TREASURE: 'baby-plum:basement-open-treasure',
+  BASEMENT_CLAIM_TREASURE: 'baby-plum:basement-claim-treasure',
+  BASEMENT_CLOSE_TREASURE: 'baby-plum:basement-close-treasure',
+  BASEMENT_OPEN_DICE: 'baby-plum:basement-open-dice',
+  BASEMENT_TRIGGER_DICE: 'baby-plum:basement-trigger-dice',
+  BASEMENT_CLOSE_DICE: 'baby-plum:basement-close-dice',
+  BASEMENT_QUERY_COLLECTION: 'baby-plum:basement-query-collection',
 });
 
 const ALLOWED_COMMANDS = new Set([
@@ -88,6 +102,92 @@ const babyPlumPanelApi = Object.freeze({
 
   onStateUpdate(callback) {
     return subscribe(PANEL_CHANNELS.PANEL_STATE_UPDATE, callback);
+  },
+
+  getBasementState() {
+    return ipcRenderer.invoke(PANEL_CHANNELS.BASEMENT_GET_STATE);
+  },
+
+  getItemCatalogMeta() {
+    return ipcRenderer.invoke(PANEL_CHANNELS.BASEMENT_GET_CATALOG_META);
+  },
+
+  openBasementShop() {
+    return ipcRenderer.invoke(PANEL_CHANNELS.BASEMENT_OPEN_SHOP);
+  },
+
+  buyShopSlot(slotIndex) {
+    const idx = Number(slotIndex);
+    if (!Number.isSafeInteger(idx) || idx < 0 || idx > 5) {
+      return Promise.resolve({ ok: false, reason: 'invalid_slot' });
+    }
+    return ipcRenderer.invoke(PANEL_CHANNELS.BASEMENT_BUY_SHOP_SLOT, idx);
+  },
+
+  restockBasementShop() {
+    return ipcRenderer.invoke(PANEL_CHANNELS.BASEMENT_RESTOCK_SHOP);
+  },
+
+  collectShopRestockDrop(dropId = null) {
+    const safeId =
+      dropId === null || dropId === undefined || dropId === ''
+        ? 'all'
+        : typeof dropId === 'string'
+        ? dropId.slice(0, 32)
+        : 'all';
+    return ipcRenderer.invoke(PANEL_CHANNELS.BASEMENT_COLLECT_RESTOCK_DROP, safeId);
+  },
+
+  refreshBasementCooldowns() {
+    return ipcRenderer.invoke(PANEL_CHANNELS.BASEMENT_REFRESH_COOLDOWNS);
+  },
+
+  openTreasureRoom() {
+    return ipcRenderer.invoke(PANEL_CHANNELS.BASEMENT_OPEN_TREASURE);
+  },
+
+  claimTreasureItem() {
+    return ipcRenderer.invoke(PANEL_CHANNELS.BASEMENT_CLAIM_TREASURE);
+  },
+
+  closeTreasureRoom(options) {
+    const force = Boolean(options && typeof options === 'object' && options.force);
+    return ipcRenderer.invoke(PANEL_CHANNELS.BASEMENT_CLOSE_TREASURE, { force });
+  },
+
+  openDiceRoom() {
+    return ipcRenderer.invoke(PANEL_CHANNELS.BASEMENT_OPEN_DICE);
+  },
+
+  triggerDiceRoom() {
+    return ipcRenderer.invoke(PANEL_CHANNELS.BASEMENT_TRIGGER_DICE);
+  },
+
+  closeDiceRoom(options) {
+    const force = Boolean(options && typeof options === 'object' && options.force);
+    return ipcRenderer.invoke(PANEL_CHANNELS.BASEMENT_CLOSE_DICE, { force });
+  },
+
+  queryBasementCollection(filters) {
+    const safeFilters = {};
+    if (filters && typeof filters === 'object') {
+      if (filters.status === 'all' || filters.status === 'collected' || filters.status === 'uncollected') {
+        safeFilters.status = filters.status;
+      }
+      if (
+        filters.quality === 'all' ||
+        (Number.isSafeInteger(filters.quality) && filters.quality >= 0 && filters.quality <= 4)
+      ) {
+        safeFilters.quality = filters.quality;
+      }
+      if (typeof filters.featuredOnly === 'boolean') {
+        safeFilters.featuredOnly = filters.featuredOnly;
+      }
+      if (typeof filters.search === 'string') {
+        safeFilters.search = filters.search.slice(0, 64);
+      }
+    }
+    return ipcRenderer.invoke(PANEL_CHANNELS.BASEMENT_QUERY_COLLECTION, safeFilters);
   },
 });
 

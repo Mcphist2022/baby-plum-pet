@@ -28,7 +28,9 @@ function loadBridgeClientInSandbox(overrides = {}) {
   const timers = { timeouts: [], intervals: [], clearedTimeouts: [], clearedIntervals: [] };
   let nextTimerId = 1;
   const docListeners = new Map();
+  const winListeners = new Map();
   const debugLogs = [];
+  const warnLogs = [];
   const errorLogs = [];
 
   const sandbox = {
@@ -37,6 +39,13 @@ function loadBridgeClientInSandbox(overrides = {}) {
         load(spec) {
           registered = spec;
         },
+      },
+      addEventListener(ev, fn) {
+        if (!winListeners.has(ev)) winListeners.set(ev, new Set());
+        winListeners.get(ev).add(fn);
+      },
+      removeEventListener(ev, fn) {
+        if (winListeners.has(ev)) winListeners.get(ev).delete(fn);
       },
     },
     document: {
@@ -52,6 +61,9 @@ function loadBridgeClientInSandbox(overrides = {}) {
     console: {
       debug(...args) {
         debugLogs.push(args.join(' '));
+      },
+      warn(...args) {
+        warnLogs.push(args.join(' '));
       },
       error(...args) {
         errorLogs.push(args.join(' '));
@@ -80,7 +92,7 @@ function loadBridgeClientInSandbox(overrides = {}) {
   vm.runInNewContext(clientSrc, sandbox, { filename: 'client.js' });
   assert.ok(registered && typeof registered.factory === 'function', 'client.js must call __ModuleLoader__.load');
   const plugin = registered.factory();
-  return { registered, plugin, timers, docListeners, debugLogs, errorLogs, sandbox };
+  return { registered, plugin, timers, docListeners, winListeners, debugLogs, warnLogs, errorLogs, sandbox };
 }
 
 test('DSH-Bridge-1 回环 CORS 白名单与 OPTIONS 预检（允许 127.0.0.1/localhost，拒绝公网 Origin 且不回传 ACAO）', async () => {
@@ -293,17 +305,18 @@ test('DSH-Bridge-3 buildSanitizedPushPayload 白名单脱敏、生命周期推�
     }
   }
 
-  const { registered, plugin, timers, docListeners, debugLogs, errorLogs, sandbox } = loadBridgeClientInSandbox({
-    Date: FakeDate,
-    fetch: async (url, init) => {
-      fetchCalls.push({ url, init });
-      if (failFetch) throw new Error('ECONNREFUSED');
-      return { ok: true, status: 200 };
-    },
-  });
+  const { registered, plugin, timers, docListeners, winListeners, debugLogs, warnLogs, errorLogs, sandbox } =
+    loadBridgeClientInSandbox({
+      Date: FakeDate,
+      fetch: async (url, init) => {
+        fetchCalls.push({ url, init });
+        if (failFetch) throw new Error('ECONNREFUSED');
+        return { ok: true, status: 200 };
+      },
+    });
 
   assert.equal(registered.id, '@local/baby-plum-balance-bridge');
-  assert.deepEqual([...plugin.inject], ['remote', 'locale']);
+  assert.deepEqual([...plugin.inject], ['remote', 'remote.account', 'locale']);
 
   // 1. 纯函数 buildSanitizedPushPayload 严格白名单脱敏（兼容 result.value 与 detail 两种入参）
   const dirtyBalanceValue = {
@@ -346,11 +359,12 @@ test('DSH-Bridge-3 buildSanitizedPushPayload 白名单脱敏、生命周期推�
   const serverValidated = validateAndSanitizeDshPushPayload(sanitized, fakeNow);
   assert.ok(serverValidated && serverValidated.wallets.length === 2);
 
-  // 非 ready / 非法入参返回 null
+  // 非 ready / 空钱包 / 非法入参返回 null（禁止推送空钱包覆盖服务端有效余额）
   assert.equal(plugin.buildSanitizedPushPayload({ status: 'unavailable' }, fakeNow), null);
+  assert.equal(plugin.buildSanitizedPushPayload({ status: 'ready', wallets: [] }, fakeNow), null);
   assert.equal(plugin.buildSanitizedPushPayload(null, fakeNow), null);
 
-  // 2. apply(ctx) 启动延迟 3s、3 分钟轮询、visibilitychange >60s 补推、静默降级、effect 卸载清理
+  // 2. apply(ctx) 启动延迟 3s、成功后 3 分钟调度、失败 18s 短重试、visibilitychange/focus 补推、console.warn 与卸载清理
   let capturedMeta = null;
   let cleanupFn = null;
   const mockCtx = {
@@ -374,11 +388,10 @@ test('DSH-Bridge-3 buildSanitizedPushPayload 白名单脱敏、生命周期推�
   plugin.apply(mockCtx);
   assert.equal(timers.timeouts.length, 1);
   assert.equal(timers.timeouts[0].delay, 3000);
-  assert.equal(timers.intervals.length, 1);
-  assert.equal(timers.intervals[0].delay, 3 * 60 * 1000);
   assert.equal(docListeners.get('visibilitychange').size, 1);
+  assert.equal(winListeners.get('focus').size, 1);
 
-  // 触发首次 3s 推送
+  // 触发首次 3s 推送 -> 成功后切回 3 分钟周期
   timers.timeouts[0].fn();
   await new Promise((r) => setImmediate(r));
   assert.equal(fetchCalls.length, 1);
@@ -387,6 +400,7 @@ test('DSH-Bridge-3 buildSanitizedPushPayload 白名单脱敏、生命周期推�
   assert.equal(capturedMeta.locale, 'zh-CN');
   assert.equal(typeof capturedMeta.timezoneOffsetSeconds, 'number');
   assert.equal(JSON.parse(fetchCalls[0].init.body).wallets[0].balance, '18.50');
+  assert.equal(timers.timeouts[timers.timeouts.length - 1].delay, 3 * 60 * 1000);
 
   // visibilitychange 距上次成功 <60s -> 不重复推送
   const onVis = [...docListeners.get('visibilitychange')][0];
@@ -402,22 +416,165 @@ test('DSH-Bridge-3 buildSanitizedPushPayload 白名单脱敏、生命周期推�
   await new Promise((r) => setImmediate(r));
   assert.equal(fetchCalls.length, 2);
 
-  // 桌宠离线静默降级：连续失败 2 次仅记 1 行 console.debug，0 行 console.error
+  // 桌宠离线：切为 18s 短间隔重试（15-20s），关键失败走 console.warn（0 行 console.error）
   failFetch = true;
-  const debugBeforeOffline = debugLogs.length;
-  timers.intervals[0].fn();
+  const warnBeforeOffline = warnLogs.length;
+  timers.timeouts[timers.timeouts.length - 1].fn();
   await new Promise((r) => setImmediate(r));
-  timers.intervals[0].fn();
-  await new Promise((r) => setImmediate(r));
+  const retryDelay = timers.timeouts[timers.timeouts.length - 1].delay;
+  assert.ok(retryDelay >= 15000 && retryDelay <= 20000, `expected 15-20s retry delay, got ${retryDelay}`);
+  assert.equal(warnLogs.length, warnBeforeOffline + 1);
   assert.equal(errorLogs.length, 0);
-  assert.equal(debugLogs.length, debugBeforeOffline + 1);
 
-  // 插件卸载：完整清理两个定时器与 visibilitychange 监听
+  // 失败态窗口重新聚焦 -> 立即补推（无需等 60s），成功后恢复 3 分钟周期
+  failFetch = false;
+  const onFocus = [...winListeners.get('focus')][0];
+  onFocus();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(fetchCalls.length, 4);
+  assert.equal(timers.timeouts[timers.timeouts.length - 1].delay, 3 * 60 * 1000);
+
+  // 插件卸载：完整清理定时器与 visibilitychange/focus 监听
   assert.equal(typeof cleanupFn, 'function');
+  const latestTimerId = timers.timeouts[timers.timeouts.length - 1].id;
   cleanupFn();
-  assert.deepEqual(timers.clearedTimeouts, [timers.timeouts[0].id]);
-  assert.deepEqual(timers.clearedIntervals, [timers.intervals[0].id]);
+  assert.ok(timers.clearedTimeouts.includes(latestTimerId));
   assert.equal(docListeners.get('visibilitychange').size, 0);
+  assert.equal(winListeners.get('focus').size, 0);
+  assert.ok(debugLogs.length >= 1);
+
+  // 3. ctx.remote.account getter 抛异常时必须在 try/catch 内安全吞掉（零未捕获 rejection）
+  const throwingEnv = loadBridgeClientInSandbox({ Date: FakeDate });
+  let throwCleanup = null;
+  throwingEnv.plugin.apply({
+    remote: {
+      get account() {
+        throw new Error('remote.account not ready');
+      },
+    },
+    effect(fn) {
+      throwCleanup = fn();
+    },
+  });
+  throwingEnv.timers.timeouts[0].fn();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(throwingEnv.errorLogs.length, 0);
+  assert.equal(throwingEnv.warnLogs.length, 1);
+  if (throwCleanup) throwCleanup();
+});
+
+test('DSH-Bridge-5 agent_quota 缓存 10 分钟硬 TTL、防空 wallets 覆盖、写盘失败告警与 balance_infos 解析兜底', async () => {
+  const {
+    DSH_MAX_CACHE_TTL_MS,
+    parseDeepSeekBalancePayload,
+    writeDshSnapshotAtomic,
+  } = require('../src/services/agent_quota.js');
+
+  assert.equal(DSH_MAX_CACHE_TTL_MS, 10 * 60 * 1000);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'baby-plum-dsh-ttl-'));
+  const cachePath = path.join(tmpDir, 'dsh_quota_cache.json');
+  let nowMs = 1790005000000;
+
+  try {
+    const svc = new AgentQuotaService({
+      homedir: tmpDir,
+      dshCachePath: cachePath,
+      now: () => nowMs,
+      isPidAlive: () => false,
+      listProcessNames: async () => ({
+        names: new Set(['deepseek harness.exe']),
+        pidsByName: new Map(),
+      }),
+    });
+
+    // 1. 写入有效余额后，拒绝 status='ready' 的空 wallets: [] 覆盖已有有效余额
+    assert.equal(
+      svc.ingestDshPush(
+        {
+          schema: 1,
+          ts: nowMs,
+          status: 'ready',
+          wallets: [{ currency: 'CNY', balance: '66.66' }],
+          bonusWallets: [],
+        },
+        nowMs
+      ).ok,
+      true
+    );
+    const emptyReject = svc.ingestDshPush(
+      {
+        schema: 1,
+        ts: nowMs + 1000,
+        status: 'ready',
+        wallets: [],
+        bonusWallets: [],
+      },
+      nowMs + 1000
+    );
+    assert.equal(emptyReject.ok, false);
+    assert.equal(emptyReject.statusCode, 400);
+    assert.equal(svc.getDshState().wallets[0].balance, '66.66');
+
+    // 2. 即使 DSH 进程存活，超过 10 分钟最大 TTL 后绝不再展示历史假余额
+    nowMs += 9 * 60 * 1000;
+    const withinTtl = await svc.getActiveAgents({ force: true });
+    assert.equal(withinTtl.agents.length, 1);
+    assert.equal(withinTtl.agents[0].lines[0].valueText, 'CNY 66.66');
+
+    nowMs += 2 * 60 * 1000; // 总计 11 分钟 > 10 分钟 TTL
+    const expired = await svc.getActiveAgents({ force: true });
+    assert.deepEqual(expired.agents, [], 'cache past 10m TTL must NOT display stale balance even if DSH process is alive');
+
+    // 3. writeDshSnapshotAtomic 失败时记录 console.warn，不静默吞错
+    const origWarn = console.warn;
+    const capturedWarns = [];
+    console.warn = (...args) => capturedWarns.push(args.join(' '));
+    try {
+      const okWrite = writeDshSnapshotAtomic(
+        {
+          mkdirSync() {},
+          writeFileSync() {
+            throw new Error('disk full');
+          },
+          renameSync() {},
+          unlinkSync() {},
+        },
+        cachePath,
+        { schema: 1, ts: nowMs, receivedAt: nowMs, status: 'ready', wallets: [], bonusWallets: [] }
+      );
+      assert.equal(okWrite, false);
+      assert.ok(capturedWarns.some((w) => w.includes('disk full')));
+    } finally {
+      console.warn = origWarn;
+    }
+
+    // 4. parseDeepSeekBalancePayload 完整支持 balance_infos / total_balance / granted_balance / topped_up_balance
+    const parsedInfos = parseDeepSeekBalancePayload({
+      is_available: true,
+      balance_infos: [
+        {
+          currency: 'CNY',
+          total_balance: '18.50',
+          granted_balance: '2.00',
+          topped_up_balance: '16.50',
+        },
+      ],
+    });
+    assert.ok(parsedInfos && parsedInfos.id === 'deepseek');
+    assert.deepEqual(parsedInfos.lines, [
+      { label: '当前余额', pct: null, valueText: 'CNY 16.50 (+2.00)', resetText: '' },
+    ]);
+
+    const parsedTotalOnly = parseDeepSeekBalancePayload({
+      currency: 'USD',
+      total_balance: '12.00',
+      granted_balance: '0.00',
+    });
+    assert.ok(parsedTotalOnly && parsedTotalOnly.lines[0].valueText === 'USD 12.00');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test('DSH-Bridge-4 install_to_dsh.ps1 干跑(-WhatIf)、幂等挂载、自动备份与无痕卸载（隔离临时目录）', () => {

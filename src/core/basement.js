@@ -36,9 +36,32 @@
   const SHOP_ITEM_PRICE = 15;
   const SHOP_HALF_PRICE = 7;
   const SHOP_KEY_PRICE = 5;
-  const SHOP_RESTOCK_COST = 5;
+  const SHOP_RESTOCK_MIN_COST = 1;
+  const SHOP_RESTOCK_MAX_COST = 5;
+  const SHOP_RESTOCK_COST = SHOP_RESTOCK_MAX_COST;
+  const SHOPKEEPER_VARIANT_COUNT = 12;
+  const TREASURE_COOLDOWN_MS = 3 * 60 * 1000;
+  const SHOP_RESTOCK_REFRESH_MS = 3 * 60 * 1000;
 
   const SHOP_RESTOCK_BREAK_RATES = Object.freeze([0, 0, 0.15, 0.3, 0.5]);
+  const SHOP_RESTOCK_DROP_TIERS = Object.freeze({
+    A: Object.freeze({ id: 'A', label: '2~5枚铜币', weight: 1 }),
+    B: Object.freeze({ id: 'B', label: '1枚铜币+1枚镍币', weight: 1 }),
+    C: Object.freeze({ id: 'C', label: '2枚银币', weight: 1 }),
+  });
+  const SHOP_DROP_COIN_VALUES = Object.freeze({
+    penny: 1,
+    nickel: 5,
+    dime: 10,
+  });
+  // 商店 278×256 地面安全散落锚点（避开 6 件商品位与左上角「入口」按钮，围绕补货机残骸与地板边缘分布）
+  const SHOP_DROP_SCATTER_ANCHORS = Object.freeze([
+    Object.freeze({ x: 20, y: 78 }),
+    Object.freeze({ x: 76, y: 62 }),
+    Object.freeze({ x: 124, y: 102 }),
+    Object.freeze({ x: 12, y: 118 }),
+    Object.freeze({ x: 234, y: 108 }),
+  ]);
   const DEEP_POCKETS_FEATURED_WEIGHT = 8;
   const UNCOLLECTED_ITEM_WEIGHT = 5;
   const COLLECTED_ITEM_WEIGHT = 1;
@@ -96,8 +119,12 @@
     shop_slots: Object.freeze([]),
     shop_restock_count: 0,
     shop_restock_broken: false,
+    shop_restock_last_ts: 0,
+    shop_restock_drops: Object.freeze([]),
     shop_pending_half_price: false,
+    shopkeeper_variant: 0,
     free_treasure_open: false,
+    treasure_last_open_ts: 0,
     treasure_room: null,
     dice_room: null,
     last_dice_result: null,
@@ -161,6 +188,20 @@
     return { ids: next, isNew: true };
   }
 
+  function sanitizeShopkeeperVariant(value) {
+    const num = Number(value);
+    if (!Number.isFinite(num)) return 0;
+    const floored = Math.floor(num);
+    if (floored < 0 || floored >= SHOPKEEPER_VARIANT_COUNT) {
+      return ((floored % SHOPKEEPER_VARIANT_COUNT) + SHOPKEEPER_VARIANT_COUNT) % SHOPKEEPER_VARIANT_COUNT;
+    }
+    return floored;
+  }
+
+  function pickShopkeeperVariant(rng) {
+    return Math.min(SHOPKEEPER_VARIANT_COUNT - 1, Math.max(0, Math.floor(rng() * SHOPKEEPER_VARIANT_COUNT)));
+  }
+
   function sanitizeShopSlot(rawSlot, expectedIndex) {
     if (!isPlainObject(rawSlot)) return null;
     const isKeySlot = expectedIndex === SHOP_KEY_SLOT_INDEX || rawSlot.kind === 'key';
@@ -169,6 +210,7 @@
         index: SHOP_KEY_SLOT_INDEX,
         kind: 'key',
         featured: false,
+        empty: false,
         itemId: null,
         price:
           typeof rawSlot.price === 'number' && Number.isFinite(rawSlot.price) && rawSlot.price > 0
@@ -177,6 +219,21 @@
         originalPrice: SHOP_KEY_PRICE,
         discounted: false,
         sold: Boolean(rawSlot.sold),
+      };
+    }
+
+    // 槽 0 允许在特殊池全部收集完毕后直接置空（empty: true, itemId: null, sold: false）
+    if (expectedIndex === SHOP_FEATURED_SLOT_INDEX && (rawSlot.empty === true || rawSlot.itemId === null)) {
+      return {
+        index: SHOP_FEATURED_SLOT_INDEX,
+        kind: 'item',
+        featured: true,
+        empty: true,
+        itemId: null,
+        price: 0,
+        originalPrice: SHOP_ITEM_PRICE,
+        discounted: false,
+        sold: false,
       };
     }
 
@@ -194,6 +251,7 @@
       index: expectedIndex,
       kind: 'item',
       featured: expectedIndex === SHOP_FEATURED_SLOT_INDEX,
+      empty: false,
       itemId,
       price,
       originalPrice,
@@ -210,7 +268,12 @@
       const slot = sanitizeShopSlot(rawSlots[i], i);
       if (!slot) return [];
       if (i < SHOP_KEY_SLOT_INDEX) {
-        if (slot.kind !== 'item' || seenItems.has(slot.itemId)) return [];
+        if (slot.kind !== 'item') return [];
+        if (slot.empty && i === SHOP_FEATURED_SLOT_INDEX) {
+          normalized.push(slot);
+          continue;
+        }
+        if (slot.empty || !Number.isSafeInteger(slot.itemId) || seenItems.has(slot.itemId)) return [];
         seenItems.add(slot.itemId);
       } else if (slot.kind !== 'key') {
         return [];
@@ -270,11 +333,85 @@
     };
   }
 
+  function sanitizeShopRestockDrops(rawDrops) {
+    if (!Array.isArray(rawDrops)) return [];
+    const out = [];
+    const seen = new Set();
+    for (let i = 0; i < rawDrops.length && out.length < 8; i += 1) {
+      const d = rawDrops[i];
+      if (!isPlainObject(d)) continue;
+      const kind = d.kind === 'dime' || d.kind === 'nickel' ? d.kind : d.kind === 'penny' ? 'penny' : null;
+      if (!kind) continue;
+      const id = typeof d.id === 'string' && d.id.trim().length > 0 ? d.id.trim().slice(0, 32) : `drop-${i}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const value = SHOP_DROP_COIN_VALUES[kind];
+      const anchor = SHOP_DROP_SCATTER_ANCHORS[out.length % SHOP_DROP_SCATTER_ANCHORS.length];
+      const x = Number.isFinite(d.x) ? Math.min(246, Math.max(4, Math.round(d.x))) : anchor.x;
+      const y = Number.isFinite(d.y) ? Math.min(224, Math.max(54, Math.round(d.y))) : anchor.y;
+      out.push({
+        id,
+        kind,
+        value,
+        x,
+        y,
+        collected: Boolean(d.collected),
+      });
+    }
+    return out;
+  }
+
+  function rollRestockExplosionDrops(rng, options = {}) {
+    const customWeights = options && isPlainObject(options.dropTierWeights) ? options.dropTierWeights : null;
+    const tierEntries = ['A', 'B', 'C'].map((tierId) => {
+      const w =
+        customWeights && typeof customWeights[tierId] === 'number' && Number.isFinite(customWeights[tierId])
+          ? Math.max(0, customWeights[tierId])
+          : SHOP_RESTOCK_DROP_TIERS[tierId].weight;
+      return { item: tierId, weight: w };
+    });
+    const tier = pickWeighted(tierEntries, rng) || 'A';
+
+    const kinds = [];
+    if (tier === 'A') {
+      const count = 2 + Math.floor(rng() * 4); // 2~5 枚铜币
+      for (let i = 0; i < count; i += 1) kinds.push('penny');
+    } else if (tier === 'B') {
+      kinds.push('penny', 'nickel');
+    } else {
+      kinds.push('dime', 'dime');
+    }
+
+    const drops = kinds.map((kind, idx) => {
+      const anchor = SHOP_DROP_SCATTER_ANCHORS[idx % SHOP_DROP_SCATTER_ANCHORS.length];
+      const jx = Math.round((rng() - 0.5) * 8);
+      const jy = Math.round((rng() - 0.5) * 6);
+      return {
+        id: `drop-${idx}`,
+        kind,
+        value: SHOP_DROP_COIN_VALUES[kind],
+        x: Math.min(246, Math.max(4, anchor.x + jx)),
+        y: Math.min(224, Math.max(54, anchor.y + jy)),
+        collected: false,
+      };
+    });
+
+    return { tier, drops };
+  }
+
   function sanitizeBasementState(raw) {
     const src = isPlainObject(raw) ? raw : {};
     const restockCount =
       typeof src.shop_restock_count === 'number' && Number.isFinite(src.shop_restock_count) && src.shop_restock_count >= 0
         ? Math.floor(src.shop_restock_count)
+        : 0;
+    const restockLastTs =
+      typeof src.shop_restock_last_ts === 'number' && Number.isFinite(src.shop_restock_last_ts) && src.shop_restock_last_ts >= 0
+        ? Math.floor(src.shop_restock_last_ts)
+        : 0;
+    const treasureLastOpenTs =
+      typeof src.treasure_last_open_ts === 'number' && Number.isFinite(src.treasure_last_open_ts) && src.treasure_last_open_ts >= 0
+        ? Math.floor(src.treasure_last_open_ts)
         : 0;
     return {
       collected_item_ids: sanitizeCollectedIds(src.collected_item_ids),
@@ -283,8 +420,12 @@
       shop_slots: sanitizeShopSlots(src.shop_slots),
       shop_restock_count: restockCount,
       shop_restock_broken: Boolean(src.shop_restock_broken),
+      shop_restock_last_ts: restockLastTs,
+      shop_restock_drops: sanitizeShopRestockDrops(src.shop_restock_drops),
       shop_pending_half_price: Boolean(src.shop_pending_half_price),
+      shopkeeper_variant: sanitizeShopkeeperVariant(src.shopkeeper_variant),
       free_treasure_open: Boolean(src.free_treasure_open),
+      treasure_last_open_ts: treasureLastOpenTs,
       treasure_room: sanitizeTreasureRoom(src.treasure_room),
       dice_room: sanitizeDiceRoom(src.dice_room),
       last_dice_result: sanitizeLastDiceResult(src.last_dice_result),
@@ -338,9 +479,67 @@
     return sanitized;
   }
 
+  function getTreasureCooldownRemainingMs(basement, nowMs) {
+    const cur = sanitizeBasementState(basement);
+    if (cur.treasure_room && cur.treasure_room.unlocked && !cur.treasure_room.claimed) {
+      return 0;
+    }
+    if (!cur.treasure_last_open_ts || cur.treasure_last_open_ts <= 0) {
+      return 0;
+    }
+    const safeNow = typeof nowMs === 'number' && Number.isFinite(nowMs) ? Math.floor(nowMs) : Date.now();
+    if (safeNow < cur.treasure_last_open_ts) {
+      return 0;
+    }
+    const elapsed = safeNow - cur.treasure_last_open_ts;
+    if (elapsed >= TREASURE_COOLDOWN_MS) {
+      return 0;
+    }
+    return TREASURE_COOLDOWN_MS - elapsed;
+  }
+
+  function getShopRestockCooldownRemainingMs(basement, nowMs) {
+    const cur = sanitizeBasementState(basement);
+    if (!cur.shop_restock_broken || !cur.shop_restock_last_ts || cur.shop_restock_last_ts <= 0) {
+      return 0;
+    }
+    const safeNow = typeof nowMs === 'number' && Number.isFinite(nowMs) ? Math.floor(nowMs) : Date.now();
+    if (safeNow < cur.shop_restock_last_ts) {
+      return 0;
+    }
+    const elapsed = safeNow - cur.shop_restock_last_ts;
+    if (elapsed >= SHOP_RESTOCK_REFRESH_MS) {
+      return 0;
+    }
+    return SHOP_RESTOCK_REFRESH_MS - elapsed;
+  }
+
   /**
-   * 跨自然日自愈：
+   * 一键立即刷新补货机（清除炸毁残骸、补货计数、冷却时间戳与残留掉落物）与宝箱房冷却。
+   */
+  function forceRefreshCooldowns(basementInput, options = {}) {
+    const nowMs = resolveNowMs(options);
+    const { basement: cur } = refreshBasementForDate(basementInput, { nowMs });
+    const next = Object.assign({}, cur, {
+      shop_restock_broken: false,
+      shop_restock_count: 0,
+      shop_restock_last_ts: 0,
+      shop_restock_drops: [],
+      treasure_last_open_ts: 0,
+    });
+    return {
+      ok: true,
+      reason: 'cooldowns_refreshed',
+      basement: next,
+      message: '已刷新补货机与宝箱房',
+    };
+  }
+
+  /**
+   * 跨自然日自愈 & 补货机 3 分钟自动刷新恢复：
    *   - 商店仅当天常开，跨自然日自动恢复锁定、清空旧货架、自动修复炸毁的补货机并归零补货计数。
+   *   - 只要距 shop_restock_last_ts 已满 3 分钟（180000ms），无论补货机当前是否已炸毁，
+   *     均自动重置为一台全新的完好补货机（broken=false, count=0, last_ts=0, drops=[]）。
    *   - 不影响已收集图鉴、未领取宝箱房、未触发骰子房与免钥匙宝箱资格。
    */
   function refreshBasementForDate(basement, options = {}) {
@@ -350,79 +549,77 @@
 
     const shopDateStale = Boolean(cur.shop_date && cur.shop_date !== today);
     const unlockStale = Boolean(cur.shop_unlocked_date && cur.shop_unlocked_date !== today);
+    const crossedDay = Boolean(shopDateStale || unlockStale);
 
-    if (!shopDateStale && !unlockStale) {
-      return { basement: cur, today, crossedDay: false };
+    let next = cur;
+    if (crossedDay) {
+      next = Object.assign({}, next, {
+        shop_unlocked_date: cur.shop_unlocked_date === today ? today : '',
+        shop_date: shopDateStale ? '' : cur.shop_date,
+        shop_slots: shopDateStale || unlockStale ? [] : cur.shop_slots,
+        shop_restock_count: 0,
+        shop_restock_broken: false,
+        shop_restock_last_ts: 0,
+        shop_restock_drops: [],
+        shop_pending_half_price: shopDateStale ? false : cur.shop_pending_half_price,
+      });
     }
 
-    const next = Object.assign({}, cur, {
-      shop_unlocked_date: cur.shop_unlocked_date === today ? today : '',
-      shop_date: shopDateStale ? '' : cur.shop_date,
-      shop_slots: shopDateStale || unlockStale ? [] : cur.shop_slots,
-      shop_restock_count: 0,
-      shop_restock_broken: false,
-      shop_pending_half_price: shopDateStale ? false : cur.shop_pending_half_price,
-    });
-    return { basement: next, today, crossedDay: true };
+    const restockRefreshed = Boolean(
+      next.shop_restock_last_ts > 0 &&
+        nowMs >= next.shop_restock_last_ts &&
+        nowMs - next.shop_restock_last_ts >= SHOP_RESTOCK_REFRESH_MS
+    );
+    if (restockRefreshed) {
+      next = Object.assign({}, next, {
+        shop_restock_broken: false,
+        shop_restock_count: 0,
+        shop_restock_last_ts: 0,
+        shop_restock_drops: [],
+      });
+    }
+
+    return { basement: next, today, crossedDay, restockRefreshed };
   }
 
-  function pickFeaturedSlotItem(catalog, collectedSet, rng, options = {}) {
-    const allItems = catalog.items;
-    const featuredItems = catalog.featuredCompatiblePool;
+  /**
+   * 槽 0 专属抽取：严格仅从 SPECIAL_ITEM_POOL 中抽取尚未收集的道具；
+   * 若特殊池内全部道具已收集完毕，直接返回 null（槽 0 置空），严禁塞入普通池道具替代！
+   */
+  function pickSpecialSlotItem(catalog, collectedSet, rng, options = {}) {
+    const specialItems = Array.isArray(catalog.specialItemPool)
+      ? catalog.specialItemPool
+      : catalog.items.filter((it) => itemCatalog.SPECIAL_ITEM_POOL.includes(it.id));
+
+    const uncollectedSpecial = specialItems.filter((it) => !collectedSet.has(it.id));
+    if (uncollectedSpecial.length === 0) {
+      return null;
+    }
 
     if (options.guaranteeFeaturedQ34) {
-      const tiers = [
-        featuredItems.filter((it) => it.quality >= 3 && !collectedSet.has(it.id)),
-        featuredItems.filter((it) => it.quality >= 3),
-        featuredItems.filter((it) => !collectedSet.has(it.id)),
-        allItems.filter((it) => it.quality >= 3 && !collectedSet.has(it.id)),
-        featuredItems,
-        allItems,
-      ];
-      for (let i = 0; i < tiers.length; i += 1) {
-        if (tiers[i].length > 0) {
-          return pickWeighted(
-            tiers[i].map((item) => ({ item, weight: 1 })),
-            rng
-          );
-        }
+      const highQualitySpecial = uncollectedSpecial.filter((it) => it.quality >= 3);
+      if (highQualitySpecial.length > 0) {
+        return pickWeighted(
+          highQualitySpecial.map((item) => ({ item, weight: 1 })),
+          rng
+        );
       }
-      return allItems[0] || null;
     }
 
-    const uncollectedFeatured = featuredItems.filter((it) => !collectedSet.has(it.id));
-    if (uncollectedFeatured.length > 0) {
-      return pickWeighted(
-        uncollectedFeatured.map((item) => ({
-          item,
-          weight: item.id === DEEP_POCKETS_ITEM_ID ? DEEP_POCKETS_FEATURED_WEIGHT : 1,
-        })),
-        rng
-      );
-    }
-
-    // 兼容特色池全收集后，回落至 721 未收集池
-    const uncollectedAll = allItems.filter((it) => !collectedSet.has(it.id));
-    if (uncollectedAll.length > 0) {
-      return pickWeighted(
-        uncollectedAll.map((item) => ({ item, weight: 1 })),
-        rng
-      );
-    }
-
-    // 全图鉴集齐后回落至兼容特色池
-    const fallbackPool = featuredItems.length > 0 ? featuredItems : allItems;
     return pickWeighted(
-      fallbackPool.map((item) => ({ item, weight: 1 })),
+      uncollectedSpecial.map((item) => ({
+        item,
+        weight: item.id === DEEP_POCKETS_ITEM_ID ? DEEP_POCKETS_FEATURED_WEIGHT : 1,
+      })),
       rng
     );
   }
 
   /**
-   * 生成 3×2 六格商店货架：
-   *   - 格 0（左上角）：兼容特色池（未收集优先，未拥有 #416 深口袋给予额外高权重；全收后回落 721 未收集池）
-   *   - 格 1–4：721 全道具池随机抽取（同架 5 件道具 ID 严禁重复，未收集加权）
-   *   - 格 5（右下角）：固定 5¢ 钥匙
+   * 生成商店六格货架（独立特殊池与普通池彻底分离）：
+   *   - 槽 0（中排左 · 特殊道具位）：只从 SPECIAL_ITEM_POOL 抽取尚未收集项；全部收集后直接置空（empty: true, itemId: null, sold: false）
+   *   - 槽 1–4（下排 4 格 · 随机普通道具）：只从 NORMAL_ITEM_POOL 不重样随机抽取（未收集加权）
+   *   - 槽 5（中排右 · 固定钥匙位）：固定 5¢ 钥匙
    */
   function generateShopSlots(catalogInput, collectedIds, options = {}) {
     const catalog = ensureCatalog(catalogInput);
@@ -434,8 +631,8 @@
     const usedIds = new Set();
     const slots = [];
 
-    // 格 0：兼容特色位
-    const slot0Item = pickFeaturedSlotItem(catalog, collectedSet, rng, {
+    // 槽 0：独立特殊池位（特殊池买空则直接置空，严禁普通池替代）
+    const slot0Item = pickSpecialSlotItem(catalog, collectedSet, rng, {
       guaranteeFeaturedQ34: Boolean(options.guaranteeFeaturedQ34),
     });
     if (slot0Item) {
@@ -444,17 +641,34 @@
         index: SHOP_FEATURED_SLOT_INDEX,
         kind: 'item',
         featured: true,
+        empty: false,
         itemId: slot0Item.id,
         price: itemPrice,
         originalPrice: SHOP_ITEM_PRICE,
         discounted: halfPrice,
         sold: false,
       });
+    } else {
+      slots.push({
+        index: SHOP_FEATURED_SLOT_INDEX,
+        kind: 'item',
+        featured: true,
+        empty: true,
+        itemId: null,
+        price: 0,
+        originalPrice: SHOP_ITEM_PRICE,
+        discounted: false,
+        sold: false,
+      });
     }
 
-    // 格 1–4：721 全道具池不重复抽取
+    // 槽 1–4：严格只从 NORMAL_ITEM_POOL 随机抽取 4 件（同架不重、未收集优先）
+    const normalPool = Array.isArray(catalog.normalItemPool)
+      ? catalog.normalItemPool
+      : catalog.items.filter((it) => !itemCatalog.SPECIAL_ITEM_POOL.includes(it.id));
+
     for (let idx = 1; idx < SHOP_KEY_SLOT_INDEX; idx += 1) {
-      const candidates = catalog.items.filter((it) => !usedIds.has(it.id));
+      const candidates = normalPool.filter((it) => !usedIds.has(it.id));
       const picked = pickWeighted(
         candidates.map((item) => ({
           item,
@@ -468,6 +682,7 @@
         index: idx,
         kind: 'item',
         featured: false,
+        empty: false,
         itemId: picked.id,
         price: itemPrice,
         originalPrice: SHOP_ITEM_PRICE,
@@ -476,11 +691,12 @@
       });
     }
 
-    // 格 5：固定右下角钥匙（5¢）
+    // 槽 5：中排右固定钥匙（5¢）
     slots.push({
       index: SHOP_KEY_SLOT_INDEX,
       kind: 'key',
       featured: false,
+      empty: false,
       itemId: null,
       price: SHOP_KEY_PRICE,
       originalPrice: SHOP_KEY_PRICE,
@@ -503,14 +719,16 @@
     if (curBasement.shop_unlocked_date === today) {
       let nextBasement = curBasement;
       if (curBasement.shop_slots.length !== SHOP_SLOT_COUNT) {
+        const rng = createSafeRng(options);
         const slots = generateShopSlots(catalog, curBasement.collected_item_ids, {
-          rng: options.rng,
+          rng,
           halfPrice: curBasement.shop_pending_half_price,
         });
         nextBasement = Object.assign({}, curBasement, {
           shop_date: today,
           shop_slots: slots,
           shop_pending_half_price: false,
+          shopkeeper_variant: pickShopkeeperVariant(rng),
         });
       }
       return {
@@ -541,11 +759,12 @@
       };
     }
 
+    const rng = createSafeRng(options);
     const reuseTodayShelf = curBasement.shop_date === today && curBasement.shop_slots.length === SHOP_SLOT_COUNT;
     const slots = reuseTodayShelf
       ? curBasement.shop_slots
       : generateShopSlots(catalog, curBasement.collected_item_ids, {
-          rng: options.rng,
+          rng,
           halfPrice: curBasement.shop_pending_half_price,
         });
 
@@ -554,6 +773,7 @@
       shop_date: today,
       shop_slots: slots,
       shop_pending_half_price: false,
+      shopkeeper_variant: reuseTodayShelf ? curBasement.shopkeeper_variant : pickShopkeeperVariant(rng),
     });
 
     return {
@@ -598,6 +818,16 @@
     }
 
     const slot = curBasement.shop_slots[idx];
+    if (slot.empty || (slot.kind === 'item' && slot.itemId === null)) {
+      return {
+        ok: false,
+        reason: 'slot_empty',
+        slotIndex: idx,
+        economy: curEconomy,
+        basement: curBasement,
+        message: '该货架位置已空',
+      };
+    }
     if (slot.sold) {
       return {
         ok: false,
@@ -705,7 +935,10 @@
   }
 
   /**
-   * 商店补货机（5¢ 重生成全套 6 格，前 2 次 0% 炸机，第 3/4/5+ 次 15%/30%/50% 炸机）。
+   * 商店补货机：
+   *   - 每次点击随机扣除 1–5¢（金币为 0 时拦截；金币 1–4¢ 时扣除 1 到当前余量之间的随机值）；
+   *   - 按原有递增概率判定炸机（0%/0%/15%/30%/50%）；
+   *   - 刷新货架并在未炸时随机刷新商店店长雕像索引（shopkeeper_variant: 0..11）。
    */
   function restockShop(economyInput, basementInput, catalogInput, options = {}) {
     const catalog = ensureCatalog(catalogInput);
@@ -734,7 +967,24 @@
       };
     }
 
-    const payRes = economyCore.spendCoins(curEconomy, SHOP_RESTOCK_COST, {
+    if (curEconomy.coins < SHOP_RESTOCK_MIN_COST) {
+      return {
+        ok: false,
+        reason: 'insufficient_coins',
+        cost: SHOP_RESTOCK_MIN_COST,
+        economy: curEconomy,
+        basement: curBasement,
+        message: '金币不足（补货至少需要 1¢）',
+      };
+    }
+
+    const maxAffordable = Math.min(SHOP_RESTOCK_MAX_COST, curEconomy.coins);
+    const restockCost = Math.min(
+      maxAffordable,
+      Math.max(SHOP_RESTOCK_MIN_COST, Math.floor(rng() * maxAffordable) + 1)
+    );
+
+    const payRes = economyCore.spendCoins(curEconomy, restockCost, {
       nowMs,
       config: options.economyConfig,
     });
@@ -742,10 +992,10 @@
       return {
         ok: false,
         reason: 'insufficient_coins',
-        cost: SHOP_RESTOCK_COST,
+        cost: restockCost,
         economy: curEconomy,
         basement: curBasement,
-        message: `金币不足（补货需要 ${SHOP_RESTOCK_COST}¢，当前 ${curEconomy.coins}¢）`,
+        message: `金币不足（需要 ${restockCost}¢，当前 ${curEconomy.coins}¢）`,
       };
     }
 
@@ -756,27 +1006,137 @@
       halfPrice: false,
     });
     const exploded = breakChance > 0 && rng() < breakChance;
+    const nextShopkeeperVariant = exploded
+      ? curBasement.shopkeeper_variant
+      : pickShopkeeperVariant(rng);
+    const rolledExplosion = exploded ? rollRestockExplosionDrops(rng, options) : null;
 
     const nextBasement = Object.assign({}, curBasement, {
       shop_date: today,
       shop_slots: slots,
       shop_restock_count: nextRestockCount,
       shop_restock_broken: exploded,
+      shop_restock_last_ts: nowMs,
+      shop_restock_drops: rolledExplosion ? rolledExplosion.drops : curBasement.shop_restock_drops,
       shop_pending_half_price: false,
+      shopkeeper_variant: nextShopkeeperVariant,
     });
 
     return {
       ok: true,
       reason: exploded ? 'restocked_and_broken' : 'restocked',
-      spentCoins: SHOP_RESTOCK_COST,
+      spentCoins: restockCost,
       restockCount: nextRestockCount,
       breakChance,
       exploded,
+      dropTier: rolledExplosion ? rolledExplosion.tier : null,
+      explosionDrops: rolledExplosion ? rolledExplosion.drops : [],
+      shopkeeperVariant: nextShopkeeperVariant,
       economy: payRes.economy,
       basement: nextBasement,
       message: exploded
-        ? `花费 ${SHOP_RESTOCK_COST}¢ 完成补货，但补货机冒烟炸毁了！`
-        : `花费 ${SHOP_RESTOCK_COST}¢ 补货成功（今日第 ${nextRestockCount} 次）`,
+        ? `花费 ${restockCost}¢ 补货，补货机炸毁了！`
+        : `花费 ${restockCost}¢ 补货成功`,
+    };
+  }
+
+  /**
+   * 拾取商店补货机炸毁后散落在地的硬币（支持单枚 dropId 或一键拾取 dropId='all'/null）。
+   * 严格走 economyCore.addCoins 上限（has_deep_pockets ? 999 : 99）与 total_coins_earned 累计；
+   * 若当前硬币已达上限则拦截返回 { ok: false, reason: 'coin_cap_reached' }，保留地上硬币不吞币。
+   */
+  function collectShopRestockDrop(economyInput, basementInput, dropId = null, options = {}) {
+    const nowMs = resolveNowMs(options);
+    const { basement: curBasement } = refreshBasementForDate(basementInput, { nowMs });
+    const curEconomy = syncEconomyWithCollection(economyInput, curBasement.collected_item_ids, options);
+
+    const activeDrops = curBasement.shop_restock_drops.filter((d) => !d.collected);
+    if (activeDrops.length === 0) {
+      return {
+        ok: false,
+        reason: 'no_drops',
+        added: 0,
+        pocketAdded: 0,
+        collectedCount: 0,
+        economy: curEconomy,
+        basement: curBasement,
+        message: '地上没有可拾取的硬币',
+      };
+    }
+
+    const collectAll = dropId === null || dropId === undefined || dropId === '' || dropId === 'all';
+    const targets = collectAll ? activeDrops : activeDrops.filter((d) => d.id === String(dropId));
+    if (targets.length === 0) {
+      return {
+        ok: false,
+        reason: 'drop_not_found',
+        added: 0,
+        pocketAdded: 0,
+        collectedCount: 0,
+        economy: curEconomy,
+        basement: curBasement,
+        message: '该枚硬币已被拾取',
+      };
+    }
+
+    const coinCap =
+      typeof economyCore.getCoinCap === 'function'
+        ? economyCore.getCoinCap(curEconomy)
+        : curEconomy.has_deep_pockets
+        ? 999
+        : 99;
+    if (curEconomy.coins >= coinCap) {
+      return {
+        ok: false,
+        reason: 'coin_cap_reached',
+        coinCap,
+        added: 0,
+        pocketAdded: 0,
+        collectedCount: 0,
+        economy: curEconomy,
+        basement: curBasement,
+        message: `硬币已达上限（${coinCap}¢）`,
+      };
+    }
+
+    const totalValue = targets.reduce((sum, d) => sum + d.value, 0);
+    const addRes = economyCore.addCoins(curEconomy, totalValue, {
+      nowMs,
+      config: options.economyConfig,
+    });
+    if (!addRes.ok) {
+      return {
+        ok: false,
+        reason: 'add_coins_failed',
+        added: 0,
+        pocketAdded: 0,
+        collectedCount: 0,
+        economy: curEconomy,
+        basement: curBasement,
+        message: '拾取硬币失败',
+      };
+    }
+
+    const pickedIdSet = new Set(targets.map((d) => d.id));
+    const nextDrops = curBasement.shop_restock_drops.map((d) =>
+      pickedIdSet.has(d.id) ? Object.assign({}, d, { collected: true }) : d
+    );
+    const nextBasement = Object.assign({}, curBasement, {
+      shop_restock_drops: nextDrops,
+    });
+
+    return {
+      ok: true,
+      reason: collectAll ? 'collected_all_drops' : 'collected_drop',
+      added: addRes.added,
+      pocketAdded: addRes.pocketAdded,
+      coinCap: addRes.coinCap,
+      collectedCount: targets.length,
+      collectedIds: Array.from(pickedIdSet),
+      remainingCount: nextDrops.filter((d) => !d.collected).length,
+      economy: addRes.economy,
+      basement: nextBasement,
+      message: `拾取硬币 +${addRes.pocketAdded}¢`,
     };
   }
 
@@ -811,6 +1171,21 @@
         economy: curEconomy,
         basement: curBasement,
         message: '宝箱房门已打开，点击底座问号揭晓道具吧',
+      };
+    }
+
+    const cooldownRemainingMs = getTreasureCooldownRemainingMs(curBasement, nowMs);
+    if (cooldownRemainingMs > 0) {
+      const remainMin = Math.max(1, Math.ceil(cooldownRemainingMs / 60000));
+      return {
+        ok: false,
+        reason: 'cooldown',
+        remainingMs: cooldownRemainingMs,
+        keysSpent: 0,
+        freeOpenUsed: false,
+        economy: curEconomy,
+        basement: curBasement,
+        message: `宝箱房冷却中（剩余 ${remainMin} 分钟）`,
       };
     }
 
@@ -859,6 +1234,7 @@
 
     const nextBasement = Object.assign({}, curBasement, {
       free_treasure_open: nextFreeFlag,
+      treasure_last_open_ts: nowMs,
       treasure_room: {
         unlocked: true,
         itemId: picked.id,
@@ -919,6 +1295,7 @@
 
     const nextBasement = Object.assign({}, curBasement, {
       collected_item_ids: nextCollected,
+      treasure_last_open_ts: nowMs,
       treasure_room: {
         unlocked: true,
         itemId,
@@ -1138,9 +1515,12 @@
       });
       restockRepaired = true;
       shopRefreshed = true;
-      const featuredItem = slots[0] ? itemCatalog.getItemById(catalog, slots[0].itemId) : null;
+      const featuredItem =
+        slots[0] && !slots[0].empty && slots[0].itemId !== null
+          ? itemCatalog.getItemById(catalog, slots[0].itemId)
+          : null;
       summary = featuredItem
-        ? `补货机已修复并免费刷新商店，格 0 保底高品兼容道具「${featuredItem.name_zh}」(Q${featuredItem.quality})！`
+        ? `补货机已修复并免费刷新商店，格 0 保底高品道具「${featuredItem.name_zh}」(Q${featuredItem.quality})！`
         : '补货机已修复并免费刷新商店！';
     } else if (pips === 4) {
       const collectedSet = new Set(nextBasement.collected_item_ids);
@@ -1155,6 +1535,7 @@
       nextBasement = Object.assign({}, nextBasement, {
         shop_restock_broken: false,
         shop_restock_count: 0,
+        shop_restock_last_ts: 0,
         free_treasure_open: true,
       });
       restockRepaired = true;
@@ -1344,10 +1725,14 @@
     const slotsView = shopUnlockedToday
       ? basement.shop_slots.map((slot) => {
           if (slot.kind === 'key') {
-            return Object.assign({}, slot, { item: null });
+            return Object.assign({}, slot, { empty: false, item: null });
+          }
+          if (slot.empty || slot.itemId === null) {
+            return Object.assign({}, slot, { empty: true, itemId: null, item: null });
           }
           const item = itemCatalog.getItemById(catalog, slot.itemId);
           return Object.assign({}, slot, {
+            empty: false,
             item: item ? Object.assign({}, item, { collected: collectedSet.has(item.id) }) : null,
           });
         })
@@ -1389,6 +1774,8 @@
     }
 
     const collection = queryCollection(catalog, basement, { status: 'all' });
+    const treasureCooldownRemainingMs = getTreasureCooldownRemainingMs(basement, nowMs);
+    const restockRefreshRemainingMs = getShopRestockCooldownRemainingMs(basement, nowMs);
 
     return {
       today,
@@ -1399,14 +1786,26 @@
         openKeyCost: SHOP_OPEN_KEY_COST,
         slots: slotsView,
         restockCost: SHOP_RESTOCK_COST,
+        restockMinCost: SHOP_RESTOCK_MIN_COST,
+        restockMaxCost: SHOP_RESTOCK_MAX_COST,
         restockCount: basement.shop_restock_count,
         restockBroken: basement.shop_restock_broken,
+        restockLastTs: basement.shop_restock_last_ts,
+        restockRefreshMs: SHOP_RESTOCK_REFRESH_MS,
+        restockRefreshRemainingMs,
+        restockDrops: basement.shop_restock_drops
+          .filter((d) => !d.collected)
+          .map((d) => Object.assign({}, d)),
         nextRestockBreakChance: getRestockBreakChance(basement.shop_restock_count),
         pendingHalfPrice: basement.shop_pending_half_price,
+        shopkeeperVariant: basement.shopkeeper_variant,
       },
       treasure: {
         openKeyCost: basement.free_treasure_open ? 0 : TREASURE_OPEN_KEY_COST,
         freeOpenAvailable: basement.free_treasure_open,
+        cooldownMs: TREASURE_COOLDOWN_MS,
+        cooldownRemainingMs: treasureCooldownRemainingMs,
+        lastOpenTs: basement.treasure_last_open_ts,
         room: treasureView,
       },
       dice: {
@@ -1428,17 +1827,30 @@
     SHOP_ITEM_PRICE,
     SHOP_HALF_PRICE,
     SHOP_KEY_PRICE,
+    SHOP_RESTOCK_MIN_COST,
+    SHOP_RESTOCK_MAX_COST,
     SHOP_RESTOCK_COST,
+    SHOPKEEPER_VARIANT_COUNT,
+    TREASURE_COOLDOWN_MS,
+    SHOP_RESTOCK_REFRESH_MS,
     SHOP_RESTOCK_BREAK_RATES,
+    SHOP_RESTOCK_DROP_TIERS,
+    SHOP_DROP_COIN_VALUES,
+    SHOP_DROP_SCATTER_ANCHORS,
     DICE_FACE_META,
     DEFAULT_BASEMENT_STATE,
     sanitizeBasementState,
     getRestockBreakChance,
+    getTreasureCooldownRemainingMs,
+    getShopRestockCooldownRemainingMs,
+    forceRefreshCooldowns,
     refreshBasementForDate,
     generateShopSlots,
     openShop,
     buyShopSlot,
     restockShop,
+    rollRestockExplosionDrops,
+    collectShopRestockDrop,
     openTreasureRoom,
     revealAndClaimTreasure,
     closeTreasureRoom,

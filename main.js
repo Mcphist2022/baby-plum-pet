@@ -99,6 +99,7 @@ const CHANNELS = Object.freeze({
   TOGGLE_HUD: 'baby-plum:toggle-hud',
   FORCE_THROUGH: 'baby-plum:force-through',
   WATCHDOG_CURSOR: 'baby-plum:watchdog-cursor',
+  WATCHDOG_READY: 'baby-plum:watchdog-ready',
   PARCHMENT_STATE: 'baby-plum:parchment-state',
   PARCHMENT_CLOSE: 'baby-plum:parchment-close',
   BASEMENT_GET_STATE: 'baby-plum:basement-get-state',
@@ -106,6 +107,8 @@ const CHANNELS = Object.freeze({
   BASEMENT_OPEN_SHOP: 'baby-plum:basement-open-shop',
   BASEMENT_BUY_SHOP_SLOT: 'baby-plum:basement-buy-shop-slot',
   BASEMENT_RESTOCK_SHOP: 'baby-plum:basement-restock-shop',
+  BASEMENT_COLLECT_RESTOCK_DROP: 'baby-plum:basement-collect-restock-drop',
+  BASEMENT_REFRESH_COOLDOWNS: 'baby-plum:basement-refresh-cooldowns',
   BASEMENT_OPEN_TREASURE: 'baby-plum:basement-open-treasure',
   BASEMENT_CLAIM_TREASURE: 'baby-plum:basement-claim-treasure',
   BASEMENT_CLOSE_TREASURE: 'baby-plum:basement-close-treasure',
@@ -128,6 +131,9 @@ const CAPTURE_STALE_OUTSIDE_MS = 500;
 const CAPTURE_IDLE_RESYNC_MS = 1200;
 const DRAG_FALLBACK_TIMEOUT_MS = 8000;
 const PARCHMENT_POLL_INTERVAL_MS = 50;
+const WIN32_ASYNC_KEY_RETRY_COOLDOWN_MS = 500;
+const WIN32_PROCESS_QUERY_INFORMATION = 0x0400;
+const WIN32_ERROR_ACCESS_DENIED = 5;
 const VK_LBUTTON = 0x01;
 const VK_RBUTTON = 0x02;
 const VK_ESCAPE = 0x1b;
@@ -168,6 +174,15 @@ const UI_SFX_SLOTS = Object.freeze([
   'character_select_right',
   'beep',
 ]);
+const BASEMENT_SFX_SLOTS = Object.freeze([
+  'unlock',
+  'cash_register',
+  'coin_insert',
+  'explosion_strong1',
+  'smoke_01',
+  'powerup_1',
+  'd6_roll',
+]);
 
 const agentQuotaService = new AgentQuotaService();
 
@@ -177,6 +192,7 @@ let tray = null;
 let watchdogTimer = null;
 let throughPollTimer = null;
 let parchmentPollTimer = null;
+let panelBlurRecheckTimer = null;
 let quitFallbackTimer = null;
 let currentIgnoreMouse = true;
 let currentIgnoreForward = true;
@@ -196,12 +212,16 @@ let watchdogButtonUpTicks = 0;
 let sawPhysicalButtonDownInPress = false;
 let isParchmentVisible = false;
 let parchmentPetTarget = null;
+let parchmentKeyApiReady = false;
 let parchmentPrevLeftDown = false;
 let parchmentPrevRightDown = false;
 let parchmentPrevEscDown = false;
 let win32User32 = undefined;
+let win32Kernel32 = undefined;
 let win32GetAsyncKeyState = undefined;
+let win32AsyncKeyLastFailAt = 0;
 let win32WindowStyleApi = undefined;
+let win32UipiApi = undefined;
 let isContextMenuOpen = false;
 let isPanelOpen = false;
 let panelShownAt = 0;
@@ -279,7 +299,7 @@ function scanSfxBundleOnce(skillsConfig) {
     skillsConfig.sfx.slots.length > 0
       ? skillsConfig.sfx.slots.filter((s) => typeof s === 'string' && s.length > 0)
       : DEFAULT_SFX_SLOTS;
-  const slots = Array.from(new Set([...baseSlots, ...UI_SFX_SLOTS]));
+  const slots = Array.from(new Set([...baseSlots, ...UI_SFX_SLOTS, ...BASEMENT_SFX_SLOTS]));
 
   const sfx = {};
   for (let i = 0; i < slots.length; i += 1) {
@@ -287,6 +307,7 @@ function scanSfxBundleOnce(skillsConfig) {
     const candidates = [
       `assets/sfx/${slot}.wav`,
       `assets/raw/sfx/${slot}.wav`,
+      `assets/raw/rooms/sfx/${slot}.wav`,
       `assets/raw/shop/sfx/${slot}.wav`,
       `assets/raw/ui_theme/main_menu/sfx/${slot}.wav`,
     ];
@@ -405,6 +426,18 @@ function loadAssetBundleOnce() {
       uiPromptRebirth: relativeUrlIfExists('assets/raw/ui_theme/main_menu/prompt_rebirthdata.png'),
       uiCharacterMenuBg: relativeUrlIfExists('assets/raw/ui_theme/main_menu/charactermenubg.png'),
       uiSeedWidget: relativeUrlIfExists('assets/raw/ui_theme/main_menu/seedwidget.png'),
+      itemsAtlas: relativeUrlIfExists('assets/raw/items/items_atlas.png'),
+      doorShop: relativeUrlIfExists('assets/raw/rooms/doors/door_00_shopdoor.png'),
+      doorTreasure: relativeUrlIfExists('assets/raw/rooms/doors/door_02_treasureroomdoor.png'),
+      doorDice: relativeUrlIfExists('assets/raw/rooms/doors/door_00_diceroomdoor.png'),
+      doorDoubleLock: relativeUrlIfExists('assets/raw/rooms/doors/door_16_doublelock.png'),
+      gridLocks: relativeUrlIfExists('assets/raw/rooms/doors/grid_locks.png'),
+      restockMachine: relativeUrlIfExists('assets/raw/shop/restock_machine/slot_010_restockmachine.png'),
+      shopkeepers: relativeUrlIfExists('assets/raw/shop/shopkeeper/effect_000_shopkeepers.png'),
+      itemAltar: relativeUrlIfExists('assets/raw/items/pedestal/levelitem_001_itemaltar.png'),
+      questionMark: relativeUrlIfExists('assets/raw/items/pedestal/questionmark.png'),
+      diceRoomProps: relativeUrlIfExists('assets/raw/rooms/dice_room/diceroomprops.png'),
+      minimapIcons: relativeUrlIfExists('assets/raw/rooms/minimap/minimap_icons.png'),
     },
     sfx: scanSfxBundleOnce(skills),
     workArea: getRelativeWorkArea(),
@@ -749,7 +782,7 @@ function broadcastEconomyAndPanel(meta = {}) {
   const economyView = economyCore.buildEconomyView(cfg.economy, nowMs, getEconomyConfig());
   const basementView = basementCore.buildBasementView(cfg.basement, loadItemCatalogOnce(), { nowMs });
 
-  if (meta.message) {
+  if (meta.message && !meta.skipCareNotice) {
     latestCareNotice = {
       ok: meta.ok !== false,
       text: meta.message,
@@ -919,6 +952,7 @@ function executeBasementMutationInMain(mutatorFn) {
     ok: Boolean(res && res.ok),
     reason: res && res.reason ? res.reason : '',
     message: res && res.message ? res.message : '',
+    skipCareNotice: true,
   });
   return buildBasementActionResponse(res || { ok: false, reason: 'unknown_error' }, nowMs);
 }
@@ -1251,8 +1285,10 @@ function getSkinTrayIcon(skinId) {
 
 // ======================== Win32 纯只读物理按键状态检测与主窗口 ToolWindow 样式守护（koffi） ========================
 
-function getWin32User32() {
-  if (win32User32 !== undefined) return win32User32;
+function getWin32User32(options = null) {
+  const allowRetry = Boolean(options && options.retry);
+  if (win32User32 && win32User32 !== null) return win32User32;
+  if (win32User32 === null && !allowRetry) return null;
   if (process.platform !== 'win32') {
     win32User32 = null;
     return null;
@@ -1261,26 +1297,125 @@ function getWin32User32() {
     const koffi = require('koffi');
     win32User32 = koffi.load('user32.dll');
   } catch (error) {
-    console.warn('[main] 加载 user32.dll 失败，将安全降级:', error);
+    if (win32User32 === undefined) {
+      console.warn('[main] 加载 user32.dll 失败，将安全降级:', error);
+    }
     win32User32 = null;
   }
   return win32User32;
 }
 
-function getWin32AsyncKeyState() {
-  if (win32GetAsyncKeyState !== undefined) return win32GetAsyncKeyState;
-  const user32 = getWin32User32();
+function getWin32Kernel32() {
+  if (win32Kernel32 !== undefined) return win32Kernel32;
+  if (process.platform !== 'win32') {
+    win32Kernel32 = null;
+    return null;
+  }
+  try {
+    const koffi = require('koffi');
+    win32Kernel32 = koffi.load('kernel32.dll');
+  } catch (_error) {
+    win32Kernel32 = null;
+  }
+  return win32Kernel32;
+}
+
+function getWin32AsyncKeyState(options = null) {
+  if (typeof win32GetAsyncKeyState === 'function') return win32GetAsyncKeyState;
+  const allowRetry = Boolean(options && options.retry);
+  const nowMs = Date.now();
+  if (win32GetAsyncKeyState === null) {
+    if (!allowRetry && nowMs - win32AsyncKeyLastFailAt < WIN32_ASYNC_KEY_RETRY_COOLDOWN_MS) {
+      return null;
+    }
+    if (allowRetry && nowMs - win32AsyncKeyLastFailAt < WIN32_ASYNC_KEY_RETRY_COOLDOWN_MS) {
+      return null;
+    }
+  }
+  const user32 = getWin32User32({ retry: true });
   if (!user32) {
     win32GetAsyncKeyState = null;
+    win32AsyncKeyLastFailAt = nowMs;
     return null;
   }
   try {
     win32GetAsyncKeyState = user32.func('short __stdcall GetAsyncKeyState(int vKey)');
   } catch (error) {
-    console.warn('[main] 加载 user32.dll!GetAsyncKeyState 失败，将安全降级:', error);
+    if (win32GetAsyncKeyState === undefined) {
+      console.warn('[main] 加载 user32.dll!GetAsyncKeyState 失败，将安全降级:', error);
+    }
     win32GetAsyncKeyState = null;
+    win32AsyncKeyLastFailAt = nowMs;
   }
   return win32GetAsyncKeyState;
+}
+
+function getWin32UipiApi() {
+  if (win32UipiApi !== undefined) return win32UipiApi;
+  if (process.platform !== 'win32') {
+    win32UipiApi = null;
+    return null;
+  }
+  const user32 = getWin32User32();
+  const kernel32 = getWin32Kernel32();
+  if (!user32 || !kernel32) {
+    win32UipiApi = null;
+    return null;
+  }
+  try {
+    const getForegroundWindow = user32.func('uintptr_t __stdcall GetForegroundWindow()');
+    const getWindowThreadProcessId = user32.func(
+      'uint32 __stdcall GetWindowThreadProcessId(uintptr_t hWnd, _Out_ uint32 *lpdwProcessId)'
+    );
+    const openProcess = kernel32.func(
+      'uintptr_t __stdcall OpenProcess(uint32 dwDesiredAccess, bool bInheritHandle, uint32 dwProcessId)'
+    );
+    const closeHandle = kernel32.func('bool __stdcall CloseHandle(uintptr_t hObject)');
+    const getLastError = kernel32.func('uint32 __stdcall GetLastError()');
+    win32UipiApi = {
+      getForegroundWindow,
+      getWindowThreadProcessId,
+      openProcess,
+      closeHandle,
+      getLastError,
+    };
+  } catch (_error) {
+    win32UipiApi = null;
+  }
+  return win32UipiApi;
+}
+
+/**
+ * 判断当前前台窗口是否属于更高完整性（如管理员/任务管理器）进程，导致 UIPI 屏蔽 GetAsyncKeyState。
+ */
+function isForegroundWindowUipiProtected(deps = null) {
+  const platform = deps && typeof deps.platform === 'string' ? deps.platform : process.platform;
+  if (platform !== 'win32') return false;
+  const api = deps && 'uipiApi' in deps ? deps.uipiApi : getWin32UipiApi();
+  if (!api) return false;
+  const selfPid = deps && Number.isSafeInteger(deps.selfPid) ? deps.selfPid : process.pid;
+
+  try {
+    const hwnd = api.getForegroundWindow();
+    if (!hwnd || hwnd === 0 || hwnd === 0n) return false;
+    const pidOut = [0];
+    api.getWindowThreadProcessId(hwnd, pidOut);
+    const fgPid = Number(pidOut[0]);
+    if (!Number.isSafeInteger(fgPid) || fgPid <= 0 || fgPid === selfPid) return false;
+    const hProc = api.openProcess(WIN32_PROCESS_QUERY_INFORMATION, false, fgPid);
+    if (hProc && hProc !== 0 && hProc !== 0n) {
+      try {
+        api.closeHandle(hProc);
+      } catch (_closeErr) {
+        /* ignore */
+      }
+      return false;
+    }
+    const lastErr = typeof api.getLastError === 'function' ? Number(api.getLastError()) : WIN32_ERROR_ACCESS_DENIED;
+    return lastErr === WIN32_ERROR_ACCESS_DENIED;
+  } catch (_error) {
+    return false;
+  }
 }
 
 function getWin32WindowStyleApi() {
@@ -1389,87 +1524,218 @@ function stopParchmentOutsideClickMonitor() {
     clearInterval(parchmentPollTimer);
     parchmentPollTimer = null;
   }
+  parchmentKeyApiReady = false;
   parchmentPrevLeftDown = false;
   parchmentPrevRightDown = false;
   parchmentPrevEscDown = false;
 }
 
-function notifyParchmentClose(reason) {
+function notifyParchmentClose(reason, deps = null) {
+  if (deps && typeof deps === 'object') {
+    if (typeof deps.onCloseState === 'function') deps.onCloseState();
+    if (typeof deps.stopMonitor === 'function') deps.stopMonitor();
+    if (typeof deps.resetThroughPoll === 'function') deps.resetThroughPoll({ forceNextSync: true });
+    if (typeof deps.sendClose === 'function') {
+      deps.sendClose({ reason, timestamp: Date.now() });
+    }
+    if (typeof deps.pollThroughNow === 'function') deps.pollThroughNow();
+    return;
+  }
+
   isParchmentVisible = false;
   stopParchmentOutsideClickMonitor();
+  resetThroughPollState({ forceNextSync: true });
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send(CHANNELS.PARCHMENT_CLOSE, {
       reason,
       timestamp: Date.now(),
     });
   }
+  pollThroughCursorNow();
+}
+
+function runParchmentMonitorTick(monitorState, deps) {
+  if (!monitorState || !deps) return 'stopped';
+  if (!deps.isActive()) {
+    if (typeof deps.stop === 'function') deps.stop();
+    return 'stopped';
+  }
+
+  // 路径 5 根治：若首次获取 Win32 按键接口失败，周期轮询中持续允许重试，拿到接口后先采样清 0x0001 历史位
+  if (!monitorState.keyApiReady) {
+    const keyApi = typeof deps.getKeyApi === 'function' ? deps.getKeyApi({ retry: true }) : null;
+    if (!keyApi) {
+      return 'retry-pending';
+    }
+    monitorState.keyApiReady = true;
+    monitorState.prevLeftDown = (deps.readKeyState(VK_LBUTTON) & 0x8000) !== 0;
+    monitorState.prevRightDown = (deps.readKeyState(VK_RBUTTON) & 0x8000) !== 0;
+    monitorState.prevEscDown = (deps.readKeyState(VK_ESCAPE) & 0x8000) !== 0;
+    return 'initialized';
+  }
+
+  const leftState = deps.readKeyState(VK_LBUTTON);
+  const rightState = deps.readKeyState(VK_RBUTTON);
+  const escState = deps.readKeyState(VK_ESCAPE);
+
+  const leftDown = (leftState & 0x8000) !== 0;
+  const rightDown = (rightState & 0x8000) !== 0;
+  const escDown = (escState & 0x8000) !== 0;
+
+  // 同时捕获当前按下边沿（0x8000）与轮询间隔内的极短轻点（0x0001）
+  const leftPressedEdge =
+    (!monitorState.prevLeftDown && leftDown) || (!monitorState.prevLeftDown && (leftState & 0x0001) !== 0);
+  const rightPressedEdge =
+    (!monitorState.prevRightDown && rightDown) || (!monitorState.prevRightDown && (rightState & 0x0001) !== 0);
+  const escPressedEdge =
+    (!monitorState.prevEscDown && escDown) || (!monitorState.prevEscDown && (escState & 0x0001) !== 0);
+
+  monitorState.prevLeftDown = leftDown;
+  monitorState.prevRightDown = rightDown;
+  monitorState.prevEscDown = escDown;
+
+  if (escPressedEdge) {
+    deps.notifyClose('escape');
+    return 'closed-escape';
+  }
+
+  if (leftPressedEdge || rightPressedEdge) {
+    // 若本次物理按下已由主画布接管（例如拖拽、单击大坐、双击或长按桌宠），严禁误判为外部点击关闭羊皮纸
+    if (deps.isPetPressActive()) {
+      return 'ignored-pet-press';
+    }
+    try {
+      const point = deps.getRelativeCursor();
+      if (point && !deps.isPointInsidePet(point.x, point.y)) {
+        deps.notifyClose('outside-click');
+        return 'closed-outside';
+      }
+    } catch (_error) {
+      /* 单次坐标采样失败时忽略，下轮继续 */
+    }
+  }
+  return 'idle';
 }
 
 function startParchmentOutsideClickMonitor() {
   if (parchmentPollTimer !== null) return;
   if (!isParchmentVisible || isQuitting || !mainWindow || mainWindow.isDestroyed()) return;
-  if (!getWin32AsyncKeyState()) return;
 
-  // 采样一次以清掉展开前遗留的 0x0001 历史按压位，并记录当前按键态防止误触发
-  parchmentPrevLeftDown = (readWin32KeyState(VK_LBUTTON) & 0x8000) !== 0;
-  parchmentPrevRightDown = (readWin32KeyState(VK_RBUTTON) & 0x8000) !== 0;
-  parchmentPrevEscDown = (readWin32KeyState(VK_ESCAPE) & 0x8000) !== 0;
+  parchmentKeyApiReady = Boolean(getWin32AsyncKeyState({ retry: true }));
+  if (parchmentKeyApiReady) {
+    // 采样一次以清掉展开前遗留的 0x0001 历史按压位，并记录当前按键态防止误触发
+    parchmentPrevLeftDown = (readWin32KeyState(VK_LBUTTON) & 0x8000) !== 0;
+    parchmentPrevRightDown = (readWin32KeyState(VK_RBUTTON) & 0x8000) !== 0;
+    parchmentPrevEscDown = (readWin32KeyState(VK_ESCAPE) & 0x8000) !== 0;
+  } else {
+    parchmentPrevLeftDown = false;
+    parchmentPrevRightDown = false;
+    parchmentPrevEscDown = false;
+  }
 
   parchmentPollTimer = setInterval(() => {
-    if (!isParchmentVisible || isQuitting || !mainWindow || mainWindow.isDestroyed()) {
-      stopParchmentOutsideClickMonitor();
-      return;
-    }
-
-    const leftState = readWin32KeyState(VK_LBUTTON);
-    const rightState = readWin32KeyState(VK_RBUTTON);
-    const escState = readWin32KeyState(VK_ESCAPE);
-
-    const leftDown = (leftState & 0x8000) !== 0;
-    const rightDown = (rightState & 0x8000) !== 0;
-    const escDown = (escState & 0x8000) !== 0;
-
-    // 同时捕获当前按下边沿（0x8000）与轮询间隔内的极短轻点（0x0001）
-    const leftPressedEdge =
-      (!parchmentPrevLeftDown && leftDown) || (!parchmentPrevLeftDown && (leftState & 0x0001) !== 0);
-    const rightPressedEdge =
-      (!parchmentPrevRightDown && rightDown) || (!parchmentPrevRightDown && (rightState & 0x0001) !== 0);
-    const escPressedEdge =
-      (!parchmentPrevEscDown && escDown) || (!parchmentPrevEscDown && (escState & 0x0001) !== 0);
-
-    parchmentPrevLeftDown = leftDown;
-    parchmentPrevRightDown = rightDown;
-    parchmentPrevEscDown = escDown;
-
-    if (escPressedEdge) {
-      notifyParchmentClose('escape');
-      return;
-    }
-
-    if (leftPressedEdge || rightPressedEdge) {
-      // 若本次物理按下已由主画布接管（例如拖拽、单击大坐、双击或长按桌宠），严禁误判为外部点击关闭羊皮纸
-      if (isDraggingActive || Date.now() - lastPetPressAt < PARCHMENT_POLL_INTERVAL_MS * 2) {
-        return;
-      }
-      try {
+    const monitorState = {
+      keyApiReady: parchmentKeyApiReady,
+      prevLeftDown: parchmentPrevLeftDown,
+      prevRightDown: parchmentPrevRightDown,
+      prevEscDown: parchmentPrevEscDown,
+    };
+    runParchmentMonitorTick(monitorState, {
+      isActive: () => Boolean(isParchmentVisible && !isQuitting && mainWindow && !mainWindow.isDestroyed()),
+      stop: stopParchmentOutsideClickMonitor,
+      getKeyApi: (opts) => getWin32AsyncKeyState(opts),
+      readKeyState: readWin32KeyState,
+      isPetPressActive: () => Boolean(isDraggingActive || Date.now() - lastPetPressAt < PARCHMENT_POLL_INTERVAL_MS * 2),
+      getRelativeCursor: () => {
         const cursor = screen.getCursorScreenPoint();
         const bounds = mainWindow.getBounds();
-        const relX = cursor.x - bounds.x;
-        const relY = cursor.y - bounds.y;
-        if (!isPointInsideParchmentPet(relX, relY)) {
-          notifyParchmentClose('outside-click');
-        }
-      } catch (_error) {
-        /* 单次坐标采样失败时忽略，下轮继续 */
-      }
+        return { x: cursor.x - bounds.x, y: cursor.y - bounds.y };
+      },
+      isPointInsidePet: isPointInsideParchmentPet,
+      notifyClose: notifyParchmentClose,
+    });
+    if (parchmentPollTimer !== null) {
+      parchmentKeyApiReady = monitorState.keyApiReady;
+      parchmentPrevLeftDown = monitorState.prevLeftDown;
+      parchmentPrevRightDown = monitorState.prevRightDown;
+      parchmentPrevEscDown = monitorState.prevEscDown;
     }
   }, PARCHMENT_POLL_INTERVAL_MS);
 }
 
 // ======================== 穿透状态与防锁死看门狗（P0-P3 横向根治） ========================
 
+function clearPanelBlurRecheckTimer() {
+  if (panelBlurRecheckTimer !== null) {
+    clearTimeout(panelBlurRecheckTimer);
+    panelBlurRecheckTimer = null;
+  }
+}
+
+function isPanelOrDevToolsFocused(win) {
+  if (!win || (typeof win.isDestroyed === 'function' && win.isDestroyed())) return false;
+  if (typeof win.isFocused === 'function' && win.isFocused()) return true;
+  const wc = win.webContents;
+  if (wc && typeof wc.isDevToolsFocused === 'function' && wc.isDevToolsFocused()) return true;
+  return false;
+}
+
 /**
- * 面板可见性对账：若 isPanelOpen 为 true 但面板窗口已不存在/已销毁/实际不可见，立即自动复位防永锁。
+ * 路径 1 根治：panelWindow.on('blur') 处于 220ms 守卫期内时，严禁静默丢弃失焦事件；
+ * 改为按剩余时间 setTimeout(PANEL_BLUR_GUARD_MS - elapsed) 复查，到期仍可见且未聚焦（含 DevTools 未聚焦）立即隐藏。
+ */
+function handlePanelBlurEvent(deps = null) {
+  const quitting = deps && 'isQuitting' in deps ? Boolean(deps.isQuitting) : isQuitting;
+  const open = deps && 'isPanelOpen' in deps ? Boolean(deps.isPanelOpen) : isPanelOpen;
+  if (quitting || !open) return 'ignored';
+
+  const getWin = deps && typeof deps.getPanelWindow === 'function' ? deps.getPanelWindow : () => panelWindow;
+  const isStillOpen = deps && typeof deps.getIsPanelOpen === 'function' ? deps.getIsPanelOpen : () => isPanelOpen;
+  const isStillQuitting = deps && typeof deps.getIsQuitting === 'function' ? deps.getIsQuitting : () => isQuitting;
+  const shownAt = deps && Number.isFinite(deps.panelShownAt) ? deps.panelShownAt : panelShownAt;
+  const nowFn = deps && typeof deps.now === 'function' ? deps.now : () => Date.now();
+  const hideFn = deps && typeof deps.hidePanel === 'function' ? deps.hidePanel : hidePanelWindow;
+  const scheduleFn =
+    deps && typeof deps.schedule === 'function'
+      ? deps.schedule
+      : (delayMs, cb) => {
+          clearPanelBlurRecheckTimer();
+          panelBlurRecheckTimer = setTimeout(() => {
+            panelBlurRecheckTimer = null;
+            cb();
+          }, delayMs);
+        };
+
+  const elapsed = nowFn() - shownAt;
+  if (elapsed < PANEL_BLUR_GUARD_MS) {
+    const remaining = Math.max(1, Math.ceil(PANEL_BLUR_GUARD_MS - elapsed));
+    scheduleFn(remaining, () => {
+      if (isStillQuitting() || !isStillOpen()) return;
+      const curWin = getWin();
+      if (!curWin || (typeof curWin.isDestroyed === 'function' && curWin.isDestroyed())) {
+        hideFn('panel-blur');
+        return;
+      }
+      const visible = typeof curWin.isVisible !== 'function' || curWin.isVisible();
+      if (visible && !isPanelOrDevToolsFocused(curWin)) {
+        hideFn('panel-blur');
+      }
+    });
+    return 'scheduled';
+  }
+
+  const win = getWin();
+  if (!isPanelOrDevToolsFocused(win)) {
+    hideFn('panel-blur');
+    return 'hidden';
+  }
+  return 'focused';
+}
+
+/**
+ * 面板可见性对账：
+ *   1. 若 isPanelOpen 为 true 但面板窗口已不存在/已销毁/实际不可见，立即自动复位防永锁；
+ *   2. 守卫期（PANEL_BLUR_GUARD_MS）之后，若面板可见但未聚焦且 DevTools 未聚焦，兜底执行 hidePanelWindow('panel-reconcile')。
  */
 function reconcilePanelOpenState(stateOverride = null) {
   if (stateOverride && typeof stateOverride === 'object') {
@@ -1484,6 +1750,19 @@ function reconcilePanelOpenState(stateOverride = null) {
       stateOverride.isPanelOpen = false;
       return true;
     }
+    const nowMs = Number.isFinite(stateOverride.nowMs) ? stateOverride.nowMs : Date.now();
+    const shownAt = Number.isFinite(stateOverride.panelShownAt) ? stateOverride.panelShownAt : 0;
+    if (
+      typeof win.isFocused === 'function' &&
+      nowMs - shownAt >= PANEL_BLUR_GUARD_MS &&
+      !isPanelOrDevToolsFocused(win)
+    ) {
+      if (typeof stateOverride.hidePanel === 'function') {
+        stateOverride.hidePanel('panel-reconcile');
+      }
+      stateOverride.isPanelOpen = false;
+      return true;
+    }
     return false;
   }
 
@@ -1494,7 +1773,15 @@ function reconcilePanelOpenState(stateOverride = null) {
       panelWindow.isVisible()
   );
   if (!aliveAndVisible) {
+    clearPanelBlurRecheckTimer();
     isPanelOpen = false;
+    return true;
+  }
+  if (
+    Date.now() - panelShownAt >= PANEL_BLUR_GUARD_MS &&
+    !isPanelOrDevToolsFocused(panelWindow)
+  ) {
+    hidePanelWindow('panel-reconcile');
     return true;
   }
   return false;
@@ -1572,6 +1859,7 @@ function isPointInsideAnyHotZone(relX, relY, zones) {
  */
 function resolveWatchdogPhysicalButtonsDown(ctx) {
   if (!ctx || !ctx.hasAsyncKeyState) return null;
+  if (ctx.uipiBlinded) return null;
   if (ctx.isDraggingActive && !ctx.sawPhysicalButtonDownInPress) return null;
   return Boolean(ctx.anyPhysicalButtonDown);
 }
@@ -1581,20 +1869,23 @@ function resolveWatchdogPhysicalButtonsDown(ctx) {
  */
 function evaluateCaptureWatchdogTick(ctx) {
   const nowMs = Number.isFinite(ctx.nowMs) ? ctx.nowMs : Date.now();
+  const uipiBlinded = Boolean(ctx.uipiBlinded);
+  const canTrustKeyState = Boolean(ctx.hasAsyncKeyState && !uipiBlinded);
   const prevSawDown = Boolean(ctx.sawPhysicalButtonDownInPress);
   const nextSawDown = Boolean(
-    ctx.isDraggingActive && (prevSawDown || (ctx.hasAsyncKeyState && ctx.anyPhysicalButtonDown))
+    ctx.isDraggingActive && (prevSawDown || (canTrustKeyState && ctx.anyPhysicalButtonDown))
   );
   const reportedPhysicalButtonsDown = resolveWatchdogPhysicalButtonsDown({
     hasAsyncKeyState: Boolean(ctx.hasAsyncKeyState),
+    uipiBlinded,
     isDraggingActive: Boolean(ctx.isDraggingActive),
     sawPhysicalButtonDownInPress: nextSawDown,
     anyPhysicalButtonDown: Boolean(ctx.anyPhysicalButtonDown),
   });
 
   if (ctx.isDraggingActive) {
-    // 下降沿门禁：仅当 GetAsyncKeyState 可用且本次按压中确实观测到过按下边沿，才允许按 2 拍（200ms）判定物理松手
-    if (ctx.hasAsyncKeyState && nextSawDown) {
+    // 下降沿门禁：仅当 GetAsyncKeyState 可用、非 UIPI 致盲且本次按压中确实观测到过按下边沿，才允许按 2 拍（200ms）判定物理松手
+    if (canTrustKeyState && nextSawDown) {
       if (ctx.anyPhysicalButtonDown) {
         return {
           action: 'keep-drag',
@@ -1802,11 +2093,21 @@ function pollThroughCursorNow() {
   if (!currentIgnoreMouse || isContextMenuOpen || isPanelOpen) return false;
   try {
     const hasAsyncKeyState = Boolean(getWin32AsyncKeyState());
+    const uipiBlinded = hasAsyncKeyState ? isForegroundWindowUipiProtected() : false;
     const res = runThroughCursorPollTick(throughPollState, {
       getCursorScreenPoint: () => screen.getCursorScreenPoint(),
       getBounds: () => mainWindow.getBounds(),
       readPhysicalButtonsDown: () =>
-        hasAsyncKeyState ? isWin32KeyDown(VK_LBUTTON) || isWin32KeyDown(VK_RBUTTON) : null,
+        resolveWatchdogPhysicalButtonsDown({
+          hasAsyncKeyState,
+          uipiBlinded,
+          isDraggingActive,
+          sawPhysicalButtonDownInPress,
+          anyPhysicalButtonDown:
+            hasAsyncKeyState && !uipiBlinded
+              ? isWin32KeyDown(VK_LBUTTON) || isWin32KeyDown(VK_RBUTTON)
+              : false,
+        }),
       ensureToolWindow: () => ensureMainWindowToolWindowStyle(mainWindow),
       sendCursor: (payload) => {
         mainWindow.webContents.send(CHANNELS.WATCHDOG_CURSOR, payload);
@@ -1866,10 +2167,12 @@ function startCaptureWatchdog() {
 
     try {
       const hasAsyncKeyState = Boolean(getWin32AsyncKeyState());
-      const anyPhysicalButtonDown = hasAsyncKeyState
-        ? isWin32KeyDown(VK_LBUTTON) || isWin32KeyDown(VK_RBUTTON)
-        : false;
-      if (isDraggingActive && hasAsyncKeyState && anyPhysicalButtonDown) {
+      const uipiBlinded = hasAsyncKeyState ? isForegroundWindowUipiProtected() : false;
+      const anyPhysicalButtonDown =
+        hasAsyncKeyState && !uipiBlinded
+          ? isWin32KeyDown(VK_LBUTTON) || isWin32KeyDown(VK_RBUTTON)
+          : false;
+      if (isDraggingActive && hasAsyncKeyState && !uipiBlinded && anyPhysicalButtonDown) {
         sawPhysicalButtonDownInPress = true;
       }
 
@@ -1892,6 +2195,7 @@ function startCaptureWatchdog() {
         nowMs: Date.now(),
         isDraggingActive,
         hasAsyncKeyState,
+        uipiBlinded,
         anyPhysicalButtonDown,
         sawPhysicalButtonDownInPress,
         watchdogButtonUpTicks,
@@ -2182,10 +2486,12 @@ function createPanelWindow() {
 
   win.setAlwaysOnTop(true, 'screen-saver');
 
+  win.on('focus', () => {
+    clearPanelBlurRecheckTimer();
+  });
+
   win.on('blur', () => {
-    if (isQuitting || !isPanelOpen) return;
-    if (Date.now() - panelShownAt < PANEL_BLUR_GUARD_MS) return;
-    hidePanelWindow('panel-blur');
+    handlePanelBlurEvent();
   });
 
   win.on('close', (event) => {
@@ -2196,10 +2502,12 @@ function createPanelWindow() {
   });
 
   win.on('hide', () => {
+    clearPanelBlurRecheckTimer();
     isPanelOpen = false;
   });
 
   win.on('closed', () => {
+    clearPanelBlurRecheckTimer();
     isPanelOpen = false;
     panelWindow = null;
   });
@@ -2224,6 +2532,7 @@ function showPanelWindow(anchorInDisplay = null) {
 
   const pos = computePanelWindowPosition(effectiveAnchor);
 
+  clearPanelBlurRecheckTimer();
   isPanelOpen = true;
   panelShownAt = Date.now();
 
@@ -2266,6 +2575,7 @@ function openPanelWindow(anchorInDisplay = null) {
 }
 
 function hidePanelWindow(reason = 'panel-hide') {
+  clearPanelBlurRecheckTimer();
   const wasOpen = isPanelOpen;
   isPanelOpen = false;
 
@@ -2693,6 +3003,20 @@ function registerIpcHandlers() {
       basementCore.restockShop(economy, basement, catalog, { nowMs, economyConfig: getEconomyConfig() })
     )
   );
+  ipcMain.handle(CHANNELS.BASEMENT_COLLECT_RESTOCK_DROP, (_event, dropId) =>
+    executeBasementMutationInMain((economy, basement, _catalog, nowMs) =>
+      basementCore.collectShopRestockDrop(economy, basement, dropId, {
+        nowMs,
+        economyConfig: getEconomyConfig(),
+      })
+    )
+  );
+  ipcMain.handle(CHANNELS.BASEMENT_REFRESH_COOLDOWNS, () =>
+    executeBasementMutationInMain((economy, basement, _catalog, nowMs) => {
+      const res = basementCore.forceRefreshCooldowns(basement, { nowMs });
+      return Object.assign({}, res, { economy });
+    })
+  );
   ipcMain.handle(CHANNELS.BASEMENT_OPEN_TREASURE, () =>
     executeBasementMutationInMain((economy, basement, catalog, nowMs) =>
       basementCore.openTreasureRoom(economy, basement, catalog, { nowMs, economyConfig: getEconomyConfig() })
@@ -2753,6 +3077,11 @@ function registerIpcHandlers() {
     } else {
       stopParchmentOutsideClickMonitor();
     }
+  });
+
+  ipcMain.on(CHANNELS.WATCHDOG_READY, () => {
+    resetThroughPollState({ forceNextSync: true });
+    pollThroughCursorNow();
   });
 
   // 独立控制面板 IPC 通道
@@ -2854,6 +3183,7 @@ function cleanupResources() {
   stopCaptureWatchdog();
   stopThroughCursorPoll();
   stopParchmentOutsideClickMonitor();
+  clearPanelBlurRecheckTimer();
   stopDshLoopbackServer();
   isParchmentVisible = false;
   isContextMenuOpen = false;
@@ -3062,16 +3392,22 @@ module.exports = {
   CHANNELS,
   PANEL_WIDTH,
   PANEL_HEIGHT,
+  PANEL_BLUR_GUARD_MS,
   CAPTURE_STALE_OUTSIDE_MS,
   CAPTURE_IDLE_RESYNC_MS,
   DRAG_FALLBACK_TIMEOUT_MS,
   THROUGH_POLL_INTERVAL_MS,
   configureIsolatedUserDataPath,
   bootstrapSingleInstance,
+  isPanelOrDevToolsFocused,
+  handlePanelBlurEvent,
   reconcilePanelOpenState,
+  isForegroundWindowUipiProtected,
   resolveWatchdogPhysicalButtonsDown,
   evaluateCaptureWatchdogTick,
   runThroughCursorPollTick,
+  runParchmentMonitorTick,
+  notifyParchmentClose,
   handlePanelCommandPayload,
   popupNativeContextMenu,
   ensureMainWindowToolWindowStyle,

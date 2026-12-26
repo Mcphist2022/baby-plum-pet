@@ -1004,3 +1004,239 @@ test('Hardening-10 UIPI 致盲下降沿门禁：任务管理器前台 10 拍(100
   passThrough.forceThrough({ reason: 'done', notifyMain: false });
   assert.equal(passThrough.sendDragHeartbeat(), false);
 });
+
+test('Hardening-11 左键卡死 5 条路径全量根治（220ms 失焦复查 / null 死锁 / UIPI 门禁与边沿清锁 / 启动补发 / 羊皮纸重试）', () => {
+  const {
+    runRendererWatchdogTick,
+    NULL_RESYNC_CLEANUP_COUNT,
+    NULL_RESYNC_CLEANUP_MS,
+  } = require('../src/app.js');
+
+  // === 路径 1：panelWindow 220ms 守卫期内失焦改为剩余时间复查 + reconcilePanelOpenState 守卫期后未聚焦兜底 ===
+  let scheduledDelay = 0;
+  let scheduledCb = null;
+  const hiddenReasons = [];
+  let panelFocused = false;
+  let devToolsFocused = false;
+  let panelVisible = true;
+  const mockPanelWin = {
+    isDestroyed: () => false,
+    isVisible: () => panelVisible,
+    isFocused: () => panelFocused,
+    webContents: { isDevToolsFocused: () => devToolsFocused },
+  };
+
+  // 1a. 展示后 50ms 内失焦 -> 不得静默丢弃，必须按 220 - 50 = 170ms 安排复查
+  const blurOutcome = mainExports.handlePanelBlurEvent({
+    isQuitting: false,
+    isPanelOpen: true,
+    panelShownAt: 1000,
+    now: () => 1050,
+    getPanelWindow: () => mockPanelWin,
+    getIsPanelOpen: () => true,
+    getIsQuitting: () => false,
+    hidePanel: (reason) => hiddenReasons.push(reason),
+    schedule: (delay, cb) => {
+      scheduledDelay = delay;
+      scheduledCb = cb;
+    },
+  });
+  assert.equal(blurOutcome, 'scheduled');
+  assert.equal(scheduledDelay, mainExports.PANEL_BLUR_GUARD_MS - 50);
+  assert.equal(hiddenReasons.length, 0);
+
+  // 到期复查时若 DevTools 聚焦 -> 保持打开
+  devToolsFocused = true;
+  scheduledCb();
+  assert.equal(hiddenReasons.length, 0);
+
+  // 到期复查时面板与 DevTools 均未聚焦且仍可见 -> 立即 hidePanelWindow('panel-blur')
+  devToolsFocused = false;
+  panelFocused = false;
+  scheduledCb();
+  assert.deepEqual(hiddenReasons, ['panel-blur']);
+
+  // 1b. reconcilePanelOpenState：守卫期内不误关；守卫期后可见但未聚焦且 DevTools 未聚焦 -> 兜底 panel-reconcile
+  const recReasons = [];
+  const stateInGuard = {
+    isPanelOpen: true,
+    panelShownAt: 2000,
+    nowMs: 2100,
+    panelWindow: mockPanelWin,
+    hidePanel: (r) => recReasons.push(r),
+  };
+  assert.equal(mainExports.reconcilePanelOpenState(stateInGuard), false);
+  assert.equal(stateInGuard.isPanelOpen, true);
+
+  const stateAfterGuard = {
+    isPanelOpen: true,
+    panelShownAt: 2000,
+    nowMs: 2000 + mainExports.PANEL_BLUR_GUARD_MS + 10,
+    panelWindow: mockPanelWin,
+    hidePanel: (r) => recReasons.push(r),
+  };
+  assert.equal(mainExports.reconcilePanelOpenState(stateAfterGuard), true);
+  assert.equal(stateAfterGuard.isPanelOpen, false);
+  assert.deepEqual(recReasons, ['panel-reconcile']);
+
+  // === 路径 2：physicalButtonsDown=null + mainIgnoreMouse=true + hasAnyLock + resync 连续 2 次或 >500ms 主动脱困 + 200ms 渲染看门狗 ===
+  const passThrough2 = new PassThroughController({ setIgnoreMouseEvents() {} });
+  passThrough2.setPressLock(true);
+  let now2 = 5000;
+  const nullCleanups = [];
+  const onWatchdog2 = createWatchdogCursorHandler({
+    passThrough: passThrough2,
+    handlePointerCoordinates: () => {},
+    getLastPointerActivityAt: () => 5000,
+    now: () => now2,
+    onStaleLockCleanup: (reason, meta) => {
+      nullCleanups.push({ reason, meta });
+      passThrough2.resetLocksSilently(reason, { preserveSentDragging: false });
+      passThrough2.forceThrough({ reason, notifyMain: false });
+    },
+  });
+
+  // 第 1 次 null resync（< 500ms）暂不清锁
+  now2 = 5090;
+  onWatchdog2({ x: 200, y: 200, mainIgnoreMouse: true, physicalButtonsDown: null, resync: true });
+  assert.equal(nullCleanups.length, 0);
+  assert.equal(passThrough2.isLocked(), true);
+
+  // 第 2 次连续 null resync -> 立即触发 watchdog-null-timeout 脱困
+  now2 = 5180;
+  onWatchdog2({ x: 200, y: 200, mainIgnoreMouse: true, physicalButtonsDown: null, resync: true });
+  assert.equal(NULL_RESYNC_CLEANUP_COUNT, 2);
+  assert.equal(NULL_RESYNC_CLEANUP_MS, 500);
+  assert.equal(nullCleanups.length, 1);
+  assert.equal(nullCleanups[0].reason, 'watchdog-null-timeout');
+  assert.equal(passThrough2.isLocked(), false);
+
+  // renderer 侧 200ms watchdogInterval：isIgnoring() && isLocked() 超过 STALE_LOCK_GRACE_MS 超时释放
+  const ptIgnoreLock = new PassThroughController({ setIgnoreMouseEvents() {} });
+  ptIgnoreLock.setPressLock(true);
+  ptIgnoreLock.forceThrough({ reason: 'desync', notifyMain: false }); // 强制进入 isIgnoring()=true
+  ptIgnoreLock._pressLocked = true; // 模拟极端并发下 isIgnoring() && isLocked()
+  assert.equal(ptIgnoreLock.isIgnoring(), true);
+  assert.equal(ptIgnoreLock.isLocked(), true);
+  const dummyRouter = { isPressing: () => false, isDragging: () => false, cancelActivePress: () => {}, cancel: () => {} };
+  assert.equal(
+    runRendererWatchdogTick({
+      passThrough: ptIgnoreLock,
+      inputRouter: dummyRouter,
+      mouse: { x: 0, y: 0, inside: false },
+      getLastPointerActivityAt: () => 1000,
+      now: () => 1000 + STALE_LOCK_GRACE_MS - 10,
+    }),
+    'ignoring'
+  );
+  assert.equal(ptIgnoreLock.isLocked(), true);
+  assert.equal(
+    runRendererWatchdogTick({
+      passThrough: ptIgnoreLock,
+      inputRouter: dummyRouter,
+      mouse: { x: 0, y: 0, inside: false },
+      getLastPointerActivityAt: () => 1000,
+      now: () => 1000 + STALE_LOCK_GRACE_MS + 10,
+    }),
+    'unlocked-stale-ignore-lock'
+  );
+  assert.equal(ptIgnoreLock.isLocked(), false);
+
+  // === 路径 3：UIPI 门禁复用 + renderer 仅在 true->false 边沿或超时兜底清锁，单次原始 false 不误杀合法按压 ===
+  assert.equal(
+    mainExports.resolveWatchdogPhysicalButtonsDown({
+      hasAsyncKeyState: true,
+      uipiBlinded: true,
+      isDraggingActive: false,
+      sawPhysicalButtonDownInPress: false,
+      anyPhysicalButtonDown: false,
+    }),
+    null
+  );
+  assert.equal(
+    mainExports.isForegroundWindowUipiProtected({
+      platform: 'win32',
+      selfPid: 100,
+      uipiApi: {
+        getForegroundWindow: () => 1234,
+        getWindowThreadProcessId: (_hwnd, pidOut) => {
+          pidOut[0] = 999;
+          return 1;
+        },
+        openProcess: () => 0,
+        closeHandle: () => true,
+        getLastError: () => 5,
+      },
+    }),
+    true
+  );
+
+  const ptEdge = new PassThroughController({ setIgnoreMouseEvents() {} });
+  ptEdge.setPressLock(true);
+  let now3 = 2000;
+  let edgeCleanups = 0;
+  const onWatchdog3 = createWatchdogCursorHandler({
+    passThrough: ptEdge,
+    handlePointerCoordinates: () => {},
+    getLastPointerActivityAt: () => 2000,
+    now: () => now3,
+    onStaleLockCleanup: () => {
+      edgeCleanups += 1;
+      ptEdge.resetLocksSilently('edge', { preserveSentDragging: false });
+    },
+  });
+
+  // 合法新按压刚发生 20ms，收到单次原始 false（即便 resync: true）也不得误杀
+  now3 = 2020;
+  onWatchdog3({ x: 400, y: 300, mainIgnoreMouse: true, physicalButtonsDown: false, resync: true });
+  assert.equal(edgeCleanups, 0, 'single raw false without observed down->up edge must NOT kill fresh press');
+  assert.equal(ptEdge.isLocked(), true);
+
+  // 观测到 true -> false 边沿后立即清理
+  now3 = 2040;
+  onWatchdog3({ x: 400, y: 300, mainIgnoreMouse: false, physicalButtonsDown: true, resync: false });
+  now3 = 2060;
+  onWatchdog3({ x: 400, y: 300, mainIgnoreMouse: false, physicalButtonsDown: false, resync: false });
+  assert.equal(edgeCleanups, 1, 'observed true->false edge must immediately release lock');
+
+  // === 路径 4：启动期 onWatchdogCursor 订阅完成后通知主进程 WATCHDOG_READY 重置去重 ===
+  const mainJs = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+  const preloadJs = fs.readFileSync(path.join(ROOT, 'preload.js'), 'utf8');
+  const appJs = fs.readFileSync(path.join(ROOT, 'src', 'app.js'), 'utf8');
+  assert.ok(mainJs.includes('baby-plum:watchdog-ready'));
+  assert.ok(preloadJs.includes('notifyWatchdogReady'));
+  assert.match(appJs, /bridge\.notifyWatchdogReady\s*\(\s*\)/);
+
+  // === 路径 5：羊皮纸外点监控首次获取 Win32 接口失败允许周期重试 + notifyParchmentClose 重置 THROUGH 轮询 ===
+  let apiReadyOnAttempt = 0;
+  const monitorState = { keyApiReady: false, prevLeftDown: false, prevRightDown: false, prevEscDown: false };
+  const closeReasons = [];
+  const monitorDeps = {
+    isActive: () => true,
+    stop: () => {},
+    getKeyApi: () => {
+      apiReadyOnAttempt += 1;
+      return apiReadyOnAttempt >= 2 ? () => 0 : null;
+    },
+    readKeyState: (vk) => (vk === 0x01 && apiReadyOnAttempt >= 3 ? 0x8000 : 0),
+    isPetPressActive: () => false,
+    getRelativeCursor: () => ({ x: 900, y: 900 }),
+    isPointInsidePet: () => false,
+    notifyClose: (r) => closeReasons.push(r),
+  };
+
+  assert.equal(mainExports.runParchmentMonitorTick(monitorState, monitorDeps), 'retry-pending');
+  assert.equal(monitorState.keyApiReady, false);
+  assert.equal(mainExports.runParchmentMonitorTick(monitorState, monitorDeps), 'initialized');
+  assert.equal(monitorState.keyApiReady, true);
+  apiReadyOnAttempt = 3;
+  assert.equal(mainExports.runParchmentMonitorTick(monitorState, monitorDeps), 'closed-outside');
+  assert.deepEqual(closeReasons, ['outside-click']);
+
+  const resetCalls = [];
+  mainExports.notifyParchmentClose('outside-click', {
+    resetThroughPoll: (opts) => resetCalls.push(opts),
+    sendClose: () => {},
+  });
+  assert.deepEqual(resetCalls, [{ forceNextSync: true }]);
+});

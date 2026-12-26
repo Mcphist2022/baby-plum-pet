@@ -314,6 +314,9 @@
    *     2) 反向漂移：主进程 CAPTURE 而渲染层滞留 THROUGH → 按当前坐标重新 evaluate 并向主进程强制同步真实状态（forceSend: true），
    *        彻底杜绝「主进程 CAPTURE ↔ 渲染层 THROUGH」死锁。
    */
+  const NULL_RESYNC_CLEANUP_COUNT = 2;
+  const NULL_RESYNC_CLEANUP_MS = 500;
+
   function createWatchdogCursorHandler({
     passThrough,
     handlePointerCoordinates,
@@ -324,6 +327,35 @@
     now = () => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now()),
     staleGraceMs = STALE_LOCK_GRACE_MS,
   }) {
+    let sawPhysicalDownSinceLock = false;
+    let nullResyncCount = 0;
+    let nullResyncSince = 0;
+
+    function triggerCleanup(reason, mainIgnoreMouse) {
+      sawPhysicalDownSinceLock = false;
+      nullResyncCount = 0;
+      nullResyncSince = 0;
+      if (typeof onStaleLockCleanup === 'function') {
+        onStaleLockCleanup(reason, { mainIgnoreMouse });
+      } else {
+        if (typeof passThrough.resetLocksSilently === 'function') {
+          passThrough.resetLocksSilently(reason, {
+            preserveSentDragging: mainIgnoreMouse !== true,
+          });
+        }
+        if (inputRouter) {
+          if (typeof inputRouter.cancelActivePress === 'function') {
+            inputRouter.cancelActivePress();
+          } else if (typeof inputRouter.cancel === 'function') {
+            inputRouter.cancel({ preservePendingClicks: true });
+          }
+        }
+        if (mainIgnoreMouse === true) {
+          passThrough.forceThrough({ reason, notifyMain: false });
+        }
+      }
+    }
+
     return function onWatchdogCursorPayload(payload) {
       if (!passThrough) return;
 
@@ -333,8 +365,9 @@
         payload && typeof payload.mainIgnoreMouse === 'boolean' ? payload.mainIgnoreMouse : null;
       const resync = Boolean(payload && payload.resync);
 
+      const currentNow = now();
       const lastActivity = typeof getLastPointerActivityAt === 'function' ? getLastPointerActivityAt() : 0;
-      const elapsedSinceActivity = Number.isFinite(lastActivity) ? now() - lastActivity : Infinity;
+      const elapsedSinceActivity = Number.isFinite(lastActivity) ? currentNow - lastActivity : Infinity;
       const pastGrace = !Number.isFinite(lastActivity) || lastActivity <= 0 || elapsedSinceActivity >= staleGraceMs;
 
       const routerPressing = Boolean(
@@ -345,27 +378,54 @@
       );
       const hasAnyLock = passThrough.isLocked() || routerPressing || routerDragging;
 
-      if (physicalButtonsDown === false && hasAnyLock && (pastGrace || (resync && !routerDragging))) {
-        if (typeof onStaleLockCleanup === 'function') {
-          onStaleLockCleanup(resync ? 'watchdog-resync-unlock' : 'watchdog-physical-up', { mainIgnoreMouse });
-        } else {
-          if (typeof passThrough.resetLocksSilently === 'function') {
-            passThrough.resetLocksSilently('watchdog-stale-lock', {
-              preserveSentDragging: mainIgnoreMouse !== true,
-            });
-          }
-          if (inputRouter) {
-            if (typeof inputRouter.cancelActivePress === 'function') {
-              inputRouter.cancelActivePress();
-            } else if (typeof inputRouter.cancel === 'function') {
-              inputRouter.cancel({ preservePendingClicks: true });
-            }
-          }
-          if (mainIgnoreMouse === true) {
-            passThrough.forceThrough({ reason: 'watchdog-stale-lock', notifyMain: false });
-          }
+      if (!hasAnyLock) {
+        sawPhysicalDownSinceLock = false;
+        nullResyncCount = 0;
+        nullResyncSince = 0;
+      } else if (physicalButtonsDown === true) {
+        sawPhysicalDownSinceLock = true;
+        nullResyncCount = 0;
+        nullResyncSince = 0;
+      } else if (physicalButtonsDown === false) {
+        // 路径 3 根治：仅在观测到按下→释放边沿（true -> false）或超时兜底（pastGrace）时清锁，
+        // 避免单次原始 false（含首包 resync）误杀合法按压/拖拽。
+        const observedReleaseEdge = sawPhysicalDownSinceLock;
+        if (observedReleaseEdge || pastGrace) {
+          triggerCleanup(resync ? 'watchdog-resync-unlock' : 'watchdog-physical-up', mainIgnoreMouse);
         }
-      } else if (
+      } else if (mainIgnoreMouse === true) {
+        // 路径 2 根治：mainIgnoreMouse === true && hasAnyLock && resync 连续 2 次（或超过 500ms）
+        // 且 physicalButtonsDown === null 时主动清锁脱困，打破 UIPI/无 koffi 下的永久死锁。
+        if (resync) {
+          if (nullResyncSince <= 0) {
+            nullResyncSince = currentNow;
+          }
+          nullResyncCount += 1;
+          const nullElapsed = currentNow - nullResyncSince;
+          const activityStaleForNull =
+            Number.isFinite(lastActivity) && lastActivity > 0 && elapsedSinceActivity >= NULL_RESYNC_CLEANUP_MS;
+          if (
+            nullResyncCount >= NULL_RESYNC_CLEANUP_COUNT ||
+            nullElapsed >= NULL_RESYNC_CLEANUP_MS ||
+            activityStaleForNull
+          ) {
+            triggerCleanup('watchdog-null-timeout', mainIgnoreMouse);
+          }
+        } else if (nullResyncSince > 0 && currentNow - nullResyncSince >= NULL_RESYNC_CLEANUP_MS) {
+          triggerCleanup('watchdog-null-timeout', mainIgnoreMouse);
+        }
+      } else {
+        nullResyncCount = 0;
+        nullResyncSince = 0;
+      }
+
+      const stillHasAnyLock =
+        passThrough.isLocked() ||
+        Boolean(inputRouter && typeof inputRouter.isPressing === 'function' && inputRouter.isPressing()) ||
+        Boolean(inputRouter && typeof inputRouter.isDragging === 'function' && inputRouter.isDragging());
+
+      if (
+        !stillHasAnyLock &&
         mainIgnoreMouse === true &&
         !passThrough.isIgnoring() &&
         !passThrough.isLocked() &&
@@ -394,6 +454,73 @@
         passThrough.forceThrough({ reason: 'watchdog-reverse-desync', notifyMain: true, forceSend: true });
       }
     };
+  }
+
+  /**
+   * 路径 2 根治：渲染层 200ms 看门狗单步逻辑（纯依赖注入，便于单元测试）。
+   * 对 passThrough.isIgnoring() && passThrough.isLocked() 同样按 STALE_LOCK_GRACE_MS 超时原子释放。
+   */
+  function runRendererWatchdogTick({
+    passThrough,
+    inputRouter,
+    mouse,
+    documentHidden = false,
+    getActiveHitTargets = () => [],
+    getLastPointerActivityAt = () => 0,
+    clearPointerPressesSilently = null,
+    clearAllPointerPresses = null,
+    now = () => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now()),
+    staleGraceMs = STALE_LOCK_GRACE_MS,
+  }) {
+    if (!passThrough || !inputRouter) return 'noop';
+
+    if (passThrough.isIgnoring()) {
+      const elapsed = now() - getLastPointerActivityAt();
+      if (elapsed >= staleGraceMs) {
+        if (passThrough.isLocked()) {
+          if (typeof clearPointerPressesSilently === 'function') {
+            clearPointerPressesSilently();
+          }
+          if (typeof passThrough.resetLocksSilently === 'function') {
+            passThrough.resetLocksSilently('renderer-watchdog-stale-lock', {
+              preserveSentDragging: false,
+            });
+          }
+          if (typeof inputRouter.cancelActivePress === 'function') {
+            inputRouter.cancelActivePress();
+          } else if (typeof inputRouter.cancel === 'function') {
+            inputRouter.cancel({ preservePendingClicks: true });
+          }
+          passThrough.forceThrough({ reason: 'renderer-watchdog-stale-lock', notifyMain: false });
+          return 'unlocked-stale-ignore-lock';
+        }
+        if (inputRouter.isPressing() && !inputRouter.isDragging()) {
+          inputRouter.cancel();
+          if (typeof clearAllPointerPresses === 'function') {
+            clearAllPointerPresses();
+          }
+          return 'cancelled-stale-pressing';
+        }
+      }
+      return 'ignoring';
+    }
+
+    if (documentHidden) {
+      inputRouter.cancel();
+      if (typeof clearAllPointerPresses === 'function') {
+        clearAllPointerPresses();
+      }
+      if (mouse) mouse.inside = false;
+      passThrough.forceThrough({ reason: 'renderer-watchdog-hidden', notifyMain: true, forceSend: true });
+      return 'hidden-force-through';
+    }
+    if (passThrough.isLocked()) return 'locked';
+    if (!mouse || !mouse.inside) {
+      passThrough.forceThrough({ reason: 'renderer-watchdog', notifyMain: true, forceSend: true });
+      return 'outside-force-through';
+    }
+    passThrough.evaluate(mouse, getActiveHitTargets());
+    return 'evaluated';
   }
 
   class PassThroughController {
@@ -1795,35 +1922,24 @@
           },
         });
         unsubscribers.push(bridge.onWatchdogCursor(handleWatchdogCursor));
+        // 路径 4 根治：完成 WATCHDOG_CURSOR 订阅后通知主进程重置 THROUGH 去重并立即补发同步
+        if (typeof bridge.notifyWatchdogReady === 'function') {
+          bridge.notifyWatchdogReady();
+        }
       }
     }
 
     const watchdogInterval = window.setInterval(() => {
-      if (passThrough.isIgnoring()) {
-        if (
-          !passThrough.isLocked() &&
-          inputRouter.isPressing() &&
-          !inputRouter.isDragging() &&
-          performance.now() - lastPointerActivityAt >= STALE_LOCK_GRACE_MS
-        ) {
-          inputRouter.cancel();
-          clearAllPointerPresses();
-        }
-        return;
-      }
-      if (document.hidden) {
-        inputRouter.cancel();
-        clearAllPointerPresses();
-        mouse.inside = false;
-        passThrough.forceThrough({ reason: 'renderer-watchdog-hidden', notifyMain: true, forceSend: true });
-        return;
-      }
-      if (passThrough.isLocked()) return;
-      if (!mouse.inside) {
-        passThrough.forceThrough({ reason: 'renderer-watchdog', notifyMain: true, forceSend: true });
-        return;
-      }
-      passThrough.evaluate(mouse, getActiveHitTargets());
+      runRendererWatchdogTick({
+        passThrough,
+        inputRouter,
+        mouse,
+        documentHidden: document.hidden,
+        getActiveHitTargets,
+        getLastPointerActivityAt: () => lastPointerActivityAt,
+        clearPointerPressesSilently,
+        clearAllPointerPresses,
+      });
     }, RENDERER_WATCHDOG_MS);
 
     let rafId = null;
@@ -2092,6 +2208,9 @@
     guardStalePressBeforePointerDown,
     createForceThroughHandler,
     createWatchdogCursorHandler,
+    runRendererWatchdogTick,
+    NULL_RESYNC_CLEANUP_COUNT,
+    NULL_RESYNC_CLEANUP_MS,
     startM1App: startApp,
     startApp,
   };

@@ -3,10 +3,10 @@
  *
  * 单一职责：
  *   - 只读解析 assets/raw/items/items_catalog.json（721 条道具元数据），严禁触碰任何 PNG/WAV 二进制资产。
- *   - 无 assets/raw/ 或目录缺失/损坏时，安全降级为内置最小兜底目录（10 条道具，含 #1/#104/#118/#416/#418），
+ *   - 无 assets/raw/ 或目录缺失/损坏时，安全降级为内置最小兜底目录（10 条道具，含 #3/#104/#221/#416/#418），
  *     确保零素材仓库零报错、全量单测稳定通过。
  *   - 构建「兼容特色池（featuredCompatiblePool）」：自动收录全部 interactive_tier === 'planned_interactive'
- *     道具，并强制并入白名单（#416 深口袋、#418 水果蛋糕、#104 寄生虫、#118 硫磺火）。
+ *     道具，并强制并入 5 件核心兼容白名单（#416 深口袋、#3 弯勺魔术、#221 橡胶胶水、#104 寄生虫、#418 水果蛋糕）。
  *
  * 禁止：
  *   - 禁止操作 Electron、DOM、Canvas 或读取除 items_catalog.json 外的任何二进制文件。
@@ -24,7 +24,9 @@
   'use strict';
 
   const DEEP_POCKETS_ITEM_ID = 416;
-  const FEATURED_COMPATIBLE_WHITELIST = Object.freeze([416, 418, 104, 118]);
+  // 独立特殊道具池（商店槽 0 专属，便于后续版本持续追加编号）
+  const SPECIAL_ITEM_POOL = Object.freeze([416, 3, 221, 104, 418]);
+  const FEATURED_COMPATIBLE_WHITELIST = SPECIAL_ITEM_POOL;
   const CATALOG_RELATIVE_PATH = 'assets/raw/items/items_catalog.json';
 
   const FALLBACK_ITEMS = Object.freeze([
@@ -220,7 +222,8 @@
     }),
   ]);
 
-  const WHITELIST_SET = new Set(FEATURED_COMPATIBLE_WHITELIST);
+  const WHITELIST_SET = new Set(SPECIAL_ITEM_POOL);
+  const SPECIAL_POOL_SET = WHITELIST_SET;
 
   function toPositiveInt(value) {
     const num = typeof value === 'number' ? value : Number(value);
@@ -266,6 +269,7 @@
       interactive_tier: interactiveTier,
       synergy_tag: typeof raw.synergy_tag === 'string' && raw.synergy_tag.length > 0 ? raw.synergy_tag : null,
       core_special: Boolean(raw.core_special),
+      is_special_pool: SPECIAL_POOL_SET.has(id),
       featured_compatible: featuredCompatible,
       atlas_col: Number.isFinite(raw.atlas_col) ? Math.max(0, Math.floor(raw.atlas_col)) : 0,
       atlas_row: Number.isFinite(raw.atlas_row) ? Math.max(0, Math.floor(raw.atlas_row)) : 0,
@@ -332,6 +336,15 @@
 
     const featuredCompatibleIds = Array.from(featuredSet).sort((a, b) => a - b);
     const featuredCompatiblePool = featuredCompatibleIds.map((id) => byId.get(id)).filter(Boolean);
+
+    // 严格分离两个商品池：SPECIAL_ITEM_POOL（特殊池）与 NORMAL_ITEM_POOL（普通池 = 全目录剔除特殊池）
+    const specialItemIds = SPECIAL_ITEM_POOL.filter((id) => byId.has(id));
+    const specialItemSet = new Set(specialItemIds);
+    const specialItemPool = specialItemIds.map((id) => byId.get(id)).filter(Boolean);
+    const normalItemPool = items.filter((item) => !specialItemSet.has(item.id));
+    const normalItemIds = normalItemPool.map((item) => item.id);
+    const normalItemSet = new Set(normalItemIds);
+
     const schemaVersion =
       rawData && typeof rawData === 'object' && Number.isFinite(rawData.schema_version)
         ? Math.floor(rawData.schema_version)
@@ -345,6 +358,14 @@
       totalCount: items.length,
       items: Object.freeze(items),
       byId,
+      specialItemIds: Object.freeze(specialItemIds),
+      specialItemSet,
+      specialItemPool: Object.freeze(specialItemPool),
+      normalItemIds: Object.freeze(normalItemIds),
+      normalItemSet,
+      normalItemPool: Object.freeze(normalItemPool),
+      SPECIAL_ITEM_POOL: Object.freeze(specialItemPool),
+      NORMAL_ITEM_POOL: Object.freeze(normalItemPool),
       featuredCompatibleIds: Object.freeze(featuredCompatibleIds),
       featuredCompatibleSet: featuredSet,
       featuredCompatiblePool: Object.freeze(featuredCompatiblePool),
@@ -414,6 +435,26 @@
     return catalog.featuredCompatibleIds.slice();
   }
 
+  function getSpecialItemIds(catalog) {
+    if (!catalog || !Array.isArray(catalog.specialItemIds)) return [];
+    return catalog.specialItemIds.slice();
+  }
+
+  function getNormalItemIds(catalog) {
+    if (!catalog || !Array.isArray(catalog.normalItemIds)) return [];
+    return catalog.normalItemIds.slice();
+  }
+
+  function getSpecialItemPool(catalog) {
+    if (!catalog || !Array.isArray(catalog.specialItemPool)) return [];
+    return catalog.specialItemPool.slice();
+  }
+
+  function getNormalItemPool(catalog) {
+    if (!catalog || !Array.isArray(catalog.normalItemPool)) return [];
+    return catalog.normalItemPool.slice();
+  }
+
   function getCatalogSummary(catalog) {
     const items = getAllItems(catalog);
     const featuredIds = getFeaturedCompatibleIds(catalog);
@@ -457,6 +498,7 @@
 
   return {
     DEEP_POCKETS_ITEM_ID,
+    SPECIAL_ITEM_POOL,
     FEATURED_COMPATIBLE_WHITELIST,
     CATALOG_RELATIVE_PATH,
     FALLBACK_ITEMS,
@@ -465,6 +507,10 @@
     loadItemCatalog,
     getItemById,
     getAllItems,
+    getSpecialItemIds,
+    getNormalItemIds,
+    getSpecialItemPool,
+    getNormalItemPool,
     getFeaturedCompatibleIds,
     getCatalogSummary,
   };

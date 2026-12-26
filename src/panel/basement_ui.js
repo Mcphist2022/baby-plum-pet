@@ -1,0 +1,904 @@
+/**
+ * 糖梅宝宝桌宠 · 地下室纯羊皮纸三段式 UI 像素渲染模块（M5.2-B）
+ *
+ * 职责：
+ *   - 集中定义原版《以撒》三房间门锁、补货机、宝箱底座、盲视绯红问号（14×16 精确像素矩阵，3× 缩放至 42×48）与
+ *     1–6 点骰面地板的精确裁切表与整数像素 Canvas 绘制函数（全量 imageSmoothingEnabled = false）。
+ *   - 零 assets/raw/ 安全降级：任意贴图缺失或未就绪时自动走纯 Canvas 像素兜底绘图，零异常、零 console.error。
+ *   - UMD 导出，供 panel.js 与 Node 单元测试共用。
+ */
+(function (root, factory) {
+  'use strict';
+  if (typeof module === 'object' && module.exports) {
+    module.exports = factory();
+  } else {
+    const api = factory();
+    root.BabyPlum = root.BabyPlum || {};
+    root.BabyPlum.basementUi = api;
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  'use strict';
+
+  const QUALITY_COLORS = Object.freeze({
+    0: Object.freeze({ bg: '#9b9187', border: '#4e453e', label: 'Q0' }),
+    1: Object.freeze({ bg: '#7ea87b', border: '#355434', label: 'Q1' }),
+    2: Object.freeze({ bg: '#6c95bf', border: '#2e4a6b', label: 'Q2' }),
+    3: Object.freeze({ bg: '#9d76b8', border: '#4d2e66', label: 'Q3' }),
+    4: Object.freeze({ bg: '#d49a3a', border: '#754712', label: 'Q4' }),
+  });
+
+  // 原版 192×240 门图集统一四层裁切（商店门走与宝箱房同模板原生钥匙锁门扇 [64,96,64,48]，严禁投币锁 [128,96,64,48] 或 grid_locks.png；骰子房门仅叠加双锁链，严禁叠加 key_idle 白钥匙）
+  const DOOR_SPECS = Object.freeze({
+    shop: Object.freeze({
+      sheetKey: 'doorShop',
+      layers: Object.freeze([
+        Object.freeze([64, 0, 64, 48]),
+        Object.freeze([0, 48, 64, 48]),
+        Object.freeze([64, 96, 64, 48]),
+        Object.freeze([0, 0, 64, 48]),
+      ]),
+      overlay: null,
+    }),
+    treasure: Object.freeze({
+      sheetKey: 'doorTreasure',
+      layers: Object.freeze([
+        Object.freeze([64, 0, 64, 48]),
+        Object.freeze([0, 48, 64, 48]),
+        Object.freeze([64, 96, 64, 48]),
+        Object.freeze([0, 0, 64, 48]),
+      ]),
+      overlay: null,
+    }),
+    dice: Object.freeze({
+      sheetKey: 'doorDice',
+      layers: Object.freeze([
+        Object.freeze([64, 0, 64, 48]),
+        Object.freeze([0, 48, 64, 48]),
+        Object.freeze([64, 48, 64, 48]),
+        Object.freeze([0, 0, 64, 48]),
+      ]),
+      overlay: Object.freeze({
+        sheetKey: 'doorDoubleLock',
+        items: Object.freeze([
+          Object.freeze({ src: Object.freeze([0, 0, 64, 48]), dst: Object.freeze([0, 0, 64, 48]) }),
+          Object.freeze({ src: Object.freeze([0, 48, 64, 48]), dst: Object.freeze([0, 0, 64, 48]) }),
+        ]),
+      }),
+    }),
+  });
+
+  // 补货机精确裁切（源自 006.010_restockmachine.anm2）
+  const RESTOCK_MACHINE_SPEC = Object.freeze({
+    intactMain: Object.freeze([0, 0, 48, 48]),
+    brokenMain: Object.freeze([48, 48, 48, 48]),
+    slots: Object.freeze([
+      Object.freeze({ src: Object.freeze([96, 0, 16, 16]), dx: 5, dy: 18 }),
+      Object.freeze({ src: Object.freeze([128, 0, 16, 16]), dx: 14, dy: 18 }),
+      Object.freeze({ src: Object.freeze([112, 16, 16, 16]), dx: 23, dy: 18 }),
+    ]),
+  });
+
+  // 补货机炸毁散落硬币规格（复用 pickup_002_coin / coinblack / coinsilver 的 Idle 静置帧 [0,0,32,16]）
+  const SHOP_DROP_COIN_SPEC = Object.freeze({
+    penny: Object.freeze({
+      sheetKey: 'coinPenny',
+      src: Object.freeze([0, 0, 32, 16]),
+      outline: '#3b1d08',
+      body: '#d97706',
+      rim: '#92400e',
+      highlight: '#fde68a',
+    }),
+    nickel: Object.freeze({
+      sheetKey: 'coinNickel',
+      src: Object.freeze([0, 0, 32, 16]),
+      outline: '#111827',
+      body: '#4b5563',
+      rim: '#1f2937',
+      highlight: '#d1d5db',
+    }),
+    dime: Object.freeze({
+      sheetKey: 'coinDime',
+      src: Object.freeze([0, 0, 32, 16]),
+      outline: '#1e293b',
+      body: '#cbd5e1',
+      rim: '#64748b',
+      highlight: '#ffffff',
+    }),
+  });
+
+  // 商店店长雕像（assets/raw/shop/shopkeeper/effect_000_shopkeepers.png，256×256 的 4×3 网格共 12 帧 64×64）
+  const SHOPKEEPER_SPEC = Object.freeze({
+    cols: 4,
+    rows: 3,
+    count: 12,
+    frameWidth: 64,
+    frameHeight: 64,
+    frames: Object.freeze(
+      Array.from({ length: 12 }, (_, idx) =>
+        Object.freeze([
+          (idx % 4) * 64,
+          Math.floor(idx / 4) * 64,
+          64,
+          64,
+        ])
+      )
+    ),
+  });
+
+  // 宝箱底座（源自 005.100_collectible.anm2 Layer 5 Frame 0）
+  const ALTAR_CROP = Object.freeze([0, 0, 32, 32]);
+
+  // 盲视诅咒绯红问号调色板与 14×16 精确像素矩阵（O=深棕黑描边、H=左上高光/水滴亮芯、R=主绯红、D=右下暗部、.=透明）
+  const BLIND_QUESTION_PALETTE = Object.freeze({
+    O: '#240d0b',
+    H: '#dc3628',
+    R: '#c9241b',
+    D: '#8c1410',
+  });
+
+  const BLIND_QUESTION_MARK_14X16 = Object.freeze([
+    '....OOOOOO....',
+    '..OOHHHHHRRO..',
+    '.OHHHRRRRRRRO.',
+    '.OHHROOOORRRO.',
+    '.ORRO...ORRRDO',
+    '.OODO...ORRRDO',
+    '..OO...ORRRDO.',
+    '......ORRRDO..',
+    '.....ORRRDO...',
+    '.....ORRDO....',
+    '....OOHRDO....',
+    '....OORDO.....',
+    '.....OOO......',
+    '..............',
+    '....OOHRO.....',
+    '.....ODO......',
+  ]);
+
+  // 骰子房 1–6 点鼠标悬停效果说明
+  const DICE_FACE_EFFECT_HINTS = Object.freeze({
+    1: '商店免费重随并打折',
+    2: '+2 钥匙与 +10¢',
+    3: '修复补货机+免费刷新商店',
+    4: '随机获得 1 件未收集道具',
+    5: '修复补货机+宝箱',
+    6: '道具 + 修复并半价刷新',
+  });
+
+  // 原版 1–6 点骰面地板精确坐标（diceroomprops.png，160×160 逻辑画布）
+  const DICE_FLOOR_LAYOUT = Object.freeze({
+    width: 160,
+    height: 160,
+    slab: Object.freeze([0, 0, 160, 160]),
+    dot: Object.freeze([160, 0, 48, 48]),
+    faces: Object.freeze({
+      1: Object.freeze({
+        dots: Object.freeze([Object.freeze([53, 52])]),
+        infos: Object.freeze([
+          Object.freeze({ src: Object.freeze([165, 63, 32, 32]), dst: Object.freeze([117, 117]) }),
+        ]),
+      }),
+      2: Object.freeze({
+        dots: Object.freeze([Object.freeze([20, 19]), Object.freeze([80, 78])]),
+        infos: Object.freeze([
+          Object.freeze({ src: Object.freeze([171, 104, 17, 17]), dst: Object.freeze([124, 11]) }),
+        ]),
+      }),
+      3: Object.freeze({
+        dots: Object.freeze([Object.freeze([54, 51]), Object.freeze([15, 88]), Object.freeze([92, 11])]),
+        infos: Object.freeze([
+          Object.freeze({ src: Object.freeze([169, 103, 20, 18]), dst: Object.freeze([121, 116]) }),
+          Object.freeze({ src: Object.freeze([210, 66, 30, 24]), dst: Object.freeze([7, 2]) }),
+        ]),
+      }),
+      4: Object.freeze({
+        dots: Object.freeze([
+          Object.freeze([89, 87]),
+          Object.freeze([16, 87]),
+          Object.freeze([16, 14]),
+          Object.freeze([89, 14]),
+        ]),
+        infos: Object.freeze([
+          Object.freeze({ src: Object.freeze([218, 100, 16, 25]), dst: Object.freeze([69, 116]) }),
+        ]),
+      }),
+      5: Object.freeze({
+        dots: Object.freeze([
+          Object.freeze([89, 87]),
+          Object.freeze([16, 87]),
+          Object.freeze([16, 14]),
+          Object.freeze([89, 14]),
+          Object.freeze([53, 50]),
+        ]),
+        infos: Object.freeze([
+          Object.freeze({ src: Object.freeze([165, 135, 29, 24]), dst: Object.freeze([8, 62]) }),
+        ]),
+      }),
+      6: Object.freeze({
+        dots: Object.freeze([
+          Object.freeze([86, 94]),
+          Object.freeze([21, 95]),
+          Object.freeze([21, 6]),
+          Object.freeze([86, 7]),
+          Object.freeze([22, 51]),
+          Object.freeze([86, 50]),
+        ]),
+        infos: Object.freeze([
+          Object.freeze({ src: Object.freeze([213, 138, 21, 21]), dst: Object.freeze([68, 122]) }),
+        ]),
+      }),
+    }),
+  });
+
+  function isImageReady(img) {
+    if (!img || typeof img !== 'object') return false;
+    if ('complete' in img && !img.complete) return false;
+    const w = img.naturalWidth !== undefined ? img.naturalWidth : img.width;
+    const h = img.naturalHeight !== undefined ? img.naturalHeight : img.height;
+    return Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0;
+  }
+
+  function safeDrawImage(ctx, img, sx, sy, sw, sh, dx, dy, dw, dh) {
+    if (!ctx || !isImageReady(img)) return false;
+    try {
+      ctx.drawImage(
+        img,
+        Math.round(sx),
+        Math.round(sy),
+        Math.round(sw),
+        Math.round(sh),
+        Math.round(dx),
+        Math.round(dy),
+        Math.round(dw),
+        Math.round(dh)
+      );
+      return true;
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  function drawFallbackDoor(ctx, roomType, w, h) {
+    const sx = w / 64;
+    const sy = h / 48;
+    const px = (x, y, rw, rh, color) => {
+      ctx.fillStyle = color;
+      ctx.fillRect(Math.round(x * sx), Math.round(y * sy), Math.max(1, Math.round(rw * sx)), Math.max(1, Math.round(rh * sy)));
+    };
+
+    const frameColor = roomType === 'treasure' ? '#b88a2e' : roomType === 'dice' ? '#6d6660' : '#7a5234';
+    const doorFill = roomType === 'treasure' ? '#d7ad48' : roomType === 'dice' ? '#57524c' : '#8d6240';
+    const doorDark = roomType === 'treasure' ? '#7b5817' : roomType === 'dice' ? '#36322e' : '#52341f';
+
+    // 外石/木门框
+    px(10, 4, 44, 42, '#241c18');
+    px(12, 6, 40, 38, frameColor);
+    px(16, 10, 32, 34, '#241c18');
+    px(18, 12, 28, 30, doorFill);
+    px(31, 12, 2, 30, doorDark);
+
+    // 锁具标识
+    if (roomType === 'dice') {
+      // 双链条 + 居中银锁
+      px(16, 18, 32, 4, '#241c18');
+      px(16, 19, 32, 2, '#9ca3ad');
+      px(16, 30, 32, 4, '#241c18');
+      px(16, 31, 32, 2, '#9ca3ad');
+      px(26, 20, 12, 14, '#241c18');
+      px(28, 22, 8, 10, '#cfd4dc');
+      px(31, 25, 2, 5, '#241c18');
+    } else if (roomType === 'treasure') {
+      // 金门钥匙孔
+      px(28, 22, 8, 10, '#241c18');
+      px(30, 24, 4, 4, '#f3d98b');
+      px(31, 27, 2, 4, '#241c18');
+    } else {
+      // 商店门居中钥匙锁
+      px(26, 21, 12, 13, '#241c18');
+      px(28, 23, 8, 9, '#b8bec7');
+      px(31, 25, 2, 5, '#241c18');
+    }
+  }
+
+  /**
+   * 绘制阶段 2 原版门锁（64×48 逻辑尺寸，按整数倍清晰铺满 Canvas）。
+   */
+  function drawLockedDoor(canvasEl, roomType, images = {}) {
+    if (!canvasEl) return false;
+    const ctx = canvasEl.getContext('2d');
+    if (!ctx) return false;
+
+    const w = canvasEl.width;
+    const h = canvasEl.height;
+    ctx.clearRect(0, 0, w, h);
+    ctx.imageSmoothingEnabled = false;
+
+    const spec = DOOR_SPECS[roomType] || DOOR_SPECS.shop;
+    const doorImg = images && images[spec.sheetKey];
+    if (!isImageReady(doorImg)) {
+      drawFallbackDoor(ctx, roomType, w, h);
+      return false;
+    }
+
+    const scaleX = w / 64;
+    const scaleY = h / 48;
+
+    for (let i = 0; i < spec.layers.length; i += 1) {
+      const [sx, sy, sw, sh] = spec.layers[i];
+      safeDrawImage(ctx, doorImg, sx, sy, sw, sh, 0, 0, w, h);
+    }
+
+    if (spec.overlay) {
+      const overlayImg = images && images[spec.overlay.sheetKey];
+      if (isImageReady(overlayImg)) {
+        for (let i = 0; i < spec.overlay.items.length; i += 1) {
+          const item = spec.overlay.items[i];
+          const [sx, sy, sw, sh] = item.src;
+          const [dx, dy, dw, dh] = item.dst;
+          safeDrawImage(
+            ctx,
+            overlayImg,
+            sx,
+            sy,
+            sw,
+            sh,
+            dx * scaleX,
+            dy * scaleY,
+            dw * scaleX,
+            dh * scaleY
+          );
+        }
+      }
+    }
+    return true;
+  }
+
+  /**
+   * 绘制入口页迷你房间图标（优先使用原版门图缩小整数像素预览，零 raw 时走像素回退）。
+   */
+  function drawRoomEntryIcon(canvasEl, roomType, images = {}) {
+    return drawLockedDoor(canvasEl, roomType, images);
+  }
+
+  /**
+   * 绘制 32×32 道具图标（优先裁切 items_atlas.png，零 raw 降级为品质色块 + 首字）。
+   */
+  function drawItemIcon(canvasEl, item, images = {}) {
+    if (!canvasEl) return false;
+    const ctx = canvasEl.getContext('2d');
+    if (!ctx) return false;
+
+    const w = canvasEl.width;
+    const h = canvasEl.height;
+    ctx.clearRect(0, 0, w, h);
+    ctx.imageSmoothingEnabled = false;
+
+    const atlasImg = images && images.itemsAtlas;
+    if (
+      item &&
+      isImageReady(atlasImg) &&
+      Number.isFinite(item.atlas_x) &&
+      Number.isFinite(item.atlas_y)
+    ) {
+      const sw = Number.isFinite(item.width) && item.width > 0 ? item.width : 32;
+      const sh = Number.isFinite(item.height) && item.height > 0 ? item.height : 32;
+      if (safeDrawImage(ctx, atlasImg, item.atlas_x, item.atlas_y, sw, sh, 0, 0, w, h)) {
+        return true;
+      }
+    }
+
+    // 零 raw 降级：品质色块 + 深色像素框 + 首字
+    const quality = item && Number.isFinite(item.quality) ? Math.min(4, Math.max(0, Math.round(item.quality))) : 1;
+    const qStyle = QUALITY_COLORS[quality] || QUALITY_COLORS[1];
+    const pad = Math.max(2, Math.floor(w * 0.08));
+    ctx.fillStyle = qStyle.border;
+    ctx.fillRect(pad, pad, w - pad * 2, h - pad * 2);
+    ctx.fillStyle = qStyle.bg;
+    ctx.fillRect(pad + 2, pad + 2, w - (pad + 2) * 2, h - (pad + 2) * 2);
+
+    const glyph =
+      item && typeof item.name_zh === 'string' && item.name_zh.trim().length > 0
+        ? item.name_zh.trim().charAt(0)
+        : item && item.id
+        ? String(item.id).charAt(0)
+        : '?';
+    ctx.fillStyle = '#fff9f0';
+    ctx.font = `bold ${Math.max(12, Math.floor(h * 0.48))}px "IsaacPixelCJK", monospace`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(glyph, Math.floor(w / 2), Math.floor(h / 2) + 1);
+    return false;
+  }
+
+  /**
+   * 绘制商店格 5 固定钥匙图标（复用 hudpickups.png [16,0,16,16]，零 raw 降级为像素银钥匙）。
+   */
+  function drawShopKeyIcon(canvasEl, images = {}) {
+    if (!canvasEl) return false;
+    const ctx = canvasEl.getContext('2d');
+    if (!ctx) return false;
+
+    const w = canvasEl.width;
+    const h = canvasEl.height;
+    ctx.clearRect(0, 0, w, h);
+    ctx.imageSmoothingEnabled = false;
+
+    const hudImg = images && images.hudPickups;
+    if (isImageReady(hudImg)) {
+      const side = Math.min(w, h);
+      const dx = Math.floor((w - side) / 2);
+      const dy = Math.floor((h - side) / 2);
+      if (safeDrawImage(ctx, hudImg, 16, 0, 16, 16, dx, dy, side, side)) {
+        return true;
+      }
+    }
+
+    const scale = Math.max(1, Math.floor(Math.min(w, h) / 16));
+    const ox = Math.floor((w - 16 * scale) / 2);
+    const oy = Math.floor((h - 16 * scale) / 2);
+    const r = (x, y, rw, rh, c) => {
+      ctx.fillStyle = c;
+      ctx.fillRect(ox + x * scale, oy + y * scale, rw * scale, rh * scale);
+    };
+    r(6, 1, 7, 7, '#1b1411');
+    r(5, 6, 6, 4, '#1b1411');
+    r(3, 8, 6, 6, '#1b1411');
+    r(2, 10, 5, 5, '#1b1411');
+    r(7, 2, 5, 5, '#bfc5cc');
+    r(6, 7, 3, 3, '#bfc5cc');
+    r(4, 9, 4, 4, '#bfc5cc');
+    r(3, 11, 2, 3, '#bfc5cc');
+    r(9, 4, 2, 2, '#1b1411');
+    r(7, 2, 3, 1, '#eef2f6');
+    return false;
+  }
+
+  /**
+   * 绘制商店补货机（48×48 逻辑尺寸，完好态 Main+3槽位 / 炸毁态残骸 [48,48,48,48]）。
+   */
+  function drawRestockMachine(canvasEl, broken, images = {}) {
+    if (!canvasEl) return false;
+    const ctx = canvasEl.getContext('2d');
+    if (!ctx) return false;
+
+    const w = canvasEl.width;
+    const h = canvasEl.height;
+    ctx.clearRect(0, 0, w, h);
+    ctx.imageSmoothingEnabled = false;
+
+    const img = images && images.restockMachine;
+    const scaleX = w / 48;
+    const scaleY = h / 48;
+
+    if (isImageReady(img)) {
+      if (broken) {
+        const [sx, sy, sw, sh] = RESTOCK_MACHINE_SPEC.brokenMain;
+        safeDrawImage(ctx, img, sx, sy, sw, sh, 0, 0, w, h);
+      } else {
+        const [sx, sy, sw, sh] = RESTOCK_MACHINE_SPEC.intactMain;
+        safeDrawImage(ctx, img, sx, sy, sw, sh, 0, 0, w, h);
+        for (let i = 0; i < RESTOCK_MACHINE_SPEC.slots.length; i += 1) {
+          const slot = RESTOCK_MACHINE_SPEC.slots[i];
+          const [ssx, ssy, ssw, ssh] = slot.src;
+          safeDrawImage(
+            ctx,
+            img,
+            ssx,
+            ssy,
+            ssw,
+            ssh,
+            slot.dx * scaleX,
+            slot.dy * scaleY,
+            ssw * scaleX,
+            ssh * scaleY
+          );
+        }
+      }
+      return true;
+    }
+
+    // 零 raw 像素降级
+    const px = (x, y, rw, rh, c) => {
+      ctx.fillStyle = c;
+      ctx.fillRect(Math.round(x * scaleX), Math.round(y * scaleY), Math.max(1, Math.round(rw * scaleX)), Math.max(1, Math.round(rh * scaleY)));
+    };
+    if (broken) {
+      px(8, 28, 32, 14, '#2b2420');
+      px(10, 30, 28, 10, '#6a5f56');
+      px(14, 24, 18, 8, '#4a413b');
+      px(20, 18, 8, 6, '#8a7e75');
+    } else {
+      px(6, 6, 36, 36, '#2b2420');
+      px(8, 8, 32, 32, '#8b939c');
+      px(10, 14, 28, 12, '#2b2420');
+      px(12, 16, 7, 8, '#ece4d7');
+      px(20, 16, 7, 8, '#ece4d7');
+      px(28, 16, 8, 8, '#ece4d7');
+      px(16, 31, 16, 5, '#c99335');
+    }
+    return false;
+  }
+
+  /**
+   * 绘制补货机炸毁短时像素爆炸动画帧（progress ∈ [0, 1]）：
+   *   - 0.00..0.24：亮黄白像素闪光爆裂 + 外溅火花；
+   *   - 0.24..0.56：橙红像素火团 + 暗色碎屑，底层浮现炸毁残骸；
+   *   - 0.56..0.99：灰褐像素烟雾团上升消散，残骸清晰可见；
+   *   - >= 1.00：收束为纯静态残骸图（[48,48,48,48]，隐藏槽位）。
+   */
+  function drawRestockExplosionFrame(canvasEl, progressInput, images = {}) {
+    if (!canvasEl) return false;
+    const ctx = canvasEl.getContext('2d');
+    if (!ctx) return false;
+
+    const p = Number.isFinite(progressInput) ? Math.min(1, Math.max(0, progressInput)) : 1;
+    const w = canvasEl.width;
+    const h = canvasEl.height;
+    ctx.imageSmoothingEnabled = false;
+
+    // 底层：前段显示完好补货机，中后段切为炸毁残骸
+    drawRestockMachine(canvasEl, p >= 0.24, images);
+    if (p >= 1) return true;
+
+    const unit = Math.max(2, Math.round(Math.min(w, h) / 16));
+    const cx = Math.floor(w / 2);
+    const cy = Math.floor(h * 0.52);
+    const blk = (gx, gy, gw, gh, color) => {
+      ctx.fillStyle = color;
+      ctx.fillRect(Math.round(cx + gx * unit), Math.round(cy + gy * unit), Math.max(1, Math.round(gw * unit)), Math.max(1, Math.round(gh * unit)));
+    };
+
+    if (p < 0.24) {
+      // 亮核闪爆 + 放射火花
+      blk(-4, -4, 8, 8, '#ff7a1a');
+      blk(-3, -3, 6, 6, '#ffd23f');
+      blk(-2, -2, 4, 4, '#fff8d6');
+      blk(-6, -5, 2, 2, '#ffd23f');
+      blk(4, -6, 2, 2, '#fff8d6');
+      blk(-6, 3, 2, 2, '#ff7a1a');
+      blk(5, 2, 2, 2, '#ffd23f');
+    } else if (p < 0.56) {
+      const t = (p - 0.24) / 0.32;
+      const spread = Math.round(1 + t * 2);
+      // 橙红像素火球 + 飞溅深色碎石
+      blk(-4 - spread, -4 - Math.round(t), 4, 4, '#c9241b');
+      blk(spread, -4 - Math.round(t), 4, 4, '#ff7a1a');
+      blk(-3, -5 - Math.round(t * 2), 6, 5, '#ff7a1a');
+      blk(-2, -4 - Math.round(t * 2), 4, 3, '#ffd23f');
+      blk(-6 - spread, -1, 2, 2, '#2b2420');
+      blk(5 + spread, -2, 2, 2, '#2b2420');
+      blk(-2, -7 - spread, 2, 2, '#521810');
+      blk(3, -6 - spread, 2, 2, '#521810');
+    } else {
+      const t = (p - 0.56) / 0.44;
+      const rise = Math.round(t * 4);
+      // 像素灰烟上升消散
+      if (t < 0.85) {
+        blk(-5, -3 - rise, 4, 3, '#4e4741');
+        blk(1, -4 - rise, 4, 3, '#7a7169');
+        blk(-2, -6 - rise, 5, 3, '#b4aaa0');
+      }
+      if (t < 0.55) {
+        blk(-4, -1 - rise, 3, 2, '#7a7169');
+        blk(2, -1 - rise, 3, 2, '#4e4741');
+      }
+    }
+    return true;
+  }
+
+  /**
+   * 绘制补货机炸毁后散落在地面的铜/镍/银硬币（复用原版 pickup_002_coin 系列 [0,0,32,16]，零 raw 降级为像素扁圆币）。
+   */
+  function drawShopDropCoin(canvasEl, kindInput, images = {}) {
+    if (!canvasEl) return false;
+    const ctx = canvasEl.getContext('2d');
+    if (!ctx) return false;
+
+    const w = canvasEl.width;
+    const h = canvasEl.height;
+    ctx.clearRect(0, 0, w, h);
+    ctx.imageSmoothingEnabled = false;
+
+    const kind = kindInput === 'dime' || kindInput === 'nickel' ? kindInput : 'penny';
+    const spec = SHOP_DROP_COIN_SPEC[kind] || SHOP_DROP_COIN_SPEC.penny;
+    const img = images && images[spec.sheetKey];
+
+    if (isImageReady(img)) {
+      const [sx, sy, sw, sh] = spec.src;
+      if (safeDrawImage(ctx, img, sx, sy, sw, sh, 0, 0, w, h)) {
+        return true;
+      }
+    }
+
+    // 零 raw 像素硬币兜底（按 32×16 逻辑比例绘制扁圆硬币）
+    const sx = w / 32;
+    const sy = h / 16;
+    const r = (x, y, rw, rh, c) => {
+      ctx.fillStyle = c;
+      ctx.fillRect(Math.round(x * sx), Math.round(y * sy), Math.max(1, Math.round(rw * sx)), Math.max(1, Math.round(rh * sy)));
+    };
+    r(7, 2, 18, 12, spec.outline);
+    r(5, 4, 22, 8, spec.outline);
+    r(8, 3, 16, 10, spec.rim);
+    r(7, 4, 18, 8, spec.body);
+    r(9, 4, 14, 6, spec.body);
+    r(10, 4, 8, 2, spec.highlight);
+    r(15, 5, 2, 4, spec.outline);
+    return false;
+  }
+  /**
+   * 绘制商店店长雕像（effect_000_shopkeepers.png 256×256 的 64×64 网格共 12 帧 0..11；零 raw 降级为极简像素灰雕像）。
+   */
+  function drawShopkeeperStatue(canvasEl, variant = 0, images = {}) {
+    if (!canvasEl) return false;
+    const ctx = canvasEl.getContext('2d');
+    if (!ctx) return false;
+
+    const w = canvasEl.width;
+    const h = canvasEl.height;
+    ctx.clearRect(0, 0, w, h);
+    ctx.imageSmoothingEnabled = false;
+
+    const rawIdx = Number.isFinite(Number(variant)) ? Math.floor(Number(variant)) : 0;
+    const safeIdx = ((rawIdx % SHOPKEEPER_SPEC.count) + SHOPKEEPER_SPEC.count) % SHOPKEEPER_SPEC.count;
+    const img = images && images.shopkeepers;
+
+    if (isImageReady(img)) {
+      const [sx, sy, sw, sh] = SHOPKEEPER_SPEC.frames[safeIdx];
+      if (safeDrawImage(ctx, img, sx, sy, sw, sh, 0, 0, w, h)) {
+        return true;
+      }
+    }
+
+    // 零 raw 像素灰雕像兜底（64×64 逻辑比例，整数块渲染）
+    const scaleX = w / 64;
+    const scaleY = h / 64;
+    const px = (x, y, rw, rh, c) => {
+      ctx.fillStyle = c;
+      ctx.fillRect(
+        Math.round(x * scaleX),
+        Math.round(y * scaleY),
+        Math.max(1, Math.round(rw * scaleX)),
+        Math.max(1, Math.round(rh * scaleY))
+      );
+    };
+    // 头部与身体轮廓（经典灰石店长小人）
+    px(18, 10, 28, 26, '#26211e');
+    px(20, 12, 24, 22, '#8b857e');
+    px(22, 13, 10, 6, '#aba59d');
+    // X 型眼睛 / 币眼 & 嘴巴
+    px(23, 21, 5, 5, '#26211e');
+    px(36, 21, 5, 5, '#26211e');
+    px(27, 29, 10, 3, '#26211e');
+    // 躯干与盘腿底座
+    px(20, 36, 24, 18, '#26211e');
+    px(22, 37, 20, 15, '#7a746e');
+    px(16, 48, 32, 8, '#26211e');
+    px(18, 49, 28, 6, '#6d6761');
+    return false;
+  }
+
+  /**
+   * 绘制 14×16 原版绯红盲视问号精确像素矩阵到指定位置（默认 3× 整数倍即 42×48 清晰渲染）。
+   */
+  function drawBlindQuestionMarkMatrix(ctx, dx, dy, pixelScale = 3) {
+    if (!ctx) return;
+    const s = Math.max(1, Math.round(pixelScale || 3));
+    ctx.imageSmoothingEnabled = false;
+    for (let row = 0; row < BLIND_QUESTION_MARK_14X16.length; row += 1) {
+      const line = BLIND_QUESTION_MARK_14X16[row];
+      for (let col = 0; col < line.length; col += 1) {
+        const ch = line[col];
+        const color = BLIND_QUESTION_PALETTE[ch];
+        if (!color) continue;
+        ctx.fillStyle = color;
+        ctx.fillRect(Math.round(dx + col * s), Math.round(dy + row * s), s, s);
+      }
+    }
+  }
+
+  function drawFallbackPedestal(ctx, dx, dy, pixelScale) {
+    const s = Math.max(1, Math.round(pixelScale || 1));
+    const p = (x, y, w, h, c) => {
+      ctx.fillStyle = c;
+      ctx.fillRect(Math.round(dx + x * s), Math.round(dy + y * s), Math.round(w * s), Math.round(h * s));
+    };
+    // 灰石底座像素兜底（对齐 32×32 levelitem_001_itemaltar 比例，顶缘位于 y=6，底缘位于 y=27）
+    p(4, 6, 24, 6, '#2b2420');
+    p(5, 7, 22, 4, '#9a9289');
+    p(7, 7, 18, 2, '#beb6ac');
+    p(6, 12, 20, 11, '#2b2420');
+    p(8, 12, 16, 9, '#857d75');
+    p(9, 13, 5, 7, '#a79f96');
+    p(4, 21, 24, 6, '#2b2420');
+    p(5, 22, 22, 4, '#736b64');
+  }
+
+  /**
+   * 绘制阶段 3B 宝箱房底座场景（默认 128×116 Canvas）：
+   *   - 下方居中以 2× 整数倍绘制底座 levelitem_001_itemaltar.png [0,0,32,32]（64×64，顶缘位于 y=66px）；
+   *   - 未翻开态：在石底座顶部凹槽正上方以 3× 整数倍（42×48）居中绘制 14×16 绯红盲视问号，
+   *     明确留出 8–10px 悬空缝隙（bob ∈ [-1, 1] 时底缘位于 y=56..58px，与底座顶缘 66px 相距 8..10px）；
+   *   - 翻开态：居中悬浮显示真实 32×32 道具图标（2× 即 64×64）。
+   */
+  function drawTreasurePedestalScene(canvasEl, options = {}) {
+    if (!canvasEl) return false;
+    const ctx = canvasEl.getContext('2d');
+    if (!ctx) return false;
+
+    const w = canvasEl.width;
+    const h = canvasEl.height;
+    ctx.clearRect(0, 0, w, h);
+    ctx.imageSmoothingEnabled = false;
+
+    const images = options.images || {};
+    const revealed = Boolean(options.revealed);
+    const item = options.item || null;
+    const rawBob = Number.isFinite(options.bobLogicalPx) ? Math.round(options.bobLogicalPx) : 0;
+    const bobPx = Math.max(-1, Math.min(1, rawBob));
+
+    const altarScale = Math.max(1, Math.floor(Math.min(w / 64, h / 58)));
+    const altarSize = 32 * altarScale;
+    const altarDx = Math.floor((w - altarSize) / 2);
+    const altarDy = Math.max(0, h - Math.round(30 * altarScale));
+
+    // 1. 底座（32×32 原图不透明顶缘在 y=5，底缘在 y=27；2× 下顶缘约在 altarDy + 10 = 66px）
+    if (isImageReady(images.itemAltar)) {
+      const [sx, sy, sw, sh] = ALTAR_CROP;
+      safeDrawImage(ctx, images.itemAltar, sx, sy, sw, sh, altarDx, altarDy, altarSize, altarSize);
+    } else {
+      drawFallbackPedestal(ctx, altarDx, altarDy, altarScale);
+    }
+
+    const pedestalTopY = altarDy + 5 * altarScale;
+
+    if (!revealed) {
+      // 2. 14×16 绯红盲视问号按 3× 整数倍（42×48）悬浮在底座顶部正上方，严格留出 8–10px 悬空缝隙
+      const qScale = Math.max(1, Math.round(1.5 * altarScale));
+      const qW = BLIND_QUESTION_MARK_14X16[0].length * qScale;
+      const qH = BLIND_QUESTION_MARK_14X16.length * qScale;
+      const qDx = Math.floor((w - qW) / 2);
+      const restGapPx = Math.round(4.5 * altarScale); // altarScale=2 -> 9px，配合 bobPx∈[-1,1] 精确落在 8–10px
+      const qDy = Math.max(0, pedestalTopY - restGapPx - qH + bobPx);
+
+      if (isImageReady(images.questionMark)) {
+        const qw = images.questionMark.naturalWidth || images.questionMark.width || qW;
+        const qh = images.questionMark.naturalHeight || images.questionMark.height || qH;
+        safeDrawImage(ctx, images.questionMark, 0, 0, qw, qh, qDx, qDy, qW, qH);
+      } else {
+        drawBlindQuestionMarkMatrix(ctx, qDx, qDy, qScale);
+      }
+      return true;
+    }
+
+    // 3. 翻开态：2× 整数倍道具图标居中悬浮于底座上方
+    const spriteSize = 32 * altarScale;
+    const spriteDx = Math.floor((w - spriteSize) / 2);
+    const spriteDy = Math.max(0, pedestalTopY - spriteSize + 2 * altarScale + bobPx);
+
+    if (
+      item &&
+      isImageReady(images.itemsAtlas) &&
+      Number.isFinite(item.atlas_x) &&
+      Number.isFinite(item.atlas_y)
+    ) {
+      const sw = Number.isFinite(item.width) && item.width > 0 ? item.width : 32;
+      const sh = Number.isFinite(item.height) && item.height > 0 ? item.height : 32;
+      safeDrawImage(ctx, images.itemsAtlas, item.atlas_x, item.atlas_y, sw, sh, spriteDx, spriteDy, spriteSize, spriteSize);
+      return true;
+    }
+
+    // 零 raw 翻开态道具像素兜底
+    const quality = item && Number.isFinite(item.quality) ? Math.min(4, Math.max(0, Math.round(item.quality))) : 2;
+    const qStyle = QUALITY_COLORS[quality] || QUALITY_COLORS[2];
+    ctx.fillStyle = qStyle.border;
+    ctx.fillRect(spriteDx + 4 * altarScale, spriteDy + 4 * altarScale, 24 * altarScale, 24 * altarScale);
+    ctx.fillStyle = qStyle.bg;
+    ctx.fillRect(spriteDx + 6 * altarScale, spriteDy + 6 * altarScale, 20 * altarScale, 20 * altarScale);
+    ctx.fillStyle = '#fff9f0';
+    ctx.font = `bold ${12 * altarScale}px "IsaacPixelCJK", monospace`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const label = item && item.name_zh ? item.name_zh.charAt(0) : '★';
+    ctx.fillText(label, spriteDx + 16 * altarScale, spriteDy + 16 * altarScale);
+    return true;
+  }
+
+  function drawFallbackDiceFloor(ctx, pips, w, h) {
+    const sx = w / 160;
+    const sy = h / 160;
+    const r = (x, y, rw, rh, c) => {
+      ctx.fillStyle = c;
+      ctx.fillRect(Math.round(x * sx), Math.round(y * sy), Math.max(1, Math.round(rw * sx)), Math.max(1, Math.round(rh * sy)));
+    };
+
+    // 像素石板底
+    r(4, 4, 152, 152, '#2b2420');
+    r(8, 8, 144, 144, '#9e9285');
+    r(12, 12, 136, 136, '#b7ab9c');
+    r(12, 140, 136, 8, '#7b7064');
+    r(140, 12, 8, 136, '#7b7064');
+
+    const face = DICE_FLOOR_LAYOUT.faces[pips] || DICE_FLOOR_LAYOUT.faces[1];
+    for (let i = 0; i < face.dots.length; i += 1) {
+      const [dx, dy] = face.dots[i];
+      // Dot 在 48×48 格居中约 24×24 像素圆点
+      r(dx + 12, dy + 14, 24, 20, '#2b2420');
+      r(dx + 14, dy + 12, 20, 24, '#2b2420');
+      r(dx + 16, dy + 16, 16, 16, '#433934');
+      r(dx + 18, dy + 18, 6, 4, '#6a5f56');
+    }
+  }
+
+  /**
+   * 绘制阶段 3C 骰子房 1–6 点骰面地板（diceroomprops.png，160×160 等比像素缩放居中）。
+   */
+  function drawDiceRoomFloor(canvasEl, pipsInput, images = {}) {
+    if (!canvasEl) return false;
+    const ctx = canvasEl.getContext('2d');
+    if (!ctx) return false;
+
+    const w = canvasEl.width;
+    const h = canvasEl.height;
+    ctx.clearRect(0, 0, w, h);
+    ctx.imageSmoothingEnabled = false;
+
+    const pips = Math.min(6, Math.max(1, Math.round(Number(pipsInput) || 1)));
+    const face = DICE_FLOOR_LAYOUT.faces[pips] || DICE_FLOOR_LAYOUT.faces[1];
+    const img = images && images.diceRoomProps;
+
+    if (!isImageReady(img)) {
+      drawFallbackDiceFloor(ctx, pips, w, h);
+      return false;
+    }
+
+    const scaleX = w / DICE_FLOOR_LAYOUT.width;
+    const scaleY = h / DICE_FLOOR_LAYOUT.height;
+
+    // 1. 底板 Slab [0, 0, 160, 160]
+    const [slx, sly, slw, slh] = DICE_FLOOR_LAYOUT.slab;
+    safeDrawImage(ctx, img, slx, sly, slw, slh, 0, 0, w, h);
+
+    // 2. 点位 Dot [160, 0, 48, 48]
+    const [dtx, dty, dtw, dth] = DICE_FLOOR_LAYOUT.dot;
+    for (let i = 0; i < face.dots.length; i += 1) {
+      const [x, y] = face.dots[i];
+      safeDrawImage(ctx, img, dtx, dty, dtw, dth, x * scaleX, y * scaleY, dtw * scaleX, dth * scaleY);
+    }
+
+    // 3. 对应面 Info 图标
+    for (let i = 0; i < face.infos.length; i += 1) {
+      const info = face.infos[i];
+      const [ix, iy, iw, ih] = info.src;
+      const [tx, ty] = info.dst;
+      safeDrawImage(ctx, img, ix, iy, iw, ih, tx * scaleX, ty * scaleY, iw * scaleX, ih * scaleY);
+    }
+
+    return true;
+  }
+
+  return {
+    QUALITY_COLORS,
+    DOOR_SPECS,
+    RESTOCK_MACHINE_SPEC,
+    SHOP_DROP_COIN_SPEC,
+    SHOPKEEPER_SPEC,
+    ALTAR_CROP,
+    BLIND_QUESTION_PALETTE,
+    BLIND_QUESTION_MARK_14X16,
+    DICE_FACE_EFFECT_HINTS,
+    DICE_FLOOR_LAYOUT,
+    isImageReady,
+    drawLockedDoor,
+    drawRoomEntryIcon,
+    drawItemIcon,
+    drawShopKeyIcon,
+    drawRestockMachine,
+    drawRestockExplosionFrame,
+    drawShopDropCoin,
+    drawShopkeeperStatue,
+    drawBlindQuestionMarkMatrix,
+    drawTreasurePedestalScene,
+    drawDiceRoomFloor,
+  };
+});

@@ -54,7 +54,7 @@
             </div>
           </div>
 
-          <!-- 底层 · 4-Tab 导航撕边纸（纵向空间自然预留给 M5.2 地下室/图鉴） -->
+          <!-- 底层 · 5-Tab 导航撕边纸（养成 / 换肤 / 定时 / 地下室 / 设置，设置固定末栏） -->
           <nav class="tab-nav" role="tablist" aria-label="功能分区">
             <button
               class="tab-item active"
@@ -88,6 +88,17 @@
             >
               <span class="cursor-icon" aria-hidden="true"></span>
               <canvas class="bm-canvas tab-bm" data-tab-label="定时" aria-hidden="true"></canvas>
+            </button>
+            <button
+              class="tab-item"
+              data-tab="basement"
+              role="tab"
+              aria-selected="false"
+              aria-label="地下室探索"
+              type="button"
+            >
+              <span class="cursor-icon" aria-hidden="true"></span>
+              <canvas class="bm-canvas tab-bm" data-tab-label="地下室" aria-hidden="true"></canvas>
             </button>
             <button
               class="tab-item"
@@ -173,7 +184,13 @@
                         <span id="checkin-mark" class="pixel-stamp hidden" aria-hidden="true"></span>
                         <canvas id="bm-checkin-title" class="bm-canvas"></canvas>
                       </span>
-                      <canvas id="bm-checkin-sub" class="bm-canvas action-sub-canvas"></canvas>
+                      <span id="checkin-reward-row" class="checkin-reward-row action-sub-canvas" aria-label="签到可领硬币与钥匙">
+                        <canvas id="bm-checkin-coins" class="bm-canvas"></canvas>
+                        <canvas id="checkin-coin-icon" class="checkin-pickup-icon" width="16" height="16" aria-hidden="true"></canvas>
+                        <canvas id="bm-checkin-keys" class="bm-canvas"></canvas>
+                        <canvas id="checkin-key-icon" class="checkin-pickup-icon" width="16" height="16" aria-hidden="true"></canvas>
+                      </span>
+                      <canvas id="bm-checkin-sub" class="bm-canvas action-sub-canvas hidden"></canvas>
                     </button>
                     <div id="supply-grid" class="supply-grid"></div>
                   </div>
@@ -333,7 +350,116 @@
                 </div>
               </section>
 
-              <!-- 4. 系统设置（原版以撒选项页：裸纸手写 开/关 + Adjustor1 11帧手绘竖杠） -->
+              <!-- 4. 地下室探索（极简纯羊皮纸 + 100% 面板像素字体 + P5 原版商店构图） -->
+              <section id="tab-basement" class="tab-pane" role="tabpanel" aria-label="地下室探索">
+                <!-- 阶段 1：地下室入口页（极简对齐左侧导航风格） -->
+                <div id="basement-stage-entry" class="basement-stage active" data-stage="entry">
+                  <div class="basement-entry-list">
+                    <button id="btn-room-shop" class="basement-entry-row" data-room="shop" type="button" aria-label="商店">
+                      <span class="mini-cursor" aria-hidden="true"></span>
+                      <canvas id="entry-icon-shop" class="room-entry-icon" width="48" height="36" aria-hidden="true"></canvas>
+                      <canvas id="bm-entry-shop" class="bm-canvas entry-label-bm" aria-hidden="true"></canvas>
+                      <canvas id="bm-entry-shop-cd" class="bm-canvas entry-cd-bm" aria-label="补货机恢复倒计时"></canvas>
+                    </button>
+                    <button id="btn-room-treasure" class="basement-entry-row" data-room="treasure" type="button" aria-label="宝箱房">
+                      <span class="mini-cursor" aria-hidden="true"></span>
+                      <canvas id="entry-icon-treasure" class="room-entry-icon" width="48" height="36" aria-hidden="true"></canvas>
+                      <canvas id="bm-entry-treasure" class="bm-canvas entry-label-bm" aria-hidden="true"></canvas>
+                      <canvas id="bm-entry-treasure-cd" class="bm-canvas entry-cd-bm" aria-label="宝箱房冷却倒计时"></canvas>
+                    </button>
+                    <button id="btn-room-dice" class="basement-entry-row" data-room="dice" type="button" aria-label="骰子房">
+                      <span class="mini-cursor" aria-hidden="true"></span>
+                      <canvas id="entry-icon-dice" class="room-entry-icon" width="48" height="36" aria-hidden="true"></canvas>
+                      <canvas id="bm-entry-dice" class="bm-canvas entry-label-bm" aria-hidden="true"></canvas>
+                    </button>
+                  </div>
+                  <div class="basement-refresh-line">
+                    <button id="btn-basement-quick-refresh" class="basement-quick-refresh-btn" type="button" aria-label="一键刷新补货机与宝箱房">
+                      <span class="mini-cursor" aria-hidden="true"></span>
+                      <canvas id="bm-basement-quick-refresh" class="bm-canvas" aria-hidden="true"></canvas>
+                    </button>
+                  </div>
+                  <div class="basement-collection-line">
+                    <canvas id="bm-basement-collection" class="bm-canvas" aria-label="图鉴进度"></canvas>
+                  </div>
+                </div>
+
+                <!-- 阶段 2：原版门锁页（纯羊皮纸 + 左上角入口 + 居中门图直点开锁） -->
+                <div id="basement-stage-door" class="basement-stage" data-stage="door">
+                  <button id="btn-door-back" class="basement-corner-back" type="button" aria-label="入口">
+                    <span class="mini-cursor" aria-hidden="true"></span>
+                    <canvas class="bm-canvas back-bm" data-back-label="入口" aria-hidden="true"></canvas>
+                  </button>
+                  <div class="basement-center-col">
+                    <button id="btn-door-canvas" class="door-canvas-btn" type="button" aria-label="点击门锁开锁">
+                      <canvas id="basement-door-canvas" width="128" height="96"></canvas>
+                    </button>
+                    <div id="door-feedback" class="basement-minimal-line" role="status">
+                      <canvas id="bm-door-feedback" class="bm-canvas"></canvas>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 阶段 3A：商店（严格复刻原版以撒商店构图：左上补货机 + 中上店长雕像 + 中排2位 + 下排4位，纯羊皮纸无框） -->
+                <div id="basement-stage-shop" class="basement-stage" data-stage="shop">
+                  <button id="btn-shop-back" class="basement-corner-back" type="button" aria-label="入口">
+                    <span class="mini-cursor" aria-hidden="true"></span>
+                    <canvas class="bm-canvas back-bm" data-back-label="入口" aria-hidden="true"></canvas>
+                  </button>
+                  <div class="shop-room-layout">
+                    <div class="shop-top-zone">
+                      <button id="btn-restock-machine" class="restock-machine-btn" type="button" aria-label="补货机">
+                        <canvas id="restock-machine-canvas" width="64" height="64"></canvas>
+                      </button>
+                      <canvas id="shopkeeper-canvas" class="shopkeeper-canvas" width="72" height="72" aria-label="商店店长雕像"></canvas>
+                    </div>
+                    <div id="shop-mid-row" class="shop-mid-row" aria-label="中排商品位"></div>
+                    <div id="shop-bot-row" class="shop-bot-row" aria-label="下排商品位"></div>
+                    <div id="shop-drops-layer" class="shop-drops-layer" aria-label="补货机炸毁散落硬币"></div>
+                    <div class="shop-hover-line" role="status">
+                      <canvas id="bm-shop-hover" class="bm-canvas"></canvas>
+                      <button id="btn-collect-all-drops" class="shop-collect-all-btn hidden" type="button" aria-label="一键拾取散落硬币">
+                        <span class="mini-cursor" aria-hidden="true"></span>
+                        <canvas id="bm-collect-all-drops" class="bm-canvas"></canvas>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 阶段 3B：宝箱房（纯羊皮纸 + 底座 + 饱满原版绯红问号，翻开仅显道具名） -->
+                <div id="basement-stage-treasure" class="basement-stage" data-stage="treasure">
+                  <button id="btn-treasure-back" class="basement-corner-back" type="button" aria-label="入口">
+                    <span class="mini-cursor" aria-hidden="true"></span>
+                    <canvas class="bm-canvas back-bm" data-back-label="入口" aria-hidden="true"></canvas>
+                  </button>
+                  <div class="basement-center-col">
+                    <button id="btn-treasure-pedestal" class="treasure-canvas-btn" type="button" aria-label="点击底座问号揭晓道具">
+                      <canvas id="treasure-pedestal-canvas" width="128" height="116"></canvas>
+                    </button>
+                    <div class="basement-minimal-line" role="status">
+                      <canvas id="bm-treasure-name" class="bm-canvas"></canvas>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 阶段 3C：骰子房（纯羊皮纸 + 160x160 1-6点原版骰面地板，触发后仅显极简结果） -->
+                <div id="basement-stage-dice" class="basement-stage" data-stage="dice">
+                  <button id="btn-dice-back" class="basement-corner-back" type="button" aria-label="入口">
+                    <span class="mini-cursor" aria-hidden="true"></span>
+                    <canvas class="bm-canvas back-bm" data-back-label="入口" aria-hidden="true"></canvas>
+                  </button>
+                  <div class="basement-center-col dice-center-col">
+                    <button id="btn-dice-floor" class="dice-canvas-btn" type="button" aria-label="点击地上骰面发动特效">
+                      <canvas id="dice-floor-canvas" width="160" height="160"></canvas>
+                    </button>
+                    <div class="basement-minimal-line" role="status">
+                      <canvas id="bm-dice-result" class="bm-canvas"></canvas>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <!-- 5. 系统设置（原版以撒选项页：裸纸手写 开/关 + Adjustor1 11帧手绘竖杠） -->
               <section id="tab-settings" class="tab-pane" role="tabpanel" aria-label="系统设置">
                 <div class="paper-section settings-list">
                   <div class="setting-row">
@@ -427,6 +553,7 @@
     <script src="./src/core/economy.js"></script>
     <script src="./src/pet/sprite_loader.js"></script>
     <script src="./src/features/pomodoro.js"></script>
+    <script src="./src/panel/basement_ui.js"></script>
     <script src="./src/panel/panel.js"></script>
   </body>
 </html>

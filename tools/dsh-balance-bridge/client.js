@@ -9,6 +9,7 @@ window.__ModuleLoader__.load({
     const PUSH_URL = 'http://127.0.0.1:17821/api/v1/quota/deepseek-harness';
     const INITIAL_DELAY_MS = 3000;
     const POLL_MS = 3 * 60 * 1000;
+    const RETRY_POLL_MS = 18 * 1000;
     const VISIBILITY_MIN_GAP_MS = 60 * 1000;
     const CLIENT_VERSION = '0.2.1-rc.3';
     const MAX_WALLETS = 16;
@@ -62,6 +63,11 @@ window.__ModuleLoader__.load({
           ? balanceValue.value
           : balanceValue;
 
+      const wallets = sanitizeWallets(detail.wallets);
+      if (wallets.length === 0) {
+        return null;
+      }
+
       const ts =
         typeof nowMs === 'number' && Number.isFinite(nowMs) && nowMs > 0
           ? Math.floor(nowMs)
@@ -71,53 +77,94 @@ window.__ModuleLoader__.load({
         schema: 1,
         ts,
         status: 'ready',
-        wallets: sanitizeWallets(detail.wallets),
+        wallets,
         bonusWallets: sanitizeWallets(detail.bonusWallets),
       };
     }
 
     const plugin = {
-      inject: ['remote', 'locale'],
+      inject: ['remote', 'remote.account', 'locale'],
       apply(ctx) {
         let disposed = false;
         let running = false;
         let lastSuccessAt = 0;
         let lastState = 'init';
+        let nextTimer = null;
 
-        const logStateChange = (nextState, detail) => {
+        const clearScheduledTimer = () => {
+          if (nextTimer !== null) {
+            clearTimeout(nextTimer);
+            nextTimer = null;
+          }
+        };
+
+        const scheduleNext = (delayMs) => {
+          clearScheduledTimer();
+          if (disposed) return;
+          nextTimer = setTimeout(() => {
+            nextTimer = null;
+            void syncOnce();
+          }, delayMs);
+        };
+
+        const logStateChange = (nextState, detail, isWarning) => {
           if (nextState === lastState) return;
           lastState = nextState;
-          if (typeof console !== 'undefined' && typeof console.debug === 'function') {
-            const suffix = detail ? ` (${detail})` : '';
+          if (typeof console === 'undefined') return;
+          const suffix = detail ? ` (${detail})` : '';
+          if (isWarning && typeof console.warn === 'function') {
+            console.warn(`[baby-plum-balance-bridge] state -> ${nextState}${suffix}`);
+          } else if (typeof console.debug === 'function') {
             console.debug(`[baby-plum-balance-bridge] state -> ${nextState}${suffix}`);
           }
         };
 
         const syncOnce = async () => {
           if (disposed || running) return;
-          if (!ctx || !ctx.remote || !ctx.remote.account) return;
           running = true;
+          let shouldRetrySoon = false;
           try {
-            let accountState;
+            let accountApi = null;
             try {
-              accountState = await ctx.remote.account.getState();
-            } catch (_err) {
-              logStateChange('read-failed', 'account state unavailable');
+              accountApi = ctx && ctx.remote ? ctx.remote.account : null;
+            } catch (err) {
+              shouldRetrySoon = true;
+              logStateChange('read-failed', err && err.message ? err.message : 'remote.account access error', true);
               return;
             }
-            if (!accountState || !accountState.ok) {
-              logStateChange('read-failed', 'account state not ok');
-              return;
-            }
-            if (!accountState.value || accountState.value.status !== 'credential-stored') {
-              logStateChange('signed-out');
+            if (!accountApi) {
+              shouldRetrySoon = true;
+              logStateChange('read-failed', 'remote.account unavailable', true);
               return;
             }
 
-            const localeSnap =
-              ctx.locale && typeof ctx.locale.getSnapshot === 'function'
-                ? ctx.locale.getSnapshot()
-                : null;
+            let accountState;
+            try {
+              accountState = await accountApi.getState();
+            } catch (err) {
+              shouldRetrySoon = true;
+              logStateChange('read-failed', err && err.message ? err.message : 'account state unavailable', true);
+              return;
+            }
+            if (!accountState || !accountState.ok) {
+              shouldRetrySoon = true;
+              logStateChange('read-failed', 'account state not ok', true);
+              return;
+            }
+            if (!accountState.value || accountState.value.status !== 'credential-stored') {
+              logStateChange('signed-out', '', false);
+              return;
+            }
+
+            let localeSnap = null;
+            try {
+              localeSnap =
+                ctx && ctx.locale && typeof ctx.locale.getSnapshot === 'function'
+                  ? ctx.locale.getSnapshot()
+                  : null;
+            } catch (_err) {
+              localeSnap = null;
+            }
             const meta = {
               version: CLIENT_VERSION,
               locale: (localeSnap && localeSnap.active) || 'zh-CN',
@@ -126,18 +173,25 @@ window.__ModuleLoader__.load({
 
             let balanceRes;
             try {
-              balanceRes = await ctx.remote.account.getBalance(meta);
-            } catch (_err) {
-              logStateChange('read-failed', 'balance fetch unavailable');
+              balanceRes = await accountApi.getBalance(meta);
+            } catch (err) {
+              shouldRetrySoon = true;
+              logStateChange('read-failed', err && err.message ? err.message : 'balance fetch unavailable', true);
               return;
             }
             if (!balanceRes || !balanceRes.ok || !balanceRes.value || balanceRes.value.status !== 'ready') {
-              logStateChange('read-failed', 'balance not ready');
+              shouldRetrySoon = true;
+              logStateChange('read-failed', 'balance not ready', true);
               return;
             }
 
             const payload = buildSanitizedPushPayload(balanceRes.value, Date.now());
-            if (!payload || disposed) return;
+            if (!payload) {
+              shouldRetrySoon = true;
+              logStateChange('empty-wallets', 'sanitized wallets empty; skip push', true);
+              return;
+            }
+            if (disposed) return;
 
             try {
               const response = await fetch(PUSH_URL, {
@@ -147,46 +201,61 @@ window.__ModuleLoader__.load({
               });
               if (response && response.ok) {
                 lastSuccessAt = Date.now();
-                logStateChange('ok');
+                logStateChange('ok', '', false);
               } else {
-                logStateChange('offline', response ? `HTTP ${response.status}` : 'no response');
+                shouldRetrySoon = true;
+                logStateChange('offline', response ? `HTTP ${response.status}` : 'no response', true);
               }
             } catch (_err) {
-              logStateChange('offline', 'pet loopback unreachable');
+              shouldRetrySoon = true;
+              logStateChange('offline', 'pet loopback unreachable', true);
             }
           } finally {
             running = false;
+            if (!disposed) {
+              scheduleNext(shouldRetrySoon ? RETRY_POLL_MS : POLL_MS);
+            }
           }
         };
 
         ctx.effect(() => {
           disposed = false;
-          const initialTimer = setTimeout(() => {
-            void syncOnce();
-          }, INITIAL_DELAY_MS);
-          const pollTimer = setInterval(() => {
-            void syncOnce();
-          }, POLL_MS);
+          scheduleNext(INITIAL_DELAY_MS);
+
+          const triggerImmediateIfNeeded = () => {
+            if (disposed) return;
+            if (lastState !== 'ok' || Date.now() - lastSuccessAt >= VISIBILITY_MIN_GAP_MS) {
+              void syncOnce();
+            }
+          };
 
           const onVisibilityChange = () => {
             if (disposed) return;
             if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-              if (Date.now() - lastSuccessAt >= VISIBILITY_MIN_GAP_MS) {
-                void syncOnce();
-              }
+              triggerImmediateIfNeeded();
             }
+          };
+
+          const onWindowFocus = () => {
+            if (disposed) return;
+            triggerImmediateIfNeeded();
           };
 
           if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
             document.addEventListener('visibilitychange', onVisibilityChange);
           }
+          if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+            window.addEventListener('focus', onWindowFocus);
+          }
 
           return () => {
             disposed = true;
-            clearTimeout(initialTimer);
-            clearInterval(pollTimer);
+            clearScheduledTimer();
             if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
               document.removeEventListener('visibilitychange', onVisibilityChange);
+            }
+            if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+              window.removeEventListener('focus', onWindowFocus);
             }
           };
         }, 'baby-plum-balance-bridge: sync');

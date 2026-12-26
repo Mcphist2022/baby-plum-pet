@@ -31,6 +31,7 @@ const DSH_DEFAULT_PORT = 17821;
 const DSH_PUSH_PATH = '/api/v1/quota/deepseek-harness';
 const DSH_MAX_BODY_BYTES = 16 * 1024;
 const DSH_RECENT_WINDOW_MS = 5 * 60 * 1000;
+const DSH_MAX_CACHE_TTL_MS = 10 * 60 * 1000;
 const DSH_MAX_WALLETS = 16;
 const DSH_CURRENCY_RE = /^[A-Za-z]{2,8}$/;
 const DSH_BALANCE_STR_RE = /^\d+(?:\.\d{1,6})?$/;
@@ -606,6 +607,49 @@ function formatDshQuotaEntry(sanitized) {
   };
 }
 
+function parseBalanceInfoRecord(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  const curRaw = typeof entry.currency === 'string' && entry.currency.trim().length > 0 ? entry.currency.trim().toUpperCase() : 'CNY';
+  if (!DSH_CURRENCY_RE.test(curRaw)) return null;
+
+  const parseNonNeg = (v) => {
+    if (v === undefined || v === null || v === '') return Number.NaN;
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 ? n : Number.NaN;
+  };
+
+  const topped = parseNonNeg(entry.topped_up_balance);
+  const granted = parseNonNeg(entry.granted_balance);
+  const total = parseNonNeg(entry.total_balance);
+
+  if (Number.isFinite(topped)) {
+    return {
+      wallet: { currency: curRaw, balance: topped.toFixed(2) },
+      bonusWallet: Number.isFinite(granted) && granted > 0 ? { currency: curRaw, balance: granted.toFixed(2) } : null,
+    };
+  }
+  if (Number.isFinite(total)) {
+    if (Number.isFinite(granted) && granted > 0 && total >= granted) {
+      const mainPart = Math.max(0, total - granted);
+      return {
+        wallet: { currency: curRaw, balance: mainPart.toFixed(2) },
+        bonusWallet: { currency: curRaw, balance: granted.toFixed(2) },
+      };
+    }
+    return {
+      wallet: { currency: curRaw, balance: total.toFixed(2) },
+      bonusWallet: null,
+    };
+  }
+  if (Number.isFinite(granted)) {
+    return {
+      wallet: null,
+      bonusWallet: { currency: curRaw, balance: granted.toFixed(2) },
+    };
+  }
+  return null;
+}
+
 function parseDeepSeekBalancePayload(payload) {
   if (!payload || typeof payload !== 'object') return null;
 
@@ -624,7 +668,42 @@ function parseDeepSeekBalancePayload(payload) {
     });
   }
 
-  // 3. 兼容直接余额字段 { balance: 12.34, currency?: 'CNY' }
+  // 3. 兼容 DeepSeek 官方 balance_infos 数组结构（total_balance / granted_balance / topped_up_balance）
+  if (Array.isArray(payload.balance_infos) && payload.balance_infos.length > 0) {
+    const wallets = [];
+    const bonusWallets = [];
+    for (let i = 0; i < Math.min(payload.balance_infos.length, DSH_MAX_WALLETS); i += 1) {
+      const parsed = parseBalanceInfoRecord(payload.balance_infos[i]);
+      if (!parsed) continue;
+      if (parsed.wallet) wallets.push(parsed.wallet);
+      if (parsed.bonusWallet) bonusWallets.push(parsed.bonusWallet);
+    }
+    if (wallets.length > 0 || bonusWallets.length > 0) {
+      return formatDshQuotaEntry({
+        status: 'ready',
+        wallets,
+        bonusWallets,
+      });
+    }
+  }
+
+  // 4. 兼容扁平 total_balance / topped_up_balance / granted_balance 结构
+  if (
+    payload.total_balance !== undefined ||
+    payload.topped_up_balance !== undefined ||
+    payload.granted_balance !== undefined
+  ) {
+    const parsed = parseBalanceInfoRecord(payload);
+    if (parsed) {
+      return formatDshQuotaEntry({
+        status: 'ready',
+        wallets: parsed.wallet ? [parsed.wallet] : [],
+        bonusWallets: parsed.bonusWallet ? [parsed.bonusWallet] : [],
+      });
+    }
+  }
+
+  // 5. 兼容直接余额字段 { balance: 12.34, currency?: 'CNY' }
   if (payload.balance !== undefined && payload.balance !== null) {
     const val = Number(payload.balance);
     if (Number.isFinite(val) && val >= 0) {
@@ -663,7 +742,8 @@ function writeDshSnapshotAtomic(fsMod, filePath, sanitized) {
     fsMod.writeFileSync(tempPath, `${JSON.stringify(cleanSnapshot, null, 2)}\n`, 'utf8');
     fsMod.renameSync(tempPath, filePath);
     return true;
-  } catch (_err) {
+  } catch (err) {
+    console.warn('[agent_quota] 写入 DSH 余额快照失败:', err && err.message ? err.message : err);
     try {
       if (typeof fsMod.unlinkSync === 'function') fsMod.unlinkSync(tempPath);
     } catch (_cleanupErr) {
@@ -714,11 +794,22 @@ function isDshPushRecent(sanitized, nowMs) {
   return ageMs >= -60000 && ageMs <= DSH_RECENT_WINDOW_MS;
 }
 
+function isDshCacheWithinMaxTtl(sanitized, nowMs) {
+  if (!sanitized || typeof sanitized.receivedAt !== 'number' || !Number.isFinite(sanitized.receivedAt)) {
+    return false;
+  }
+  const ageMs = nowMs - sanitized.receivedAt;
+  return ageMs >= -60000 && ageMs <= DSH_MAX_CACHE_TTL_MS;
+}
+
 async function probeDeepSeekHarness(deps) {
   const { fsMod, processSnapshot, nowMs, dshMemoryState, dshCachePath } = deps;
 
   const state = dshMemoryState || readDshSnapshotSafe(fsMod, dshCachePath);
   if (!state || state.status !== 'ready') return null;
+
+  // 消灭无限期旧缓存：即使 DSH 进程存活，磁盘/内存快照也受最大 TTL（10 分钟）约束
+  if (!isDshCacheWithinMaxTtl(state, nowMs)) return null;
 
   const alive = isDshProcessRunning(processSnapshot);
   const recent = isDshPushRecent(state, nowMs);
@@ -738,7 +829,15 @@ function sanitizeFallbackAgentEntry(raw, nowMs) {
   if (id === 'antigravity' && (raw.response || raw.groups)) {
     return parseAntigravityQuotaResponse(raw, nowMs);
   }
-  if (id === 'deepseek' && (raw.wallets || raw.balance_infos || raw.balance !== undefined)) {
+  if (
+    id === 'deepseek' &&
+    (raw.wallets ||
+      raw.balance_infos ||
+      raw.total_balance !== undefined ||
+      raw.topped_up_balance !== undefined ||
+      raw.granted_balance !== undefined ||
+      raw.balance !== undefined)
+  ) {
     return parseDeepSeekBalancePayload(raw);
   }
 
@@ -884,6 +983,14 @@ class AgentQuotaService {
     const sanitized = validateAndSanitizeDshPushPayload(rawPayload, nowMs);
     if (!sanitized) {
       return { ok: false, statusCode: 400 };
+    }
+    // 拒绝 status==='ready' 时的空 wallets: [] 覆盖已存在的有效余额
+    if (sanitized.status === 'ready' && sanitized.wallets.length === 0) {
+      const existing = this._dshState || readDshSnapshotSafe(this._fs, this._dshCachePath);
+      const hasExistingValidBalance = Boolean(existing && formatDshQuotaEntry(existing));
+      if (hasExistingValidBalance || sanitized.bonusWallets.length === 0) {
+        return { ok: false, statusCode: 400, reason: 'empty_wallets_rejected' };
+      }
     }
     this._dshState = sanitized;
     this._cachedSnapshot = null;
@@ -1109,6 +1216,7 @@ module.exports = {
   DSH_PUSH_PATH,
   DSH_MAX_BODY_BYTES,
   DSH_RECENT_WINDOW_MS,
+  DSH_MAX_CACHE_TTL_MS,
   DSH_LOOPBACK_ORIGIN_RE,
   isAllowedLoopbackOrigin,
   formatResetCountdown,
@@ -1117,5 +1225,6 @@ module.exports = {
   parseDeepSeekBalancePayload,
   validateAndSanitizeDshPushPayload,
   formatDshQuotaEntry,
+  writeDshSnapshotAtomic,
   createDshLoopbackServer,
 };

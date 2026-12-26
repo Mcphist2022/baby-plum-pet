@@ -415,6 +415,11 @@
     const dailyCheckinBtn = document.getElementById('btn-daily-checkin');
     const checkinMarkEl = document.getElementById('checkin-mark');
     const bmCheckinTitle = document.getElementById('bm-checkin-title');
+    const checkinRewardRowEl = document.getElementById('checkin-reward-row');
+    const bmCheckinCoins = document.getElementById('bm-checkin-coins');
+    const checkinCoinIconCanvas = document.getElementById('checkin-coin-icon');
+    const bmCheckinKeys = document.getElementById('bm-checkin-keys');
+    const checkinKeyIconCanvas = document.getElementById('checkin-key-icon');
     const bmCheckinSub = document.getElementById('bm-checkin-sub');
     const supplyGridEl = document.getElementById('supply-grid');
     const careNoticeEl = document.getElementById('care-notice');
@@ -458,6 +463,68 @@
     const bmAppVersion = document.getElementById('bm-app-version');
     const safeQuitBtn = document.getElementById('btn-safe-quit');
 
+    // 地下室极简纯羊皮纸三段式 UI 控件（100% BMFont 面板像素字体）
+    const basementUi = ns.basementUi || null;
+    const basementStageEls = {
+      entry: document.getElementById('basement-stage-entry'),
+      door: document.getElementById('basement-stage-door'),
+      shop: document.getElementById('basement-stage-shop'),
+      treasure: document.getElementById('basement-stage-treasure'),
+      dice: document.getElementById('basement-stage-dice'),
+    };
+    const roomBtns = {
+      shop: document.getElementById('btn-room-shop'),
+      treasure: document.getElementById('btn-room-treasure'),
+      dice: document.getElementById('btn-room-dice'),
+    };
+    const entryIconCanvases = {
+      shop: document.getElementById('entry-icon-shop'),
+      treasure: document.getElementById('entry-icon-treasure'),
+      dice: document.getElementById('entry-icon-dice'),
+    };
+    const entryLabelCanvases = {
+      shop: document.getElementById('bm-entry-shop'),
+      treasure: document.getElementById('bm-entry-treasure'),
+      dice: document.getElementById('bm-entry-dice'),
+    };
+    const bmEntryShopCd = document.getElementById('bm-entry-shop-cd');
+    const bmEntryTreasureCd = document.getElementById('bm-entry-treasure-cd');
+    const quickRefreshBtn = document.getElementById('btn-basement-quick-refresh');
+    const bmQuickRefresh = document.getElementById('bm-basement-quick-refresh');
+    const bmBasementCollection = document.getElementById('bm-basement-collection');
+
+    // 阶段 2 门锁控件
+    const doorBackBtn = document.getElementById('btn-door-back');
+    const doorCanvasBtn = document.getElementById('btn-door-canvas');
+    const doorCanvasEl = document.getElementById('basement-door-canvas');
+    const bmDoorFeedback = document.getElementById('bm-door-feedback');
+
+    // 阶段 3A 商店控件
+    const shopBackBtn = document.getElementById('btn-shop-back');
+    const shopMidRowEl = document.getElementById('shop-mid-row');
+    const shopBotRowEl = document.getElementById('shop-bot-row');
+    const restockBtn = document.getElementById('btn-restock-machine');
+    const restockCanvasEl = document.getElementById('restock-machine-canvas');
+    const shopkeeperCanvasEl = document.getElementById('shopkeeper-canvas');
+    const shopDropsLayerEl = document.getElementById('shop-drops-layer');
+    const bmShopHover = document.getElementById('bm-shop-hover');
+    const collectAllDropsBtn = document.getElementById('btn-collect-all-drops');
+    const bmCollectAllDrops = document.getElementById('bm-collect-all-drops');
+
+    // 阶段 3B 宝箱房控件
+    const treasureBackBtn = document.getElementById('btn-treasure-back');
+    const treasurePedestalBtn = document.getElementById('btn-treasure-pedestal');
+    const treasurePedestalCanvas = document.getElementById('treasure-pedestal-canvas');
+    const bmTreasureName = document.getElementById('bm-treasure-name');
+
+    // 阶段 3C 骰子房控件
+    const diceBackBtn = document.getElementById('btn-dice-back');
+    const diceFloorBtn = document.getElementById('btn-dice-floor');
+    const diceFloorCanvas = document.getElementById('dice-floor-canvas');
+    const bmDiceResult = document.getElementById('bm-dice-result');
+
+    const basementBackBtns = [doorBackBtn, shopBackBtn, treasureBackBtn, diceBackBtn].filter(Boolean);
+
     let state = {
       skin: 'classic',
       effectiveSkin: 'classic',
@@ -489,6 +556,23 @@
         supplies: economyHelper ? economyHelper.DEFAULT_ECONOMY_CONFIG.supplies : [],
       },
       careNotice: null,
+      basement: {
+        today: '',
+        collected_item_ids: [],
+        collectionStats: { total: 721, collected: 0, uncollected: 721, ratio: 0 },
+        shop: {
+          unlockedToday: false,
+          openKeyCost: 1,
+          slots: [],
+          restockCost: 5,
+          restockCount: 0,
+          restockBroken: false,
+          nextRestockBreakChance: 0,
+          pendingHalfPrice: false,
+        },
+        treasure: { openKeyCost: 1, freeOpenAvailable: false, room: null },
+        dice: { openKeyCost: 2, room: null, lastResult: null },
+      },
       hudVisible: false,
       petState: 'idle',
       stateLabel: 'IDLE',
@@ -565,12 +649,30 @@
     const uiOptionsMenuImg = spriteLoader && spriteLoader.images ? spriteLoader.images.uiOptionsMenu : null;
     drawPickupCoinIcon(pickupCoinCanvas, hudPickupsImg);
     drawPickupKeyIcon(pickupKeyCanvas, hudPickupsImg);
+    drawPickupCoinIcon(checkinCoinIconCanvas, hudPickupsImg);
+    drawPickupKeyIcon(checkinKeyIconCanvas, hudPickupsImg);
 
     // BMFont 文本绘制缓存：避免同文本/同样式重复重绘
     const bmCache = new WeakMap();
+    function clearBmCanvas(canvasEl) {
+      if (!canvasEl) return;
+      if (bmCache.get(canvasEl) === '') return;
+      bmCache.set(canvasEl, '');
+      canvasEl.width = 1;
+      canvasEl.height = 1;
+      canvasEl.style.width = '0px';
+      canvasEl.style.height = '0px';
+      const ctx = canvasEl.getContext('2d');
+      if (ctx) ctx.clearRect(0, 0, 1, 1);
+    }
+
     function paintBmText(canvasEl, text, options = {}) {
       if (!canvasEl || !bmfont) return;
       const str = text === null || text === undefined ? '' : String(text);
+      if (str.length === 0) {
+        clearBmCanvas(canvasEl);
+        return;
+      }
       const scale = Number.isFinite(options.scale) ? options.scale : 1;
       const color = options.color || PANEL_INK.primary;
       const jitter = options.jitter || 'handwritten';
@@ -609,7 +711,7 @@
         const label = canvas ? canvas.getAttribute('data-tab-label') || '' : '';
         const active = btn.dataset.tab === activeTabId;
         paintBmText(canvas, label, {
-          scale: 0.9,
+          scale: 0.84,
           color: active ? PANEL_INK.accent : PANEL_INK.primary,
           jitter: 'handwritten',
           seed: `tab:${btn.dataset.tab}`,
@@ -1065,13 +1167,39 @@
         padY: 1,
       });
       const nextReward = Number.isFinite(eco.nextCheckinReward) ? eco.nextCheckinReward : 10;
-      paintBmText(bmCheckinSub, checkedInToday ? '明日再来' : `可领 +${nextReward}¢`, {
-        scale: 0.48,
-        color: PANEL_INK.reward,
-        jitter: 'subtle',
-        seed: 'checkin-sub',
-        padY: 1,
-      });
+      const nextCheckinKeys = Number.isFinite(eco.nextCheckinKeys) ? eco.nextCheckinKeys : 3;
+      if (checkinRewardRowEl) {
+        checkinRewardRowEl.classList.toggle('hidden', checkedInToday);
+      }
+      if (bmCheckinSub) {
+        bmCheckinSub.classList.toggle('hidden', !checkedInToday);
+      }
+      if (checkedInToday) {
+        paintBmText(bmCheckinSub, '明日再来', {
+          scale: 0.48,
+          color: PANEL_INK.reward,
+          jitter: 'subtle',
+          seed: 'checkin-sub',
+          padY: 1,
+        });
+      } else {
+        paintBmText(bmCheckinCoins, `+${nextReward}`, {
+          scale: 0.48,
+          color: PANEL_INK.reward,
+          jitter: 'subtle',
+          seed: `checkin-coins:${nextReward}`,
+          padX: 1,
+          padY: 1,
+        });
+        paintBmText(bmCheckinKeys, `+${nextCheckinKeys}`, {
+          scale: 0.48,
+          color: PANEL_INK.reward,
+          jitter: 'subtle',
+          seed: `checkin-keys:${nextCheckinKeys}`,
+          padX: 1,
+          padY: 1,
+        });
+      }
 
       const supplies =
         Array.isArray(eco.supplies) && eco.supplies.length > 0
@@ -1196,6 +1324,1015 @@
       });
 
       renderTimerDisplay();
+      renderBasement();
+    }
+
+    // ======================== 地下室极简纯羊皮纸三段式 UI 控制器 ========================
+    let basementStage = 'entry';
+    let basementDoorRoom = 'shop';
+    let doorUnlockBusy = false;
+    let doorTransitionTimer = null;
+    let doorFeedback = { text: '', isError: false };
+    let shopNotice = null;
+    let shopHoverIndex = null;
+    let shopDropHoverKind = null;
+    let shopActionBusy = false;
+    let restockExplosionStartMs = 0;
+    let restockJustExplodedDrops = false;
+    let lastShopDropsSig = '';
+    const RESTOCK_EXPLOSION_DURATION_MS = 460;
+    let treasureActionBusy = false;
+    let diceActionBusy = false;
+    let diceFloorHovered = false;
+    let lastTreasureBobKey = '';
+    let quickRefreshBusy = false;
+    let quickRefreshHovered = false;
+    let hadActiveBasementCooldown = false;
+    let hoveredEntryRoom = null;
+
+    const DICE_EFFECT_HINT_FALLBACK = Object.freeze({
+      1: '商店免费重随并打折',
+      2: '+2 钥匙与 +10¢',
+      3: '修复补货机+免费刷新商店',
+      4: '随机获得 1 件未收集道具',
+      5: '修复补货机+宝箱',
+      6: '道具 + 修复并半价刷新',
+    });
+
+    const ENTRY_ROOM_LABELS = Object.freeze({
+      shop: '商店',
+      treasure: '宝箱房',
+      dice: '骰子房',
+    });
+
+    function paintBasementBackButtons() {
+      for (const btn of basementBackBtns) {
+        const c = btn.querySelector('.back-bm');
+        if (!c) continue;
+        const hovered = btn.matches(':hover');
+        paintBmText(c, '入口', {
+          scale: 0.68,
+          color: hovered ? PANEL_INK.accent : PANEL_INK.primary,
+          jitter: 'handwritten',
+          seed: `back:${btn.id}`,
+        });
+      }
+    }
+
+    for (const btn of basementBackBtns) {
+      btn.addEventListener('mouseenter', paintBasementBackButtons);
+      btn.addEventListener('mouseleave', paintBasementBackButtons);
+    }
+
+    function paintEntryRowLabels() {
+      for (const roomKey of ['shop', 'treasure', 'dice']) {
+        const canvas = entryLabelCanvases[roomKey];
+        if (!canvas) continue;
+        const hovered = hoveredEntryRoom === roomKey;
+        paintBmText(canvas, ENTRY_ROOM_LABELS[roomKey], {
+          scale: 0.92,
+          color: hovered ? PANEL_INK.accent : PANEL_INK.primary,
+          jitter: 'handwritten',
+          seed: `basement-entry:${roomKey}`,
+        });
+      }
+    }
+
+    for (const roomKey of ['shop', 'treasure', 'dice']) {
+      const btn = roomBtns[roomKey];
+      if (!btn) continue;
+      btn.addEventListener('mouseenter', () => {
+        hoveredEntryRoom = roomKey;
+        paintEntryRowLabels();
+      });
+      btn.addEventListener('mouseleave', () => {
+        if (hoveredEntryRoom === roomKey) {
+          hoveredEntryRoom = null;
+          paintEntryRowLabels();
+        }
+      });
+    }
+
+    function paintQuickRefreshLabel() {
+      if (!bmQuickRefresh) return;
+      paintBmText(bmQuickRefresh, '一键刷新', {
+        scale: 0.56,
+        color: quickRefreshHovered ? PANEL_INK.accent : PANEL_INK.secondary,
+        jitter: 'subtle',
+        seed: 'basement-quick-refresh',
+        padY: 1,
+      });
+    }
+
+    if (quickRefreshBtn) {
+      quickRefreshBtn.addEventListener('mouseenter', () => {
+        quickRefreshHovered = true;
+        paintQuickRefreshLabel();
+      });
+      quickRefreshBtn.addEventListener('mouseleave', () => {
+        quickRefreshHovered = false;
+        paintQuickRefreshLabel();
+      });
+    }
+
+    paintBasementBackButtons();
+    paintEntryRowLabels();
+    paintQuickRefreshLabel();
+
+    function getBasementData() {
+      return state.basement && typeof state.basement === 'object'
+        ? state.basement
+        : {
+            collectionStats: { total: 721, collected: 0, uncollected: 721 },
+            shop: {
+              unlockedToday: false,
+              openKeyCost: 1,
+              slots: [],
+              restockCost: 5,
+              restockMinCost: 1,
+              restockMaxCost: 5,
+              restockCount: 0,
+              restockBroken: false,
+              restockLastTs: 0,
+              restockRefreshMs: 180000,
+              restockRefreshRemainingMs: 0,
+              restockDrops: [],
+              nextRestockBreakChance: 0,
+              pendingHalfPrice: false,
+              shopkeeperVariant: 0,
+            },
+            treasure: { openKeyCost: 1, freeOpenAvailable: false, cooldownMs: 180000, cooldownRemainingMs: 0, lastOpenTs: 0, room: null },
+            dice: { openKeyCost: 2, room: null, lastResult: null },
+          };
+    }
+
+    function getBasementImages() {
+      return spriteLoader && spriteLoader.images ? spriteLoader.images : {};
+    }
+
+    function applyBasementResponseState(res) {
+      if (!res || typeof res !== 'object') return;
+      if (res.economy && typeof res.economy === 'object') {
+        state.economy = res.economy;
+      }
+      if (res.basement && typeof res.basement === 'object') {
+        state.basement = res.basement;
+      }
+    }
+
+    function setBasementStage(nextStage) {
+      if (doorTransitionTimer !== null) {
+        window.clearTimeout(doorTransitionTimer);
+        doorTransitionTimer = null;
+      }
+      basementStage = basementStageEls[nextStage] ? nextStage : 'entry';
+      if (basementStage !== 'dice') {
+        diceFloorHovered = false;
+      }
+      for (const [key, el] of Object.entries(basementStageEls)) {
+        if (el) el.classList.toggle('active', key === basementStage);
+      }
+      lastTreasureBobKey = '';
+      paintBasementBackButtons();
+      renderBasement();
+    }
+
+    function openDoorStage(roomType) {
+      basementDoorRoom = roomType === 'treasure' || roomType === 'dice' ? roomType : 'shop';
+      doorUnlockBusy = false;
+      doorFeedback = { text: '', isError: false };
+      setBasementStage('door');
+    }
+
+    function formatShortDiceResult(lastResult) {
+      if (!lastResult || !Number.isFinite(lastResult.pips)) return '';
+      const p = lastResult.pips;
+      if (p === 1) return '1点 商店半价7¢';
+      if (p === 2) {
+        const k = Number.isFinite(lastResult.deltaKeys) ? lastResult.deltaKeys : 2;
+        const c = Number.isFinite(lastResult.deltaCoins) ? lastResult.deltaCoins : 10;
+        return `2点 +${k}钥匙 +${c}¢`;
+      }
+      if (p === 3) return '3点 补货修复+高品刷新';
+      if (p === 4) return lastResult.grantedItemNameZh ? `4点 获得 ${lastResult.grantedItemNameZh}` : '4点 获得随机道具';
+      if (p === 5) return '5点 修复+免钥匙宝箱';
+      if (p === 6) {
+        return lastResult.grantedItemNameZh ? `6点 ${lastResult.grantedItemNameZh}+半价` : '6点 修复+半价商店';
+      }
+      return `${p}点 生效`;
+    }
+
+    const SHOP_DROP_LABELS = Object.freeze({
+      penny: '+1¢ 铜币',
+      nickel: '+5¢ 镍币',
+      dime: '+10¢ 银币',
+    });
+
+    function renderShopHoverLine() {
+      if (!bmShopHover) return;
+      const b = getBasementData();
+      const slots = b.shop && Array.isArray(b.shop.slots) ? b.shop.slots : [];
+      const drops = b.shop && Array.isArray(b.shop.restockDrops) ? b.shop.restockDrops : [];
+
+      const showCollectAll = (visible) => {
+        if (!collectAllDropsBtn) return;
+        collectAllDropsBtn.classList.toggle('hidden', !visible);
+        if (visible && bmCollectAllDrops) {
+          paintBmText(bmCollectAllDrops, '拾取全部', {
+            scale: 0.56,
+            color: PANEL_INK.accent,
+            jitter: 'handwritten',
+            seed: 'shop-collect-all',
+            padY: 1,
+          });
+        }
+      };
+
+      if (shopHoverIndex !== null && slots[shopHoverIndex]) {
+        const slot = slots[shopHoverIndex];
+        const isVacant = Boolean(slot.empty || slot.sold || (slot.kind === 'item' && slot.itemId === null));
+        if (!isVacant) {
+          showCollectAll(false);
+          const name =
+            slot.kind === 'key'
+              ? '钥匙'
+              : slot.item && slot.item.name_zh
+              ? slot.item.name_zh
+              : `#${slot.itemId}`;
+          paintBmText(bmShopHover, name, {
+            scale: 0.56,
+            color: PANEL_INK.primary,
+            jitter: 'subtle',
+            seed: `shop-hover:${shopHoverIndex}:${name}`,
+          });
+          return;
+        }
+      }
+
+      if (shopDropHoverKind && SHOP_DROP_LABELS[shopDropHoverKind]) {
+        showCollectAll(false);
+        const label = SHOP_DROP_LABELS[shopDropHoverKind];
+        paintBmText(bmShopHover, label, {
+          scale: 0.56,
+          color: PANEL_INK.primary,
+          jitter: 'subtle',
+          seed: `shop-drop-hover:${shopDropHoverKind}`,
+        });
+        return;
+      }
+
+      if (shopNotice && shopNotice.isError && shopNotice.text) {
+        showCollectAll(false);
+        paintBmText(bmShopHover, shopNotice.text, {
+          scale: 0.56,
+          color: PANEL_INK.accent,
+          jitter: 'subtle',
+          seed: `shop-err:${shopNotice.text}`,
+        });
+        return;
+      }
+
+      clearBmCanvas(bmShopHover);
+      showCollectAll(drops.length > 0);
+    }
+
+    function renderBasementEntryCountdowns(b) {
+      const restockMs = getLiveRestockCooldownMs(b);
+      const treasureMs = getLiveTreasureCooldownMs(b);
+
+      if (bmEntryShopCd) {
+        if (restockMs > 0) {
+          const text = formatCountdown(restockMs);
+          paintBmText(bmEntryShopCd, text, {
+            scale: 0.56,
+            color: PANEL_INK.accent,
+            jitter: 'subtle',
+            seed: `entry-shop-cd:${text}`,
+            padY: 1,
+          });
+        } else {
+          clearBmCanvas(bmEntryShopCd);
+        }
+      }
+
+      if (bmEntryTreasureCd) {
+        if (treasureMs > 0) {
+          const text = formatCountdown(treasureMs);
+          paintBmText(bmEntryTreasureCd, text, {
+            scale: 0.56,
+            color: PANEL_INK.accent,
+            jitter: 'subtle',
+            seed: `entry-treasure-cd:${text}`,
+            padY: 1,
+          });
+        } else {
+          clearBmCanvas(bmEntryTreasureCd);
+        }
+      }
+
+      const activeNow = restockMs > 0 || treasureMs > 0;
+      if (hadActiveBasementCooldown && !activeNow && bridge && typeof bridge.getBasementState === 'function') {
+        hadActiveBasementCooldown = false;
+        bridge
+          .getBasementState()
+          .then((snap) => {
+            if (snap && typeof snap === 'object') {
+              applyBasementResponseState(snap);
+              renderState();
+            }
+          })
+          .catch(() => {});
+      } else {
+        hadActiveBasementCooldown = activeNow;
+      }
+    }
+
+    function renderBasementEntry(b, images) {
+      if (basementUi) {
+        basementUi.drawRoomEntryIcon(entryIconCanvases.shop, 'shop', images);
+        basementUi.drawRoomEntryIcon(entryIconCanvases.treasure, 'treasure', images);
+        basementUi.drawRoomEntryIcon(entryIconCanvases.dice, 'dice', images);
+      }
+      paintEntryRowLabels();
+      paintQuickRefreshLabel();
+      renderBasementEntryCountdowns(b);
+
+      const stats = b.collectionStats || { collected: 0, total: 721 };
+      const displayTotal = Number.isFinite(stats.total) && stats.total >= 721 ? stats.total : 721;
+      paintBmText(bmBasementCollection, `图鉴 ${stats.collected || 0}/${displayTotal}`, {
+        scale: 0.62,
+        color: PANEL_INK.secondary,
+        jitter: 'handwritten',
+        seed: 'basement-collection',
+      });
+    }
+
+    function getLiveRestockCooldownMs(b) {
+      const shop = b && b.shop ? b.shop : null;
+      if (!shop || !shop.restockBroken) return 0;
+      const cdMs = Number.isFinite(shop.restockRefreshMs) && shop.restockRefreshMs > 0 ? shop.restockRefreshMs : 180000;
+      if (Number.isFinite(shop.restockLastTs) && shop.restockLastTs > 0) {
+        const elapsed = Date.now() - shop.restockLastTs;
+        if (elapsed >= 0 && elapsed < cdMs) return cdMs - elapsed;
+        if (elapsed >= cdMs) return 0;
+      }
+      return Number.isFinite(shop.restockRefreshRemainingMs) && shop.restockRefreshRemainingMs > 0
+        ? shop.restockRefreshRemainingMs
+        : 0;
+    }
+
+    function getLiveTreasureCooldownMs(b) {
+      const tr = b && b.treasure ? b.treasure : null;
+      if (!tr) return 0;
+      if (tr.room && tr.room.unlocked && !tr.room.claimed) return 0;
+      const cdMs = Number.isFinite(tr.cooldownMs) && tr.cooldownMs > 0 ? tr.cooldownMs : 180000;
+      if (Number.isFinite(tr.lastOpenTs) && tr.lastOpenTs > 0) {
+        const elapsed = Date.now() - tr.lastOpenTs;
+        if (elapsed >= 0 && elapsed < cdMs) return cdMs - elapsed;
+        if (elapsed >= cdMs) return 0;
+      }
+      return Number.isFinite(tr.cooldownRemainingMs) && tr.cooldownRemainingMs > 0 ? tr.cooldownRemainingMs : 0;
+    }
+
+    function formatTreasureCooldownText(ms) {
+      return `冷却 ${formatCountdown(ms)}`;
+    }
+
+    function renderBasementDoor(b, images) {
+      if (basementUi) {
+        basementUi.drawLockedDoor(doorCanvasEl, basementDoorRoom, images);
+      }
+      if (doorCanvasBtn) doorCanvasBtn.disabled = doorUnlockBusy;
+
+      if (bmDoorFeedback) {
+        const treasureCooldownMs = basementDoorRoom === 'treasure' ? getLiveTreasureCooldownMs(b) : 0;
+        if (doorFeedback && doorFeedback.text) {
+          paintBmText(bmDoorFeedback, doorFeedback.text, {
+            scale: 0.62,
+            color: doorFeedback.isError ? PANEL_INK.accent : PANEL_INK.secondary,
+            jitter: 'subtle',
+            seed: `door-fb:${doorFeedback.text}`,
+          });
+        } else if (treasureCooldownMs > 0) {
+          const cdText = formatTreasureCooldownText(treasureCooldownMs);
+          paintBmText(bmDoorFeedback, cdText, {
+            scale: 0.62,
+            color: PANEL_INK.secondary,
+            jitter: 'subtle',
+            seed: `door-cd:${cdText}`,
+          });
+        } else {
+          clearBmCanvas(bmDoorFeedback);
+        }
+      }
+    }
+
+    let lastShopShelfSig = '';
+    const shopSlotNodes = new Map();
+
+    function createShopSlotNode(slotIndex, isKeySlot) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'shop-slot-btn';
+      btn.dataset.slotIndex = String(slotIndex);
+
+      const iconWrap = document.createElement('div');
+      iconWrap.className = 'shop-slot-icon-wrap';
+
+      const iconCanvas = document.createElement('canvas');
+      iconCanvas.className = isKeySlot ? 'shop-slot-canvas key-canvas' : 'shop-slot-canvas';
+      iconCanvas.width = isKeySlot ? 32 : 40;
+      iconCanvas.height = isKeySlot ? 32 : 40;
+      iconWrap.appendChild(iconCanvas);
+
+      const priceCanvas = document.createElement('canvas');
+      priceCanvas.className = 'bm-canvas shop-slot-price-canvas';
+
+      btn.appendChild(iconWrap);
+      btn.appendChild(priceCanvas);
+
+      btn.addEventListener('mouseenter', () => {
+        shopHoverIndex = slotIndex;
+        renderShopHoverLine();
+      });
+      btn.addEventListener('focus', () => {
+        shopHoverIndex = slotIndex;
+        renderShopHoverLine();
+      });
+      btn.addEventListener('mouseleave', () => {
+        if (shopHoverIndex === slotIndex) {
+          shopHoverIndex = null;
+          renderShopHoverLine();
+        }
+      });
+      btn.addEventListener('click', () => handleBuyShopSlot(slotIndex));
+
+      return { btn, iconCanvas, priceCanvas };
+    }
+
+    function ensureShopSlotNodes() {
+      if (!shopMidRowEl || !shopBotRowEl || shopSlotNodes.size === 6) return;
+      shopMidRowEl.innerHTML = '';
+      shopBotRowEl.innerHTML = '';
+      shopSlotNodes.clear();
+
+      // 中排 2 个商品位：左=槽 0（特殊池），右=槽 5（固定钥匙）
+      const slot0Node = createShopSlotNode(0, false);
+      const slot5Node = createShopSlotNode(5, true);
+      shopMidRowEl.appendChild(slot0Node.btn);
+      shopMidRowEl.appendChild(slot5Node.btn);
+      shopSlotNodes.set(0, slot0Node);
+      shopSlotNodes.set(5, slot5Node);
+
+      // 下排 4 个商品位：槽 1–4（普通池随机道具）
+      for (let i = 1; i <= 4; i += 1) {
+        const node = createShopSlotNode(i, false);
+        shopBotRowEl.appendChild(node.btn);
+        shopSlotNodes.set(i, node);
+      }
+    }
+
+    function renderBasementShop(b, images) {
+      const shop = b.shop || {};
+      const slots = Array.isArray(shop.slots) ? shop.slots : [];
+
+      ensureShopSlotNodes();
+
+      // 顶部中区：店长雕像（12 帧随机展示）
+      if (basementUi && shopkeeperCanvasEl) {
+        basementUi.drawShopkeeperStatue(shopkeeperCanvasEl, shop.shopkeeperVariant || 0, images);
+      }
+
+      // 顶部左区：补货机原图（炸毁后保留残骸图 [48,48,48,48] 不可点击；满 30 分钟自动刷新回完好态）
+      const broken = Boolean(shop.restockBroken);
+      if (!broken && restockExplosionStartMs > 0) {
+        restockExplosionStartMs = 0;
+        if (restockBtn) restockBtn.classList.remove('exploding');
+      }
+      if (restockBtn) {
+        restockBtn.classList.remove('slot-vacant');
+        restockBtn.classList.toggle('is-broken', broken);
+        restockBtn.disabled = broken || shopActionBusy;
+        restockBtn.title = broken ? '补货机已炸毁（满 3 分钟自动刷新）' : '补货机（随机投币 1–5¢ 刷新货架）';
+      }
+      if (restockExplosionStartMs <= 0 && basementUi && restockCanvasEl) {
+        basementUi.drawRestockMachine(restockCanvasEl, broken, images);
+      }
+
+      // 地面散落硬币层（炸毁后散落铜/镍/银币，支持点击单枚或一键拾取；满 30 分钟自动清空）
+      const drops = Array.isArray(shop.restockDrops) ? shop.restockDrops : [];
+      const dropsSig = drops.map((d) => `${d.id}:${d.kind}:${d.x}:${d.y}`).join('|');
+      if (shopDropsLayerEl && dropsSig !== lastShopDropsSig) {
+        lastShopDropsSig = dropsSig;
+        shopDropsLayerEl.innerHTML = '';
+        shopDropHoverKind = null;
+        for (let i = 0; i < drops.length; i += 1) {
+          const drop = drops[i];
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = restockJustExplodedDrops ? 'shop-drop-coin-btn just-dropped' : 'shop-drop-coin-btn';
+          btn.dataset.dropId = drop.id;
+          btn.dataset.dropKind = drop.kind;
+          btn.style.left = `${drop.x}px`;
+          btn.style.top = `${drop.y}px`;
+          btn.setAttribute('aria-label', SHOP_DROP_LABELS[drop.kind] || '散落硬币');
+          btn.title = SHOP_DROP_LABELS[drop.kind] || '拾取硬币';
+
+          const c = document.createElement('canvas');
+          c.className = 'shop-drop-coin-canvas';
+          c.width = 32;
+          c.height = 16;
+          if (basementUi && typeof basementUi.drawShopDropCoin === 'function') {
+            basementUi.drawShopDropCoin(c, drop.kind, images);
+          }
+          btn.appendChild(c);
+
+          btn.addEventListener('mouseenter', () => {
+            shopDropHoverKind = drop.kind;
+            renderShopHoverLine();
+          });
+          btn.addEventListener('mouseleave', () => {
+            if (shopDropHoverKind === drop.kind) {
+              shopDropHoverKind = null;
+              renderShopHoverLine();
+            }
+          });
+          btn.addEventListener('click', () => handleCollectShopDrop(drop.id));
+
+          shopDropsLayerEl.appendChild(btn);
+        }
+        restockJustExplodedDrops = false;
+      }
+
+      const shelfSig = slots
+        .map((s) =>
+          s
+            ? `${s.kind}:${s.empty ? 'E' : s.itemId}:${s.price}:${s.discounted ? 1 : 0}:${s.sold ? 1 : 0}`
+            : 'empty'
+        )
+        .join('|');
+
+      if (shelfSig !== lastShopShelfSig && shopSlotNodes.size === 6) {
+        lastShopShelfSig = shelfSig;
+        for (let i = 0; i < 6; i += 1) {
+          const slot = slots[i] || null;
+          const node = shopSlotNodes.get(i);
+          if (!node) continue;
+
+          const isVacant =
+            !slot ||
+            Boolean(slot.empty) ||
+            Boolean(slot.sold) ||
+            (slot.kind === 'item' && slot.itemId === null);
+
+          node.btn.classList.toggle('slot-vacant', isVacant);
+          node.btn.disabled = isVacant;
+
+          if (isVacant) {
+            node.btn.removeAttribute('title');
+            const ictx = node.iconCanvas.getContext('2d');
+            if (ictx) ictx.clearRect(0, 0, node.iconCanvas.width, node.iconCanvas.height);
+            clearBmCanvas(node.priceCanvas);
+            continue;
+          }
+
+          if (slot.kind === 'key') {
+            node.btn.title = '钥匙';
+            if (basementUi) basementUi.drawShopKeyIcon(node.iconCanvas, images);
+          } else {
+            const label = slot.item && slot.item.name_zh ? slot.item.name_zh : `#${slot.itemId}`;
+            node.btn.title = label;
+            if (basementUi) basementUi.drawItemIcon(node.iconCanvas, slot.item || { id: slot.itemId }, images);
+          }
+
+          paintBmText(node.priceCanvas, `${slot.price}¢`, {
+            scale: 0.54,
+            color: slot.discounted ? PANEL_INK.accent : PANEL_INK.primary,
+            jitter: 'handwritten',
+            seed: `shop-price:${i}:${slot.price}:${slot.discounted ? 1 : 0}`,
+            padY: 1,
+          });
+        }
+      }
+
+      renderShopHoverLine();
+    }
+
+    function renderTreasureCanvas(bobLogicalPx) {
+      if (!basementUi || !treasurePedestalCanvas) return;
+      const b = getBasementData();
+      const room = b.treasure && b.treasure.room ? b.treasure.room : null;
+      const revealed = Boolean(room && room.revealed);
+      const item = revealed && room.item ? room.item : null;
+      const key = `${revealed ? item && item.id : 'blind'}|${bobLogicalPx}`;
+      if (key === lastTreasureBobKey) return;
+      lastTreasureBobKey = key;
+      basementUi.drawTreasurePedestalScene(treasurePedestalCanvas, {
+        images: getBasementImages(),
+        revealed,
+        item,
+        bobLogicalPx,
+      });
+    }
+
+    function renderBasementTreasure(b) {
+      const room = b.treasure && b.treasure.room ? b.treasure.room : null;
+      const revealed = Boolean(room && room.revealed);
+      const item = revealed && room.item ? room.item : null;
+
+      if (treasurePedestalBtn) {
+        treasurePedestalBtn.disabled = revealed || treasureActionBusy;
+      }
+      if (bmTreasureName) {
+        if (revealed && item && item.name_zh) {
+          paintBmText(bmTreasureName, item.name_zh, {
+            scale: 0.72,
+            color: item.id === 416 ? PANEL_INK.accent : PANEL_INK.primary,
+            jitter: 'handwritten',
+            seed: `treasure-item:${item.id}`,
+          });
+        } else {
+          clearBmCanvas(bmTreasureName);
+        }
+      }
+
+      lastTreasureBobKey = '';
+      renderTreasureCanvas(0);
+    }
+
+    function renderBasementDice(b, images) {
+      const room = b.dice && b.dice.room ? b.dice.room : null;
+      const triggered = Boolean(room && room.triggered);
+      const pips = room && Number.isFinite(room.pips) ? room.pips : 1;
+      const lastResult = b.dice && b.dice.lastResult ? b.dice.lastResult : null;
+
+      if (basementUi) {
+        basementUi.drawDiceRoomFloor(diceFloorCanvas, pips, images);
+      }
+      if (diceFloorBtn) {
+        diceFloorBtn.disabled = triggered || diceActionBusy;
+      }
+      if (bmDiceResult) {
+        if (triggered && lastResult) {
+          const text = formatShortDiceResult(lastResult);
+          paintBmText(bmDiceResult, text, {
+            scale: 0.62,
+            color: PANEL_INK.accent,
+            jitter: 'handwritten',
+            seed: `dice-res:${pips}:${text}`,
+          });
+        } else if (!triggered && diceFloorHovered) {
+          const hintMap =
+            (basementUi && basementUi.DICE_FACE_EFFECT_HINTS) || DICE_EFFECT_HINT_FALLBACK;
+          const hintText = hintMap[pips] || '';
+          if (hintText) {
+            paintBmText(bmDiceResult, hintText, {
+              scale: 0.56,
+              color: PANEL_INK.primary,
+              jitter: 'subtle',
+              seed: `dice-hover:${pips}:${hintText}`,
+              padY: 1,
+            });
+          } else {
+            clearBmCanvas(bmDiceResult);
+          }
+        } else {
+          clearBmCanvas(bmDiceResult);
+        }
+      }
+    }
+
+    function renderBasement() {
+      const b = getBasementData();
+      const images = getBasementImages();
+
+      if (basementStage === 'entry') {
+        renderBasementEntry(b, images);
+      } else if (basementStage === 'door') {
+        renderBasementDoor(b, images);
+      } else if (basementStage === 'shop') {
+        if (!b.shop || !b.shop.unlockedToday) {
+          setBasementStage('entry');
+          return;
+        }
+        renderBasementShop(b, images);
+      } else if (basementStage === 'treasure') {
+        if (!b.treasure || !b.treasure.room || !b.treasure.room.unlocked) {
+          setBasementStage('entry');
+          return;
+        }
+        renderBasementTreasure(b);
+      } else if (basementStage === 'dice') {
+        if (!b.dice || !b.dice.room || !b.dice.room.unlocked) {
+          setBasementStage('entry');
+          return;
+        }
+        renderBasementDice(b, images);
+      }
+    }
+
+    async function handleDoorUnlock() {
+      if (doorUnlockBusy || !bridge) return;
+      doorUnlockBusy = true;
+      doorFeedback = { text: '', isError: false };
+      renderBasement();
+
+      try {
+        let res = null;
+        if (basementDoorRoom === 'shop' && typeof bridge.openBasementShop === 'function') {
+          res = await bridge.openBasementShop();
+        } else if (basementDoorRoom === 'treasure' && typeof bridge.openTreasureRoom === 'function') {
+          res = await bridge.openTreasureRoom();
+        } else if (basementDoorRoom === 'dice' && typeof bridge.openDiceRoom === 'function') {
+          res = await bridge.openDiceRoom();
+        }
+
+        if (!res || !res.ok) {
+          doorUnlockBusy = false;
+          applyBasementResponseState(res);
+          let shortErr = '无法开锁';
+          if (res && res.reason === 'cooldown') {
+            shortErr = formatTreasureCooldownText(res.remainingMs);
+          } else if (res && res.reason === 'insufficient_keys') {
+            shortErr = '钥匙不足';
+          }
+          doorFeedback = { text: shortErr, isError: true };
+          renderBasement();
+          return;
+        }
+
+        applyBasementResponseState(res);
+        playUiSfx('unlock');
+        doorFeedback = { text: '', isError: false };
+        renderState();
+
+        const targetStage = basementDoorRoom;
+        shopNotice = null;
+        shopHoverIndex = null;
+        lastShopShelfSig = '';
+        doorTransitionTimer = window.setTimeout(() => {
+          doorTransitionTimer = null;
+          doorUnlockBusy = false;
+          doorFeedback = { text: '', isError: false };
+          setBasementStage(targetStage);
+        }, 140);
+      } catch (_err) {
+        doorUnlockBusy = false;
+        doorFeedback = { text: '开锁失败', isError: true };
+        renderBasement();
+      }
+    }
+
+    async function handleBuyShopSlot(slotIndex) {
+      if (shopActionBusy || !bridge || typeof bridge.buyShopSlot !== 'function') return;
+      shopActionBusy = true;
+      if (restockBtn) restockBtn.disabled = true;
+      try {
+        const res = await bridge.buyShopSlot(slotIndex);
+        applyBasementResponseState(res);
+        if (res && res.ok) {
+          playUiSfx('cash_register');
+          shopNotice = null;
+        } else {
+          const errText =
+            res && res.reason === 'insufficient_coins'
+              ? '金币不足'
+              : res && res.reason === 'key_cap_reached'
+              ? '钥匙已满'
+              : '';
+          shopNotice = errText ? { text: errText, isError: true } : null;
+        }
+        shopHoverIndex = null;
+      } catch (_err) {
+        shopNotice = { text: '购买失败', isError: true };
+      } finally {
+        shopActionBusy = false;
+        renderState();
+      }
+    }
+
+    async function handleRestockShop() {
+      if (shopActionBusy || !bridge || typeof bridge.restockBasementShop !== 'function') return;
+      shopActionBusy = true;
+      if (restockBtn) restockBtn.disabled = true;
+      try {
+        const res = await bridge.restockBasementShop();
+        applyBasementResponseState(res);
+        if (res && res.ok) {
+          if (res.exploded) {
+            playUiSfx('explosion_strong1');
+            window.setTimeout(() => playUiSfx('smoke_01'), 130);
+            window.setTimeout(() => playUiSfx('penny_drop'), 180);
+            restockExplosionStartMs = performance.now();
+            restockJustExplodedDrops = true;
+            if (restockBtn) restockBtn.classList.add('exploding');
+          } else {
+            playUiSfx('coin_insert');
+          }
+          shopNotice = null;
+          lastShopShelfSig = '';
+          lastShopDropsSig = '';
+        } else {
+          const errText = res && res.reason === 'insufficient_coins' ? '金币不足' : '';
+          shopNotice = errText ? { text: errText, isError: true } : null;
+        }
+        shopHoverIndex = null;
+      } catch (_err) {
+        shopNotice = { text: '补货失败', isError: true };
+      } finally {
+        shopActionBusy = false;
+        renderState();
+      }
+    }
+
+    async function handleCollectShopDrop(dropId) {
+      if (shopActionBusy || !bridge || typeof bridge.collectShopRestockDrop !== 'function') return;
+      shopActionBusy = true;
+      try {
+        const res = await bridge.collectShopRestockDrop(dropId);
+        applyBasementResponseState(res);
+        if (res && res.ok) {
+          playUiSfx('penny_pickup');
+          shopNotice = null;
+          shopDropHoverKind = null;
+          lastShopDropsSig = '';
+        } else if (res && res.reason === 'coin_cap_reached') {
+          shopNotice = { text: '金币已满', isError: true };
+        }
+      } catch (_err) {
+        /* 静默降级 */
+      } finally {
+        shopActionBusy = false;
+        renderState();
+      }
+    }
+
+    async function handleClaimTreasure() {
+      if (treasureActionBusy || !bridge || typeof bridge.claimTreasureItem !== 'function') return;
+      const b = getBasementData();
+      if (b.treasure && b.treasure.room && b.treasure.room.revealed) return;
+      treasureActionBusy = true;
+      try {
+        const res = await bridge.claimTreasureItem();
+        applyBasementResponseState(res);
+        if (res && res.ok) {
+          playUiSfx('powerup_1');
+        }
+        renderState();
+      } catch (_err) {
+        /* 静默降级 */
+      } finally {
+        treasureActionBusy = false;
+        renderBasement();
+      }
+    }
+
+    async function handleLeaveTreasure() {
+      const b = getBasementData();
+      if (b.treasure && b.treasure.room && b.treasure.room.claimed && bridge && typeof bridge.closeTreasureRoom === 'function') {
+        try {
+          const res = await bridge.closeTreasureRoom();
+          applyBasementResponseState(res);
+        } catch (_err) {
+          /* ignore */
+        }
+      }
+      setBasementStage('entry');
+      renderState();
+    }
+
+    async function handleTriggerDice() {
+      if (diceActionBusy || !bridge || typeof bridge.triggerDiceRoom !== 'function') return;
+      const b = getBasementData();
+      if (b.dice && b.dice.room && b.dice.room.triggered) return;
+      diceFloorHovered = false;
+      diceActionBusy = true;
+      try {
+        const res = await bridge.triggerDiceRoom();
+        applyBasementResponseState(res);
+        if (res && res.ok) {
+          playUiSfx('d6_roll');
+        }
+        renderState();
+      } catch (_err) {
+        /* 静默降级 */
+      } finally {
+        diceActionBusy = false;
+        renderBasement();
+      }
+    }
+
+    async function handleLeaveDice() {
+      const b = getBasementData();
+      if (b.dice && b.dice.room && b.dice.room.triggered && bridge && typeof bridge.closeDiceRoom === 'function') {
+        try {
+          const res = await bridge.closeDiceRoom();
+          applyBasementResponseState(res);
+        } catch (_err) {
+          /* ignore */
+        }
+      }
+      setBasementStage('entry');
+      renderState();
+    }
+
+    async function handleQuickRefreshBasement() {
+      if (quickRefreshBusy || !bridge || typeof bridge.refreshBasementCooldowns !== 'function') return;
+      quickRefreshBusy = true;
+      if (quickRefreshBtn) quickRefreshBtn.disabled = true;
+      try {
+        const res = await bridge.refreshBasementCooldowns();
+        applyBasementResponseState(res);
+        if (res && res.ok) {
+          playUiSfx('paper_in');
+          doorFeedback = { text: '', isError: false };
+          shopNotice = null;
+          lastShopDropsSig = '';
+          restockExplosionStartMs = 0;
+          if (restockBtn) restockBtn.classList.remove('exploding');
+        }
+      } catch (_err) {
+        /* 静默降级 */
+      } finally {
+        quickRefreshBusy = false;
+        if (quickRefreshBtn) quickRefreshBtn.disabled = false;
+        renderState();
+      }
+    }
+
+    if (quickRefreshBtn) {
+      quickRefreshBtn.addEventListener('click', handleQuickRefreshBasement);
+    }
+
+    if (roomBtns.shop) {
+      roomBtns.shop.addEventListener('click', () => {
+        const b = getBasementData();
+        shopNotice = null;
+        shopHoverIndex = null;
+        if (b.shop && b.shop.unlockedToday) {
+          setBasementStage('shop');
+          if (bridge && typeof bridge.getBasementState === 'function') {
+            bridge
+              .getBasementState()
+              .then((snap) => {
+                if (snap && typeof snap === 'object') {
+                  applyBasementResponseState(snap);
+                  renderState();
+                }
+              })
+              .catch(() => {});
+          }
+        } else {
+          openDoorStage('shop');
+        }
+      });
+    }
+    if (roomBtns.treasure) {
+      roomBtns.treasure.addEventListener('click', () => {
+        const b = getBasementData();
+        if (b.treasure && b.treasure.room && b.treasure.room.unlocked && !b.treasure.room.claimed) {
+          setBasementStage('treasure');
+        } else {
+          openDoorStage('treasure');
+        }
+      });
+    }
+    if (roomBtns.dice) {
+      roomBtns.dice.addEventListener('click', () => {
+        const b = getBasementData();
+        if (b.dice && b.dice.room && b.dice.room.unlocked && !b.dice.room.triggered) {
+          setBasementStage('dice');
+        } else {
+          openDoorStage('dice');
+        }
+      });
+    }
+
+    if (doorBackBtn) doorBackBtn.addEventListener('click', () => setBasementStage('entry'));
+    if (doorCanvasBtn) doorCanvasBtn.addEventListener('click', handleDoorUnlock);
+
+    if (shopBackBtn) shopBackBtn.addEventListener('click', () => setBasementStage('entry'));
+    if (restockBtn) restockBtn.addEventListener('click', handleRestockShop);
+    if (collectAllDropsBtn) collectAllDropsBtn.addEventListener('click', () => handleCollectShopDrop('all'));
+
+    if (treasureBackBtn) treasureBackBtn.addEventListener('click', handleLeaveTreasure);
+    if (treasurePedestalBtn) treasurePedestalBtn.addEventListener('click', handleClaimTreasure);
+
+    if (diceBackBtn) diceBackBtn.addEventListener('click', handleLeaveDice);
+    if (diceFloorBtn) diceFloorBtn.addEventListener('click', handleTriggerDice);
+    if (diceFloorCanvas) {
+      diceFloorCanvas.addEventListener('mouseenter', () => {
+        diceFloorHovered = true;
+        if (basementStage === 'dice') {
+          renderBasementDice(getBasementData(), getBasementImages());
+        }
+      });
+      diceFloorCanvas.addEventListener('mouseleave', () => {
+        diceFloorHovered = false;
+        if (basementStage === 'dice') {
+          renderBasementDice(getBasementData(), getBasementImages());
+        }
+      });
     }
 
     // 6. 动态像素小头像（30 FPS）
@@ -1249,6 +2386,28 @@
         }
       }
 
+      if (!document.hidden && activeTabId === 'basement' && basementStage === 'treasure') {
+        const bobPx = Math.round(Math.sin(now * 0.0038));
+        renderTreasureCanvas(bobPx);
+      }
+
+      if (
+        !document.hidden &&
+        restockExplosionStartMs > 0 &&
+        activeTabId === 'basement' &&
+        basementStage === 'shop' &&
+        basementUi &&
+        typeof basementUi.drawRestockExplosionFrame === 'function' &&
+        restockCanvasEl
+      ) {
+        const progress = (now - restockExplosionStartMs) / RESTOCK_EXPLOSION_DURATION_MS;
+        basementUi.drawRestockExplosionFrame(restockCanvasEl, progress, getBasementImages());
+        if (progress >= 1) {
+          restockExplosionStartMs = 0;
+          if (restockBtn) restockBtn.classList.remove('exploding');
+        }
+      }
+
       window.requestAnimationFrame(drawAvatarFrame);
     }
 
@@ -1267,6 +2426,20 @@
         pane.classList.toggle('active', pane.id === `tab-${tabId}`);
       }
       renderTabLabels();
+      if (tabId === 'basement') {
+        renderBasement();
+        if (bridge && typeof bridge.getBasementState === 'function') {
+          bridge
+            .getBasementState()
+            .then((snap) => {
+              if (snap && typeof snap === 'object') {
+                applyBasementResponseState(snap);
+                renderState();
+              }
+            })
+            .catch(() => {});
+        }
+      }
     }
 
     for (const btn of tabBtns) {
@@ -1519,15 +2692,47 @@
       });
     }
 
-    // 暴露轻量只读状态查询（便于端到端核验 BMFont 加载状态与 Tab 切换）
+    // 暴露轻量只读状态查询（便于端到端核验 BMFont 加载状态、Tab 切换与地下室三段式界面）
     root.BabyPlum = root.BabyPlum || {};
     root.BabyPlum.panelInspect = {
       getBmFontStatus: () => (bmfont ? bmfont.getStatus() : null),
       getActiveTab: () => activeTabId,
       switchTab,
+      getBasementStage: () => basementStage,
+      getBasementDoorRoom: () => basementDoorRoom,
     };
 
-    window.setInterval(renderTimerDisplay, 250);
+    function tickBasementCooldowns() {
+      if (activeTabId !== 'basement') return;
+      const b = getBasementData();
+      if (basementStage === 'entry') {
+        renderBasementEntryCountdowns(b);
+      } else if (basementStage === 'door' && basementDoorRoom === 'treasure') {
+        const cdMs = getLiveTreasureCooldownMs(b);
+        if (cdMs > 0) {
+          if (doorFeedback && doorFeedback.text && doorFeedback.text.startsWith('冷却 ')) {
+            doorFeedback.text = formatTreasureCooldownText(cdMs);
+          }
+          if (bmDoorFeedback) {
+            const text = formatTreasureCooldownText(cdMs);
+            paintBmText(bmDoorFeedback, text, {
+              scale: 0.62,
+              color: doorFeedback && doorFeedback.isError ? PANEL_INK.accent : PANEL_INK.secondary,
+              jitter: 'subtle',
+              seed: `door-cd:${text}`,
+            });
+          }
+        } else if (bmDoorFeedback && (!doorFeedback || !doorFeedback.text || doorFeedback.text.startsWith('冷却 '))) {
+          doorFeedback = { text: '', isError: false };
+          clearBmCanvas(bmDoorFeedback);
+        }
+      }
+    }
+
+    window.setInterval(() => {
+      renderTimerDisplay();
+      tickBasementCooldowns();
+    }, 250);
     updateCustomRewardPreview();
     renderState();
     window.requestAnimationFrame(drawAvatarFrame);

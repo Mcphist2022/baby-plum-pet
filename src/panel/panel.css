@@ -144,6 +144,7 @@ body {
   position: relative;
   z-index: 3;
   padding: 3px 3px 2px 2px;
+  margin: 0 1px;
   transform: rotate(1.2deg);
   transform-origin: center top;
   background-color: transparent;
@@ -265,7 +266,7 @@ body {
   gap: 0;
 }
 
-/* 底层 · 4-Tab 导航撕边纸（双纸清爽排列，纵向留白自然承接 M5.2 地下室/图鉴） */
+/* 底层 · 5-Tab 导航撕边纸（养成 / 换肤 / 定时 / 地下室 / 设置，紧凑行高确保 136px 纵向零溢出） */
 .tab-nav {
   position: relative;
   z-index: 2;
@@ -274,9 +275,9 @@ body {
   display: flex;
   flex-direction: column;
   justify-content: flex-start;
-  gap: 6px;
-  padding: 10px 4px 6px 4px;
-  margin-top: 0;
+  gap: 2px;
+  padding: 6px 4px 4px 4px;
+  margin: 0 1px 2px 1px;
   transform: rotate(-0.8deg);
   transform-origin: center center;
   background-color: transparent;
@@ -291,7 +292,8 @@ body {
 .tab-item {
   border: none;
   background: transparent;
-  padding: 1px 4px 1px 2px;
+  padding: 0 4px 0 2px;
+  min-height: 24px;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -313,7 +315,11 @@ body {
 }
 
 .tab-item:nth-of-type(4) {
-  transform: rotate(0.6deg) translateX(2px);
+  transform: rotate(0.4deg) translateX(1px);
+}
+
+.tab-item:nth-of-type(5) {
+  transform: rotate(-0.3deg) translateX(2px);
 }
 
 .tab-item:hover {
@@ -613,9 +619,25 @@ html.no-paper-sprites .stage-sheet {
 
 .care-layout {
   display: grid;
-  grid-template-columns: 76px 1fr;
+  grid-template-columns: 80px 1fr;
   gap: 3px;
   align-items: center;
+}
+
+.checkin-reward-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  white-space: nowrap;
+  line-height: 1;
+}
+
+.checkin-pickup-icon {
+  width: 11px;
+  height: 11px;
+  flex-shrink: 0;
+  display: block;
+  image-rendering: pixelated;
 }
 
 .supply-grid {
@@ -887,4 +909,441 @@ html.no-paper-sprites .stage-sheet {
 
 .hidden {
   display: none !important;
+}
+
+/* ==================== 5. 地下室极简纯羊皮纸 UI（100% 面板像素字体 · 零边框零滚动条） ==================== */
+#tab-basement.tab-pane {
+  gap: 0;
+  overflow: hidden;
+  font-family: "IsaacPixelCJK", monospace;
+}
+
+.basement-stage {
+  position: relative;
+  display: none;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.basement-stage.active {
+  display: flex;
+}
+
+/* 所有子页面统一左上角极简「入口」返回（无箭头、无横线、无外框） */
+.basement-corner-back {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 10;
+  border: none;
+  background: transparent;
+  padding: 0 2px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  cursor: pointer;
+  transition: transform 80ms ease;
+}
+
+.basement-corner-back:hover {
+  transform: translateX(2px);
+}
+
+.basement-corner-back:hover .mini-cursor {
+  visibility: visible;
+}
+
+/* 阶段 1：入口页（极简对齐左侧导航风格） */
+.basement-entry-list {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.basement-entry-row {
+  border: none;
+  background: transparent;
+  padding: 2px 4px;
+  width: 214px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 9px;
+  cursor: pointer;
+  transition: transform 80ms ease;
+}
+
+.basement-entry-row:hover {
+  transform: translateX(3px) scale(1.03);
+}
+
+.basement-entry-row:hover .mini-cursor {
+  visibility: visible;
+}
+
+.entry-cd-bm {
+  margin-left: 2px;
+  flex-shrink: 0;
+}
+
+.room-entry-icon {
+  width: 48px;
+  height: 36px;
+  flex-shrink: 0;
+  display: block;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+.basement-refresh-line {
+  height: 20px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.basement-quick-refresh-btn {
+  border: none;
+  background: transparent;
+  padding: 0 11px 0 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  cursor: pointer;
+  transition: transform 70ms ease;
+}
+
+.basement-quick-refresh-btn:hover:not(:disabled) {
+  transform: translateX(2px);
+}
+
+.basement-quick-refresh-btn:hover:not(:disabled) .mini-cursor {
+  visibility: visible;
+}
+
+.basement-quick-refresh-btn:active:not(:disabled) {
+  transform: translateX(1px) scale(0.96);
+}
+
+.basement-collection-line {
+  height: 20px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* 阶段 2 / 3B / 3C 居中纯羊皮纸容器 */
+.basement-center-col {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  overflow: hidden;
+}
+
+.dice-center-col {
+  padding-top: 10px;
+  gap: 6px;
+}
+
+.basement-minimal-line {
+  height: 22px;
+  max-width: 100%;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.door-canvas-btn,
+.treasure-canvas-btn,
+.dice-canvas-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+  transition: transform 80ms ease;
+}
+
+.door-canvas-btn:hover:not(:disabled),
+.treasure-canvas-btn:hover:not(:disabled),
+.dice-canvas-btn:hover:not(:disabled) {
+  transform: scale(1.04);
+}
+
+.door-canvas-btn:active:not(:disabled),
+.treasure-canvas-btn:active:not(:disabled),
+.dice-canvas-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.door-canvas-btn:disabled,
+.treasure-canvas-btn:disabled,
+.dice-canvas-btn:disabled {
+  cursor: default;
+}
+
+#basement-door-canvas {
+  width: 128px;
+  height: 96px;
+  display: block;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+#treasure-pedestal-canvas {
+  width: 128px;
+  height: 116px;
+  display: block;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+#dice-floor-canvas {
+  width: 160px;
+  height: 160px;
+  display: block;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+/* 阶段 3A：原版以撒商店构图（顶部左补货机+中店长雕像 · 中排2位 · 下排4位 · 纯羊皮纸无框） */
+.shop-room-layout {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: stretch;
+  overflow: hidden;
+}
+
+.shop-top-zone {
+  position: relative;
+  height: 78px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.restock-machine-btn {
+  position: absolute;
+  left: 14px;
+  bottom: 0;
+  border: none;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+  transition: transform 80ms ease;
+}
+
+.restock-machine-btn:hover:not(:disabled) {
+  transform: scale(1.06);
+}
+
+.restock-machine-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.restock-machine-btn.is-broken {
+  cursor: default;
+}
+
+.restock-machine-btn.exploding {
+  animation: restockShake 260ms steps(4, end);
+}
+
+@keyframes restockShake {
+  0% { transform: translate(0, 0); }
+  25% { transform: translate(-3px, -2px); }
+  50% { transform: translate(3px, 1px); }
+  75% { transform: translate(-2px, 2px); }
+  100% { transform: translate(0, 0); }
+}
+
+#restock-machine-canvas {
+  width: 64px;
+  height: 64px;
+  display: block;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+.shopkeeper-canvas {
+  width: 72px;
+  height: 72px;
+  margin-bottom: -6px;
+  display: block;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  pointer-events: none;
+}
+
+.shop-mid-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 56px;
+  height: 58px;
+  flex-shrink: 0;
+}
+
+.shop-bot-row {
+  display: grid;
+  grid-template-columns: repeat(4, 56px);
+  justify-content: space-between;
+  align-items: end;
+  height: 58px;
+  flex-shrink: 0;
+  padding: 0 8px;
+}
+
+.shop-slot-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  width: 56px;
+  height: 56px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0;
+  cursor: pointer;
+  transition: transform 70ms ease;
+}
+
+.shop-slot-btn:hover:not(:disabled),
+.shop-slot-btn:focus-visible:not(:disabled) {
+  transform: translateY(-2px) scale(1.05);
+  outline: none;
+}
+
+.shop-slot-btn:active:not(:disabled) {
+  transform: translateY(0) scale(0.97);
+}
+
+.shop-slot-icon-wrap {
+  width: 40px;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.shop-slot-canvas {
+  width: 40px;
+  height: 40px;
+  display: block;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+.shop-slot-canvas.key-canvas {
+  width: 32px;
+  height: 32px;
+}
+
+.shop-slot-price-canvas {
+  margin-top: -2px;
+  flex-shrink: 0;
+}
+
+/* 特殊池为空、商品已购或补货机炸毁后：位置直接完全空白消失（严禁留置灰图标或“已购”字样） */
+.slot-vacant {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+.shop-hover-line {
+  position: relative;
+  z-index: 8;
+  height: 18px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+/* 补货机炸毁散落硬币地面层（零滚动条、仅单枚硬币区域捕获点击） */
+.shop-drops-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.shop-drop-coin-btn {
+  position: absolute;
+  pointer-events: auto;
+  border: none;
+  background: transparent;
+  padding: 2px;
+  cursor: pointer;
+  transition: transform 70ms ease;
+}
+
+.shop-drop-coin-btn:hover,
+.shop-drop-coin-btn:focus-visible {
+  transform: translateY(-2px) scale(1.12);
+  outline: none;
+}
+
+.shop-drop-coin-btn:active {
+  transform: scale(0.92);
+}
+
+.shop-drop-coin-btn.just-dropped {
+  animation: shopCoinDropIn 260ms ease-out;
+}
+
+@keyframes shopCoinDropIn {
+  0% { transform: translateY(-10px) scale(0.8); opacity: 0.25; }
+  65% { transform: translateY(2px) scale(1.06); opacity: 1; }
+  100% { transform: translateY(0) scale(1); opacity: 1; }
+}
+
+.shop-drop-coin-canvas {
+  width: 28px;
+  height: 14px;
+  display: block;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+.shop-collect-all-btn {
+  border: none;
+  background: transparent;
+  padding: 0 3px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  cursor: pointer;
+  transition: transform 70ms ease;
+}
+
+.shop-collect-all-btn:hover {
+  transform: translateX(2px);
+}
+
+.shop-collect-all-btn:hover .mini-cursor {
+  visibility: visible;
 }
