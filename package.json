@@ -1,0 +1,22 @@
+{
+  "name": "baby-plum-pet",
+  "version": "0.1.0",
+  "private": true,
+  "description": "《以撒的结合》糖梅宝宝桌面宠物（Electron + HTML5 Canvas）",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test"
+  },
+  "keywords": [
+    "electron",
+    "desktop-pet",
+    "canvas",
+    "baby-plum",
+    "binding-of-isaac"
+  ],
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^45.8.2"
+  }
+}

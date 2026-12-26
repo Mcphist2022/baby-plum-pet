@@ -1,0 +1,1680 @@
+/**
+ * 糖梅宝宝桌宠 · Electron 主进程入口（由 M0 占位升级为 M1 实现 + M4 配置/音效代理 + M5 独立控制面板与 4 皮肤）
+ *
+ * 职责（M1 实现 + M4/M5 扩展）：
+ *   1. 创建“单全屏锁定画布”窗口：覆盖主显示器全屏、透明、无边框、高置顶层级、不占任务栏、不可缩放与移动、无阴影。
+ *   2. 创建独立无边框圆角多标签控制面板子窗口（panel.html + panel_preload.js，启动预创建默认隐藏），
+ *      就近宠物/溜溜笛弹出并严格夹紧在 workArea 内；带失焦保护窗（220ms），关闭/失焦恢复主画布 THROUGH 防锁死。
+ *   3. 系统托盘（永久逃生通道）：原版像素 16x16/32x32 锐利图标（随皮肤热更）+ 动态菜单
+ *      （打开控制面板 / 收起态召回 / 重置位置到屏幕中央 / 静音勾选同步 / 退出）；
+ *      退出时执行 globalShortcut.unregisterAll()、强制落盘配置并彻底销毁双窗口、托盘与定时器，杜绝僵尸进程。
+ *   4. 注册全局 F9 快捷键（注册失败安全降级并记录警告日志，绝不崩溃），经 IPC 通知渲染进程切换调试 HUD。
+ *   5. 执行渲染进程请求的鼠标穿透切换（setIgnoreMouseEvents），配合窗口 blur、面板开关与 OS 光标看门狗防锁死。
+ *   6. 经 src/core/storage.js 读写本地 config.json（schema_version: 1，含 skin 与 4 档 scale），
+ *      启动一次性扫描/缓存皮肤、.anm2、素材与音效（运行期零读盘）。
+ *
+ * 禁止：
+ *   - 不写任何游戏 / 弹幕 / 状态机业务逻辑；不直接操作 Canvas 或 DOM。
+ *   - 不通过移动系统窗口实现拖拽（拖拽只改渲染进程内存坐标，避免高分屏 DPI 抖动与坐标偏移）。
+ */
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const zlib = require('node:zlib');
+const {
+  app,
+  BrowserWindow,
+  Menu,
+  Tray,
+  globalShortcut,
+  ipcMain,
+  nativeImage,
+  screen,
+} = require('electron');
+
+const { Storage, DEFAULT_CONFIG, createFileAdapter } = require('./src/core/storage.js');
+const economyCore = require('./src/core/economy.js');
+
+const VALID_SCALES = Object.freeze([1, 1.5, 2, 3]);
+const VALID_SKINS = Object.freeze(['classic', 'delirium', 'fruity', 'delirium_fruity']);
+const VALID_PANEL_THEMES = economyCore.VALID_PANEL_THEMES;
+
+const CHANNELS = Object.freeze({
+  SET_IGNORE_MOUSE: 'baby-plum:set-ignore-mouse',
+  GET_SKILLS_CONFIG: 'baby-plum:get-skills-config',
+  GET_ASSET_BUNDLE: 'baby-plum:get-asset-bundle',
+  GET_CONFIG: 'baby-plum:get-config',
+  SAVE_CONFIG: 'baby-plum:save-config',
+  ECONOMY_EARN: 'baby-plum:economy-earn',
+  ECONOMY_UPDATED: 'baby-plum:economy-updated',
+  SHOW_CONTEXT_MENU: 'baby-plum:show-context-menu',
+  CONTEXT_MENU_ACTION: 'baby-plum:context-menu-action',
+  OPEN_PANEL: 'baby-plum:open-panel',
+  SYNC_PANEL_STATE: 'baby-plum:sync-panel-state',
+  PANEL_GET_STATE: 'baby-plum:panel-get-state',
+  PANEL_GET_ASSETS: 'baby-plum:panel-get-assets',
+  PANEL_STATE_UPDATE: 'baby-plum:panel-state-update',
+  PANEL_COMMAND: 'baby-plum:panel-command',
+  PANEL_HIDE: 'baby-plum:panel-hide',
+  SYNC_TRAY_STATE: 'baby-plum:sync-tray-state',
+  REQUEST_QUIT: 'baby-plum:request-quit',
+  DISPLAY_WORK_AREA: 'baby-plum:display-work-area',
+  RESET_POSITION: 'baby-plum:tray-reset-position',
+  TOGGLE_HUD: 'baby-plum:toggle-hud',
+  FORCE_THROUGH: 'baby-plum:force-through',
+  WATCHDOG_CURSOR: 'baby-plum:watchdog-cursor',
+});
+
+const PANEL_WIDTH = 540;
+const PANEL_HEIGHT = 580;
+const PANEL_MARGIN_PX = 8;
+const PANEL_ANCHOR_GAP_PX = 56;
+const PANEL_BLUR_GUARD_MS = 220;
+
+const WATCHDOG_INTERVAL_MS = 100;
+const HARD_QUIT_MAX_MS = 2200;
+const DEFAULT_SFX_SLOTS = Object.freeze([
+  'slam',
+  'spin',
+  'bounce',
+  'flute',
+  'bye',
+  'defeat',
+  'penny_drop',
+  'penny_pickup',
+]);
+
+let mainWindow = null;
+let panelWindow = null;
+let tray = null;
+let watchdogTimer = null;
+let quitFallbackTimer = null;
+let currentIgnoreMouse = true;
+let isDraggingActive = false;
+let isContextMenuOpen = false;
+let isPanelOpen = false;
+let panelShownAt = 0;
+let isTraySpared = false;
+let isTrayMuted = true;
+let currentTraySkin = 'classic';
+let isQuitting = false;
+let displayListenerAttached = false;
+let cachedSkillsConfig = null;
+let cachedSkinsConfig = null;
+let cachedAssetBundle = null;
+let cachedAppIcon = null;
+const cachedSkinIcons = new Map();
+let configStorage = null;
+let latestConfigCache = null;
+let latestPanelState = null;
+let latestCareNotice = null;
+
+function readPackageVersion() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
+    return pkg && typeof pkg.version === 'string' ? pkg.version : '0.1.0';
+  } catch (_error) {
+    return '0.1.0';
+  }
+}
+
+const APP_VERSION = readPackageVersion();
+
+function readTextIfExists(relativePath) {
+  const fullPath = path.join(__dirname, relativePath);
+  try {
+    if (!fs.existsSync(fullPath)) return null;
+    return fs.readFileSync(fullPath, 'utf8');
+  } catch (error) {
+    console.warn(`[main] 读取 ${relativePath} 失败，将安全降级:`, error);
+    return null;
+  }
+}
+
+function relativeUrlIfExists(relativePath) {
+  const fullPath = path.join(__dirname, relativePath);
+  try {
+    return fs.existsSync(fullPath) ? `./${relativePath.replace(/\\/g, '/')}` : null;
+  } catch (_error) {
+    return null;
+  }
+}
+
+function getRelativeWorkArea() {
+  const display = screen.getPrimaryDisplay();
+  const bounds = display.bounds;
+  const work = display.workArea;
+  return {
+    x: Math.max(0, work.x - bounds.x),
+    y: Math.max(0, work.y - bounds.y),
+    width: Math.max(1, work.width),
+    height: Math.max(1, work.height),
+  };
+}
+
+/**
+ * 启动期一次性扫描 6 个标准音效槽位（assets/sfx/<slot>.wav 优先，缺失回退 assets/raw/sfx/<slot>.wav）。
+ * 存在的音频一次性读入内存转为 base64，缺失项为 null 触发渲染层静默跳过。
+ */
+function scanSfxBundleOnce(skillsConfig) {
+  const slots =
+    skillsConfig &&
+    skillsConfig.sfx &&
+    Array.isArray(skillsConfig.sfx.slots) &&
+    skillsConfig.sfx.slots.length > 0
+      ? skillsConfig.sfx.slots.filter((s) => typeof s === 'string' && s.length > 0)
+      : DEFAULT_SFX_SLOTS;
+
+  const sfx = {};
+  for (let i = 0; i < slots.length; i += 1) {
+    const slot = slots[i];
+    const candidates = [
+      `assets/sfx/${slot}.wav`,
+      `assets/raw/sfx/${slot}.wav`,
+      `assets/raw/shop/sfx/${slot}.wav`,
+    ];
+    let resolved = null;
+
+    for (let k = 0; k < candidates.length; k += 1) {
+      const rel = candidates[k];
+      const fullPath = path.join(__dirname, rel);
+      try {
+        if (fs.existsSync(fullPath)) {
+          const stat = fs.statSync(fullPath);
+          if (stat.isFile() && stat.size > 0) {
+            const buf = fs.readFileSync(fullPath);
+            resolved = {
+              url: `./${rel.replace(/\\/g, '/')}`,
+              dataBase64: buf.toString('base64'),
+            };
+            break;
+          }
+        }
+      } catch (_error) {
+        /* 单个槽位读取失败静默降级 */
+      }
+    }
+    sfx[slot] = resolved;
+  }
+  return sfx;
+}
+
+/**
+ * 启动时一次性读取 data/skills.json 至内存并缓存（运行期禁止读盘）。
+ * @returns {object|null}
+ */
+function loadSkillsConfigOnce() {
+  if (cachedSkillsConfig !== null) return cachedSkillsConfig;
+  const skillsPath = path.join(__dirname, 'data', 'skills.json');
+  try {
+    const raw = fs.readFileSync(skillsPath, 'utf8');
+    const parsed = JSON.parse(raw);
+    cachedSkillsConfig = parsed && typeof parsed === 'object' ? parsed : null;
+  } catch (error) {
+    console.warn('[main] 读取 data/skills.json 失败，将由渲染层回退默认阈值:', error);
+    cachedSkillsConfig = null;
+  }
+  return cachedSkillsConfig;
+}
+
+/**
+ * 启动时一次性读取 data/skins.json 至内存并缓存（运行期禁止读盘）。
+ * @returns {object|null}
+ */
+function loadSkinsConfigOnce() {
+  if (cachedSkinsConfig !== null) return cachedSkinsConfig;
+  const skinsPath = path.join(__dirname, 'data', 'skins.json');
+  try {
+    const raw = fs.readFileSync(skinsPath, 'utf8');
+    const parsed = JSON.parse(raw);
+    cachedSkinsConfig = parsed && typeof parsed === 'object' ? parsed : null;
+  } catch (error) {
+    console.warn('[main] 读取 data/skins.json 失败，将由渲染层回退默认皮肤清单:', error);
+    cachedSkinsConfig = null;
+  }
+  return cachedSkinsConfig;
+}
+
+/**
+ * 启动时一次性读取 .anm2 文本、皮肤清单、校验素材存在性并扫描音效（运行期零读盘，缺失项为 null 触发安全兜底）。
+ */
+function loadAssetBundleOnce() {
+  if (cachedAssetBundle !== null) {
+    cachedAssetBundle.workArea = getRelativeWorkArea();
+    return cachedAssetBundle;
+  }
+  const skills = loadSkillsConfigOnce();
+  const skins = loadSkinsConfigOnce();
+  cachedAssetBundle = {
+    skins,
+    anm2: {
+      babyplum: readTextIfExists('assets/raw/908.000_baby plum.anm2'),
+      fruityplum: readTextIfExists('assets/raw/skins/fruity_plum/003.225_fruity plum.anm2'),
+      projectile: readTextIfExists('assets/raw/tears/009.000_projectile.anm2'),
+      poof: readTextIfExists('assets/raw/tears/1000.014_ripple poof blood.anm2'),
+      creep: readTextIfExists('assets/raw/tears/1000.022_creep (red).anm2'),
+      hushProjectile: readTextIfExists('assets/raw/tears/variants/009.006_hush projectile.anm2'),
+      hushPoof: readTextIfExists('assets/raw/tears/variants/1000.102_bullet poof_hush.anm2'),
+      creepWhite: readTextIfExists('assets/raw/tears/variants/1000.025_creep (white).anm2'),
+      coinPenny: readTextIfExists('assets/raw/coins/005.021_penny.anm2'),
+      coinNickel: readTextIfExists('assets/raw/coins/005.022_nickel.anm2'),
+      coinDime: readTextIfExists('assets/raw/coins/005.023_dime.anm2'),
+    },
+    images: {
+      babyplum: relativeUrlIfExists('assets/raw/babyplum.png'),
+      delirium: relativeUrlIfExists('assets/raw/skins/delirium/babyplum.png'),
+      fruity: relativeUrlIfExists('assets/raw/skins/fruity_plum/familiar_fruityplum.png'),
+      delirium_fruity: relativeUrlIfExists('assets/raw/skins/delirium/familiar_fruityplum.png'),
+      bulletAtlas: relativeUrlIfExists('assets/raw/tears/BulletAtlas.png'),
+      ripplePoofBlood: relativeUrlIfExists('assets/raw/tears/Effect_RipplePoofBlood.png'),
+      bloodPool: relativeUrlIfExists('assets/raw/tears/Effect_016_BloodPool.png'),
+      hushBullets: relativeUrlIfExists('assets/raw/tears/variants/hushbullets.png'),
+      hushPoof: relativeUrlIfExists('assets/raw/tears/variants/Effect_003_BloodTear_Hush.png'),
+      shadow: relativeUrlIfExists('assets/raw/tears/shadow.png'),
+      plumflute:
+        relativeUrlIfExists('assets/sprites/plumflute_clean.png') ||
+        relativeUrlIfExists('assets/raw/plumflute_clean.png'),
+      coinPenny: relativeUrlIfExists('assets/raw/coins/pickup_002_coin.png'),
+      coinNickel: relativeUrlIfExists('assets/raw/coins/pickup_002_coinblack.png'),
+      coinDime: relativeUrlIfExists('assets/raw/coins/pickup_002_coinsilver.png'),
+      uiHearts: relativeUrlIfExists('assets/raw/ui_theme/hearts/ui_hearts.png'),
+      hudPickups: relativeUrlIfExists('assets/raw/ui_theme/paper/hudpickups.png'),
+    },
+    sfx: scanSfxBundleOnce(skills),
+    workArea: getRelativeWorkArea(),
+  };
+  return cachedAssetBundle;
+}
+
+// ======================== 配置持久化（仅主进程经 storage.js 读写 config.json） ========================
+
+function resolveConfigDirectory() {
+  if (!app.isPackaged) {
+    return __dirname;
+  }
+  const exeDir = path.dirname(process.execPath);
+  try {
+    fs.accessSync(exeDir, fs.constants.W_OK);
+    return exeDir;
+  } catch (_error) {
+    return app.getPath('userData');
+  }
+}
+
+function loadDefaultConfigSchema() {
+  try {
+    const raw = fs.readFileSync(path.join(__dirname, 'data', 'config.default.json'), 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') return parsed;
+  } catch (_error) {
+    /* 回退内置 DEFAULT_CONFIG */
+  }
+  return DEFAULT_CONFIG;
+}
+
+function getEconomyConfig() {
+  const skills = loadSkillsConfigOnce();
+  return skills && skills.economy && typeof skills.economy === 'object' ? skills.economy : null;
+}
+
+function getCoinValuesConfig() {
+  const skills = loadSkillsConfigOnce();
+  const values = skills && skills.coins && skills.coins.values ? skills.coins.values : null;
+  return {
+    penny: values && Number.isFinite(values.penny) && values.penny > 0 ? Math.floor(values.penny) : 1,
+    nickel: values && Number.isFinite(values.nickel) && values.nickel > 0 ? Math.floor(values.nickel) : 5,
+    dime: values && Number.isFinite(values.dime) && values.dime > 0 ? Math.floor(values.dime) : 10,
+  };
+}
+
+function sanitizeBusinessConfig(cfg) {
+  const safeScale = cfg && VALID_SCALES.includes(cfg.scale) ? cfg.scale : 2;
+  const safeMuted = cfg && typeof cfg.muted === 'boolean' ? cfg.muted : true;
+  const safeSkin = cfg && typeof cfg.skin === 'string' && VALID_SKINS.includes(cfg.skin) ? cfg.skin : 'classic';
+  const safePanelTheme = economyCore.normalizePanelTheme(cfg && cfg.panel_theme);
+  const safeEconomy = economyCore.sanitizeEconomyState(cfg && cfg.economy, getEconomyConfig());
+  let safePosition = null;
+  if (
+    cfg &&
+    cfg.position &&
+    typeof cfg.position === 'object' &&
+    typeof cfg.position.x === 'number' &&
+    Number.isFinite(cfg.position.x) &&
+    typeof cfg.position.y === 'number' &&
+    Number.isFinite(cfg.position.y)
+  ) {
+    safePosition = {
+      x: Math.round(cfg.position.x),
+      y: Math.round(cfg.position.y),
+    };
+  }
+  return {
+    schema_version: 1,
+    scale: safeScale,
+    muted: safeMuted,
+    position: safePosition,
+    skin: safeSkin,
+    panel_theme: safePanelTheme,
+    economy: safeEconomy,
+  };
+}
+
+function ensureConfigStorage() {
+  if (configStorage) return configStorage;
+  const baseDir = resolveConfigDirectory();
+  const defaults = loadDefaultConfigSchema();
+  configStorage = new Storage({
+    adapter: createFileAdapter(fs, path, baseDir),
+    defaults,
+    key: 'config.json',
+  });
+  return configStorage;
+}
+
+function loadUserConfig() {
+  const storage = ensureConfigStorage();
+  const loaded = sanitizeBusinessConfig(storage.load());
+  const nowMs = Date.now();
+  const decayedEconomy = economyCore.applyOfflineDecay(loaded.economy, nowMs, getEconomyConfig());
+  const changed =
+    decayedEconomy.vitality !== loaded.economy.vitality ||
+    decayedEconomy.fullness !== loaded.economy.fullness ||
+    decayedEconomy.mood !== loaded.economy.mood;
+
+  loaded.economy = decayedEconomy;
+  if (changed) {
+    try {
+      storage.update({ economy: decayedEconomy });
+    } catch (_error) {
+      /* 忽略首次衰减落盘失败，保留内存最新状态 */
+    }
+  }
+
+  latestConfigCache = loaded;
+  isTrayMuted = loaded.muted;
+  currentTraySkin = loaded.skin;
+  return loaded;
+}
+
+function saveUserConfigPatch(patch) {
+  const storage = ensureConfigStorage();
+  const safePatch = {};
+  if (patch && typeof patch === 'object') {
+    if (VALID_SCALES.includes(patch.scale)) {
+      safePatch.scale = patch.scale;
+    }
+    if (typeof patch.muted === 'boolean') {
+      safePatch.muted = patch.muted;
+    }
+    if (typeof patch.skin === 'string' && VALID_SKINS.includes(patch.skin)) {
+      safePatch.skin = patch.skin;
+    }
+    if (typeof patch.panel_theme === 'string' && VALID_PANEL_THEMES.includes(patch.panel_theme)) {
+      safePatch.panel_theme = patch.panel_theme;
+    }
+    if (patch.position === null) {
+      safePatch.position = null;
+    } else if (
+      patch.position &&
+      typeof patch.position === 'object' &&
+      typeof patch.position.x === 'number' &&
+      Number.isFinite(patch.position.x) &&
+      typeof patch.position.y === 'number' &&
+      Number.isFinite(patch.position.y)
+    ) {
+      safePatch.position = {
+        x: Math.round(patch.position.x),
+        y: Math.round(patch.position.y),
+      };
+    }
+  }
+
+  try {
+    const saved = sanitizeBusinessConfig(storage.update(safePatch));
+    latestConfigCache = saved;
+    return saved;
+  } catch (error) {
+    console.error('[main] 写入 config.json 失败:', error);
+    return latestConfigCache || loadUserConfig();
+  }
+}
+
+function persistEconomyLedger(nextEconomy) {
+  const storage = ensureConfigStorage();
+  const sanitized = economyCore.sanitizeEconomyState(nextEconomy, getEconomyConfig());
+  try {
+    const saved = sanitizeBusinessConfig(storage.update({ economy: sanitized }));
+    latestConfigCache = saved;
+    return saved.economy;
+  } catch (error) {
+    console.error('[main] 写入经济账本失败:', error);
+    if (latestConfigCache) {
+      latestConfigCache.economy = sanitized;
+    }
+    return sanitized;
+  }
+}
+
+function broadcastEconomyAndPanel(meta = {}) {
+  const cfg = latestConfigCache || loadUserConfig();
+  const nowMs = Date.now();
+  const economyView = economyCore.buildEconomyView(cfg.economy, nowMs, getEconomyConfig());
+
+  if (meta.message) {
+    latestCareNotice = {
+      ok: meta.ok !== false,
+      text: meta.message,
+      reason: meta.reason || '',
+      timestamp: nowMs,
+    };
+  }
+
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(CHANNELS.ECONOMY_UPDATED, {
+      economy: economyView,
+      panel_theme: cfg.panel_theme,
+      reason: meta.reason || '',
+      deltaCoins: Number.isFinite(meta.deltaCoins) ? meta.deltaCoins : 0,
+      message: meta.message || '',
+      timestamp: nowMs,
+    });
+  }
+
+  pushPanelStateToWindow();
+}
+
+function handleEconomyEarnInMain(payload) {
+  if (!payload || typeof payload !== 'object') return;
+  const cfg = latestConfigCache || loadUserConfig();
+  const ecoCfg = getEconomyConfig();
+  const nowMs = Date.now();
+
+  if (payload.source === 'pickup') {
+    const coinValues = getCoinValuesConfig();
+    const kind = payload.kind === 'dime' || payload.kind === 'nickel' ? payload.kind : 'penny';
+    const amount = coinValues[kind] || 1;
+    const normalizedCfg = economyCore.normalizeEconomyConfig(ecoCfg);
+    const res = economyCore.addCoins(cfg.economy, amount, {
+      xpGain: normalizedCfg.pickup_xp,
+      moodGain: 1,
+      nowMs,
+      config: ecoCfg,
+    });
+    if (res.ok) {
+      persistEconomyLedger(res.economy);
+      broadcastEconomyAndPanel({
+        ok: true,
+        reason: 'pickup',
+        deltaCoins: res.added,
+      });
+    }
+    return;
+  }
+
+  if (payload.source === 'timer') {
+    const mode = typeof payload.mode === 'string' ? payload.mode : '';
+    const minutes = Number.isFinite(payload.minutes) ? payload.minutes : null;
+    const reward = economyCore.computeTimerRewardCoins(mode, minutes, ecoCfg);
+    if (reward > 0) {
+      const res = economyCore.addCoins(cfg.economy, reward, {
+        xpGain: Math.max(5, reward),
+        moodGain: 6,
+        nowMs,
+        config: ecoCfg,
+      });
+      if (res.ok) {
+        persistEconomyLedger(res.economy);
+        broadcastEconomyAndPanel({
+          ok: true,
+          reason: 'timer',
+          deltaCoins: res.added,
+          message: `定时完成！奖励 +${res.added}¢`,
+        });
+      }
+    }
+  }
+}
+
+function handleCareCheckinInMain() {
+  const cfg = latestConfigCache || loadUserConfig();
+  const res = economyCore.performDailyCheckin(cfg.economy, Date.now(), getEconomyConfig());
+  if (res.ok) {
+    persistEconomyLedger(res.economy);
+  }
+  broadcastEconomyAndPanel({
+    ok: res.ok,
+    reason: res.reason,
+    deltaCoins: res.rewardCoins || 0,
+    message: res.message,
+  });
+}
+
+function handleCareSupplyInMain(supplyId) {
+  const cfg = latestConfigCache || loadUserConfig();
+  const res = economyCore.applyCareSupply(cfg.economy, supplyId, Date.now(), getEconomyConfig());
+  if (res.ok) {
+    persistEconomyLedger(res.economy);
+  }
+  broadcastEconomyAndPanel({
+    ok: res.ok,
+    reason: res.reason,
+    deltaCoins: res.ok ? -(res.spentCoins || 0) : 0,
+    message: res.message,
+  });
+}
+
+function handlePanelThemeChangeInMain(theme) {
+  const safeTheme = economyCore.normalizePanelTheme(theme);
+  saveUserConfigPatch({ panel_theme: safeTheme });
+  broadcastEconomyAndPanel({
+    ok: true,
+    reason: 'panel_theme',
+  });
+}
+
+function flushConfigOnQuit() {
+  if (!latestConfigCache) return;
+  try {
+    ensureConfigStorage().save(latestConfigCache);
+  } catch (error) {
+    console.warn('[main] 退出前落盘 config.json 失败:', error);
+  }
+}
+
+// ======================== 动态生成 16x16 像素托盘 PNG 图标 + 4 皮肤原版托盘图标预缓存 ========================
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    let c = i;
+    for (let k = 0; k < 8; k += 1) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buffer) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buffer.length; i += 1) {
+    c = CRC32_TABLE[(c ^ buffer[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function makePngChunk(type, data) {
+  const typeBuf = Buffer.from(type, 'ascii');
+  const lenBuf = Buffer.alloc(4);
+  lenBuf.writeUInt32BE(data.length, 0);
+
+  const crcInput = Buffer.concat([typeBuf, data]);
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(crc32(crcInput), 0);
+
+  return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+}
+
+function createTrayIconPngBuffer() {
+  const width = 16;
+  const height = 16;
+  const raw = Buffer.alloc(height * (1 + width * 4));
+
+  const OUTLINE = [0x4a, 0x16, 0x2e, 0xff];
+  const BODY = [0xe0, 0x6c, 0x9f, 0xff];
+  const HIGHLIGHT = [0xf7, 0xa8, 0xc8, 0xff];
+  const EYE = [0x1c, 0x0b, 0x14, 0xff];
+
+  const cx = 7.5;
+  const cy = 7.5;
+
+  for (let y = 0; y < height; y += 1) {
+    const rowStart = y * (1 + width * 4);
+    raw[rowStart] = 0;
+
+    for (let x = 0; x < width; x += 1) {
+      const dx = x - cx;
+      const dy = y - cy;
+      const dist = Math.hypot(dx, dy);
+
+      let rgba = null;
+      if (dist <= 6.8) {
+        if (dist >= 5.5) {
+          rgba = OUTLINE;
+        } else if ((x === 5 || x === 10) && (y === 7 || y === 8)) {
+          rgba = EYE;
+        } else if (x >= 4 && x <= 6 && y >= 3 && y <= 4) {
+          rgba = HIGHLIGHT;
+        } else {
+          rgba = BODY;
+        }
+      }
+
+      if (rgba) {
+        const offset = rowStart + 1 + x * 4;
+        raw[offset] = rgba[0];
+        raw[offset + 1] = rgba[1];
+        raw[offset + 2] = rgba[2];
+        raw[offset + 3] = rgba[3];
+      }
+    }
+  }
+
+  const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+
+  const idat = zlib.deflateSync(raw);
+  const iend = Buffer.alloc(0);
+
+  return Buffer.concat([
+    signature,
+    makePngChunk('IHDR', ihdr),
+    makePngChunk('IDAT', idat),
+    makePngChunk('IEND', iend),
+  ]);
+}
+
+function createFallbackTrayIcon() {
+  try {
+    const pngBuffer = createTrayIconPngBuffer();
+    const img = nativeImage.createFromBuffer(pngBuffer);
+    if (!img.isEmpty()) return img;
+  } catch (error) {
+    console.warn('[main] 动态生成托盘图标失败，将使用空图标兜底:', error);
+  }
+  return nativeImage.createEmpty();
+}
+
+/**
+ * 从 .anm2 XML 解析 Idle 第 0 帧的精确裁切矩形（缺省兜底 { x: 0, y: 128, width: 64, height: 64 }）。
+ */
+function parseIdleFirstFrameCropRect(xmlText) {
+  const fallback = { x: 0, y: 128, width: 64, height: 64 };
+  if (typeof xmlText !== 'string' || xmlText.length === 0) return fallback;
+
+  const idleAnimMatch = /<Animation\b[^>]*Name="Idle"[^>]*>([\s\S]*?)<\/Animation>/i.exec(xmlText);
+  if (!idleAnimMatch) return fallback;
+  const layerMatch = /<LayerAnimation\b[^>]*>([\s\S]*?)<\/LayerAnimation>/i.exec(idleAnimMatch[1]);
+  if (!layerMatch) return fallback;
+  const firstFrameMatch = /<Frame\b([^>]*?)\/?\s*>/i.exec(layerMatch[1]);
+  if (!firstFrameMatch) return fallback;
+
+  const attrText = firstFrameMatch[1];
+  const readNum = (name, def) => {
+    const m = new RegExp(`\\b${name}="([^"]+)"`, 'i').exec(attrText);
+    const val = m ? Number(m[1]) : Number.NaN;
+    return Number.isFinite(val) ? Math.round(val) : def;
+  };
+
+  const width = readNum('Width', fallback.width);
+  const height = readNum('Height', fallback.height);
+  if (width <= 0 || height <= 0) return fallback;
+  return {
+    x: Math.max(0, readNum('XCrop', fallback.x)),
+    y: Math.max(0, readNum('YCrop', fallback.y)),
+    width,
+    height,
+  };
+}
+
+/**
+ * 对 BGRA 像素缓冲执行紧裁切（去除四周全透明留白并居中至 1:1 方形画布）与最近邻无损缩放。
+ */
+function trimAndScaleBgraNearest(bgraBuf, srcWidth, srcHeight, targetSize) {
+  if (!Buffer.isBuffer(bgraBuf) || srcWidth <= 0 || srcHeight <= 0 || targetSize <= 0) {
+    return null;
+  }
+  if (bgraBuf.length < srcWidth * srcHeight * 4) return null;
+
+  let minX = srcWidth;
+  let minY = srcHeight;
+  let maxX = -1;
+  let maxY = -1;
+
+  for (let y = 0; y < srcHeight; y += 1) {
+    for (let x = 0; x < srcWidth; x += 1) {
+      const alpha = bgraBuf[(y * srcWidth + x) * 4 + 3];
+      if (alpha > 0) {
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+
+  if (maxX < minX || maxY < minY) return null;
+
+  const contentW = maxX - minX + 1;
+  const contentH = maxY - minY + 1;
+  const squareSide = Math.max(contentW, contentH);
+  const offsetX = Math.floor((squareSide - contentW) / 2);
+  const offsetY = Math.floor((squareSide - contentH) / 2);
+
+  const squareBuf = Buffer.alloc(squareSide * squareSide * 4);
+  for (let y = 0; y < contentH; y += 1) {
+    const srcRow = (minY + y) * srcWidth + minX;
+    const dstRow = (offsetY + y) * squareSide + offsetX;
+    bgraBuf.copy(squareBuf, dstRow * 4, srcRow * 4, (srcRow + contentW) * 4);
+  }
+
+  const outBuf = Buffer.alloc(targetSize * targetSize * 4);
+  for (let dy = 0; dy < targetSize; dy += 1) {
+    const sy = Math.min(squareSide - 1, Math.floor(((dy + 0.5) * squareSide) / targetSize));
+    for (let dx = 0; dx < targetSize; dx += 1) {
+      const sx = Math.min(squareSide - 1, Math.floor(((dx + 0.5) * squareSide) / targetSize));
+      const srcIdx = (sy * squareSide + sx) * 4;
+      const dstIdx = (dy * targetSize + dx) * 4;
+      outBuf[dstIdx] = squareBuf[srcIdx];
+      outBuf[dstIdx + 1] = squareBuf[srcIdx + 1];
+      outBuf[dstIdx + 2] = squareBuf[srcIdx + 2];
+      outBuf[dstIdx + 3] = squareBuf[srcIdx + 3];
+    }
+  }
+
+  return outBuf;
+}
+
+function buildMultiResIconFromSheet(relSheetPath, cropRect) {
+  try {
+    const spritePath = path.join(__dirname, relSheetPath);
+    if (!fs.existsSync(spritePath)) return null;
+    const sheetImg = nativeImage.createFromPath(spritePath);
+    if (!sheetImg || sheetImg.isEmpty()) return null;
+    const sheetSize = sheetImg.getSize();
+    if (
+      cropRect.x + cropRect.width > sheetSize.width ||
+      cropRect.y + cropRect.height > sheetSize.height
+    ) {
+      return null;
+    }
+
+    const cropped = sheetImg.crop(cropRect);
+    const croppedSize = cropped.getSize();
+    const bgra = cropped.toBitmap();
+
+    const bgra16 = trimAndScaleBgraNearest(bgra, croppedSize.width, croppedSize.height, 16);
+    const bgra32 = trimAndScaleBgraNearest(bgra, croppedSize.width, croppedSize.height, 32);
+    if (!bgra16 || !bgra32) return null;
+
+    const png16 = nativeImage.createFromBitmap(bgra16, { width: 16, height: 16 }).toPNG();
+    const png32 = nativeImage.createFromBitmap(bgra32, { width: 32, height: 32 }).toPNG();
+
+    const multiResIcon = nativeImage.createEmpty();
+    multiResIcon.addRepresentation({
+      scaleFactor: 1,
+      width: 16,
+      height: 16,
+      buffer: png16,
+    });
+    multiResIcon.addRepresentation({
+      scaleFactor: 2,
+      width: 32,
+      height: 32,
+      buffer: png32,
+    });
+    return multiResIcon.isEmpty() ? null : multiResIcon;
+  } catch (_error) {
+    return null;
+  }
+}
+
+/**
+ * 启动期一次性构建原版糖梅宝宝图标，并按 data/skins.json 预构建全部皮肤托盘图标（运行期零读盘）。
+ */
+function getBabyPlumAppIconOnce() {
+  if (cachedAppIcon) return cachedAppIcon;
+
+  const bundle = loadAssetBundleOnce();
+  const cropRect = parseIdleFirstFrameCropRect(bundle && bundle.anm2 ? bundle.anm2.babyplum : null);
+  const classicIcon = buildMultiResIconFromSheet('assets/raw/babyplum.png', cropRect);
+
+  if (classicIcon) {
+    cachedAppIcon = classicIcon;
+    cachedSkinIcons.set('classic', classicIcon);
+  } else {
+    cachedAppIcon = createFallbackTrayIcon();
+    cachedSkinIcons.set('classic', cachedAppIcon);
+  }
+
+  return cachedAppIcon;
+}
+
+function preloadSkinTrayIconsOnce() {
+  const fallbackIcon = getBabyPlumAppIconOnce();
+  const skinsCfg = loadSkinsConfigOnce();
+  if (!skinsCfg || !Array.isArray(skinsCfg.skins)) return;
+
+  for (let i = 0; i < skinsCfg.skins.length; i += 1) {
+    const s = skinsCfg.skins[i];
+    if (!s || typeof s.id !== 'string' || cachedSkinIcons.has(s.id)) continue;
+    const crop =
+      s.preview_crop && typeof s.preview_crop === 'object'
+        ? {
+            x: Math.max(0, Math.round(Number(s.preview_crop.x) || 0)),
+            y: Math.max(0, Math.round(Number(s.preview_crop.y) || 0)),
+            width: Math.max(1, Math.round(Number(s.preview_crop.width) || 32)),
+            height: Math.max(1, Math.round(Number(s.preview_crop.height) || 32)),
+          }
+        : { x: 0, y: 0, width: 32, height: 32 };
+    const icon = typeof s.sheet_path === 'string' ? buildMultiResIconFromSheet(s.sheet_path, crop) : null;
+    cachedSkinIcons.set(s.id, icon || fallbackIcon);
+  }
+}
+
+function getSkinTrayIcon(skinId) {
+  return cachedSkinIcons.get(skinId) || getBabyPlumAppIconOnce();
+}
+
+// ======================== 穿透状态与防锁死看门狗 ========================
+
+function stopCaptureWatchdog() {
+  if (watchdogTimer !== null) {
+    clearInterval(watchdogTimer);
+    watchdogTimer = null;
+  }
+}
+
+function startCaptureWatchdog() {
+  if (watchdogTimer !== null) return;
+
+  watchdogTimer = setInterval(() => {
+    if (isQuitting || !mainWindow || mainWindow.isDestroyed()) {
+      stopCaptureWatchdog();
+      return;
+    }
+    if (currentIgnoreMouse) {
+      stopCaptureWatchdog();
+      return;
+    }
+    if (isContextMenuOpen || isPanelOpen) return;
+
+    try {
+      const cursor = screen.getCursorScreenPoint();
+      const bounds = mainWindow.getBounds();
+      const outsideWindow =
+        cursor.x < bounds.x ||
+        cursor.x >= bounds.x + bounds.width ||
+        cursor.y < bounds.y ||
+        cursor.y >= bounds.y + bounds.height;
+
+      if (outsideWindow) {
+        if (!isDraggingActive || !mainWindow.isFocused()) {
+          applyIgnoreMouseEvents(true, true, {
+            force: true,
+            dragging: false,
+            notifyRendererReason: 'cursor-outside',
+          });
+        }
+        return;
+      }
+
+      if (isDraggingActive) return;
+
+      mainWindow.webContents.send(CHANNELS.WATCHDOG_CURSOR, {
+        x: cursor.x - bounds.x,
+        y: cursor.y - bounds.y,
+      });
+    } catch (_error) {
+      applyIgnoreMouseEvents(true, true, {
+        force: true,
+        dragging: false,
+        notifyRendererReason: 'watchdog-error',
+      });
+    }
+  }, WATCHDOG_INTERVAL_MS);
+}
+
+function applyIgnoreMouseEvents(ignore, forward = true, meta = {}) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+
+  const nextIgnore = Boolean(ignore);
+  const { force = false, notifyRendererReason = '', dragging = false } = meta;
+
+  isDraggingActive = nextIgnore ? false : Boolean(dragging);
+
+  if (!force && nextIgnore === currentIgnoreMouse) return;
+  currentIgnoreMouse = nextIgnore;
+
+  if (nextIgnore) {
+    mainWindow.setIgnoreMouseEvents(true, { forward: Boolean(forward) });
+    stopCaptureWatchdog();
+  } else {
+    mainWindow.setIgnoreMouseEvents(false);
+    startCaptureWatchdog();
+  }
+
+  if (notifyRendererReason && nextIgnore && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(CHANNELS.FORCE_THROUGH, { reason: notifyRendererReason });
+  }
+}
+
+// ======================== 独立多标签暗色控制面板（方案 A） ========================
+
+function buildDefaultPanelState() {
+  const cfg = latestConfigCache || loadUserConfig();
+  return {
+    skin: cfg.skin,
+    effectiveSkin: cfg.skin,
+    scale: cfg.scale,
+    muted: cfg.muted,
+    panelTheme: cfg.panel_theme,
+    economy: economyCore.buildEconomyView(cfg.economy, Date.now(), getEconomyConfig()),
+    careNotice: latestCareNotice,
+    hudVisible: false,
+    petState: 'idle',
+    stateLabel: 'IDLE',
+    isSpared: isTraySpared,
+    fluteVisible: false,
+    petInteractive: true,
+    anchor: cfg.position,
+    version: APP_VERSION,
+    pomodoro: {
+      running: false,
+      mode: null,
+      customMinutes: null,
+      durationMs: 0,
+      remainingMs: 0,
+      formatted: '',
+      endsAtEpochMs: null,
+    },
+  };
+}
+
+function getPanelStateSnapshot() {
+  if (!latestPanelState) {
+    latestPanelState = buildDefaultPanelState();
+  }
+  const cfg = latestConfigCache || loadUserConfig();
+  return Object.assign({}, latestPanelState, {
+    panelTheme: cfg.panel_theme,
+    economy: economyCore.buildEconomyView(cfg.economy, Date.now(), getEconomyConfig()),
+    careNotice: latestCareNotice,
+    version: APP_VERSION,
+  });
+}
+
+function pushPanelStateToWindow() {
+  if (panelWindow && !panelWindow.isDestroyed()) {
+    panelWindow.webContents.send(CHANNELS.PANEL_STATE_UPDATE, getPanelStateSnapshot());
+  }
+}
+
+/**
+ * 计算独立控制面板弹出位置：就近宠物/溜溜笛锚点弹出，并严格夹紧在当前主显示器 workArea 内。
+ */
+function computePanelWindowPosition(anchorInDisplay) {
+  const display = screen.getPrimaryDisplay();
+  const bounds = display.bounds;
+  const work = display.workArea;
+
+  const minX = work.x + PANEL_MARGIN_PX;
+  const maxX = Math.max(minX, work.x + work.width - PANEL_WIDTH - PANEL_MARGIN_PX);
+  const minY = work.y + PANEL_MARGIN_PX;
+  const maxY = Math.max(minY, work.y + work.height - PANEL_HEIGHT - PANEL_MARGIN_PX);
+
+  let desiredX = Math.round(work.x + (work.width - PANEL_WIDTH) / 2);
+  let desiredY = Math.round(work.y + (work.height - PANEL_HEIGHT) / 2);
+
+  if (
+    anchorInDisplay &&
+    typeof anchorInDisplay === 'object' &&
+    Number.isFinite(anchorInDisplay.x) &&
+    Number.isFinite(anchorInDisplay.y)
+  ) {
+    const screenAnchorX = bounds.x + anchorInDisplay.x;
+    const screenAnchorY = bounds.y + anchorInDisplay.y;
+
+    const rightCandidate = Math.round(screenAnchorX + PANEL_ANCHOR_GAP_PX);
+    const leftCandidate = Math.round(screenAnchorX - PANEL_WIDTH - PANEL_ANCHOR_GAP_PX);
+
+    if (rightCandidate <= maxX) {
+      desiredX = rightCandidate;
+    } else if (leftCandidate >= minX) {
+      desiredX = leftCandidate;
+    } else {
+      desiredX = rightCandidate;
+    }
+    desiredY = Math.round(screenAnchorY - PANEL_HEIGHT / 2);
+  }
+
+  return {
+    x: Math.min(maxX, Math.max(minX, desiredX)),
+    y: Math.min(maxY, Math.max(minY, desiredY)),
+  };
+}
+
+function createPanelWindow() {
+  if (panelWindow && !panelWindow.isDestroyed()) return panelWindow;
+
+  const pos = computePanelWindowPosition(null);
+  const win = new BrowserWindow({
+    x: pos.x,
+    y: pos.y,
+    width: PANEL_WIDTH,
+    height: PANEL_HEIGHT,
+    icon: getBabyPlumAppIconOnce(),
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: false,
+    movable: true,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    hasShadow: false,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'panel_preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (event) => {
+    event.preventDefault();
+  });
+
+  win.setAlwaysOnTop(true, 'screen-saver');
+
+  win.on('blur', () => {
+    if (isQuitting || !isPanelOpen) return;
+    if (Date.now() - panelShownAt < PANEL_BLUR_GUARD_MS) return;
+    hidePanelWindow('panel-blur');
+  });
+
+  win.on('close', (event) => {
+    if (!isQuitting) {
+      event.preventDefault();
+      hidePanelWindow('panel-close');
+    }
+  });
+
+  win.on('closed', () => {
+    isPanelOpen = false;
+    panelWindow = null;
+  });
+
+  win.loadFile(path.join(__dirname, 'panel.html'));
+  panelWindow = win;
+  return win;
+}
+
+function openPanelWindow(anchorInDisplay = null) {
+  if (isQuitting) return;
+  const win = createPanelWindow();
+  if (!win || win.isDestroyed()) return;
+
+  const effectiveAnchor =
+    anchorInDisplay && Number.isFinite(anchorInDisplay.x) && Number.isFinite(anchorInDisplay.y)
+      ? anchorInDisplay
+      : latestPanelState && latestPanelState.anchor
+      ? latestPanelState.anchor
+      : null;
+
+  const pos = computePanelWindowPosition(effectiveAnchor);
+  win.setPosition(pos.x, pos.y, false);
+
+  isPanelOpen = true;
+  panelShownAt = Date.now();
+
+  // 面板打开期间强制主画布保持 THROUGH，严防抢焦点或锁死穿透，且绝不中断自主招式
+  applyIgnoreMouseEvents(true, true, {
+    force: true,
+    dragging: false,
+    notifyRendererReason: 'panel-open',
+  });
+
+  pushPanelStateToWindow();
+  win.setAlwaysOnTop(true, 'screen-saver');
+  win.show();
+  win.focus();
+  if (typeof win.moveTop === 'function') {
+    win.moveTop();
+  }
+}
+
+function hidePanelWindow(reason = 'panel-hide') {
+  const wasOpen = isPanelOpen;
+  isPanelOpen = false;
+
+  if (panelWindow && !panelWindow.isDestroyed() && panelWindow.isVisible()) {
+    panelWindow.hide();
+  }
+
+  if (wasOpen && !isQuitting) {
+    applyIgnoreMouseEvents(true, true, {
+      force: true,
+      dragging: false,
+      notifyRendererReason: reason,
+    });
+  }
+}
+
+// ======================== 原生右键菜单（兼容保留）与动态系统托盘 ========================
+
+function sendContextAction(action, value) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(CHANNELS.CONTEXT_MENU_ACTION, {
+      action,
+      value,
+      timestamp: Date.now(),
+    });
+  }
+}
+
+function popupNativeContextMenu(descriptor) {
+  if (isQuitting || !mainWindow || mainWindow.isDestroyed()) return;
+
+  const scale = descriptor && VALID_SCALES.includes(descriptor.scale) ? descriptor.scale : 2;
+  const muted = descriptor && typeof descriptor.muted === 'boolean' ? descriptor.muted : true;
+  const isSpared = Boolean(descriptor && descriptor.isSpared);
+  const pomodoroRunning = Boolean(descriptor && descriptor.pomodoroRunning);
+  const pomodoroMode =
+    descriptor && typeof descriptor.pomodoroMode === 'string' ? descriptor.pomodoroMode : null;
+  const timerLabel =
+    pomodoroRunning && descriptor && descriptor.pomodoroRemainingText
+      ? `定时（${descriptor.pomodoroRemainingText}）`
+      : '定时';
+
+  const template = [
+    {
+      label: '打开控制面板',
+      click: () => openPanelWindow(null),
+    },
+    { type: 'separator' },
+    {
+      label: '体型倍率',
+      submenu: VALID_SCALES.map((val) => ({
+        label: `${val}x`,
+        type: 'radio',
+        checked: scale === val,
+        click: () => sendContextAction('scale:set', val),
+      })),
+    },
+    {
+      label: '静音',
+      type: 'checkbox',
+      checked: muted,
+      click: (item) => sendContextAction('mute:set', Boolean(item.checked)),
+    },
+    {
+      label: timerLabel,
+      submenu: [
+        {
+          label: '10秒（测试用）',
+          type: 'radio',
+          checked: pomodoroRunning && pomodoroMode === 'test',
+          click: () => sendContextAction('pomodoro:start', 'test'),
+        },
+        {
+          label: '25分钟',
+          type: 'radio',
+          checked: pomodoroRunning && pomodoroMode === '25m',
+          click: () => sendContextAction('pomodoro:start', '25m'),
+        },
+        {
+          label: '45分钟',
+          type: 'radio',
+          checked: pomodoroRunning && pomodoroMode === '45m',
+          click: () => sendContextAction('pomodoro:start', '45m'),
+        },
+        { type: 'separator' },
+        {
+          label: '取消',
+          enabled: pomodoroRunning,
+          click: () => sendContextAction('pomodoro:cancel', null),
+        },
+      ],
+    },
+    { type: 'separator' },
+    isSpared
+      ? {
+          label: '吹响溜溜笛（召回）',
+          click: () => sendContextAction('flute:summon', null),
+        }
+      : {
+          label: '放过它（和平收起）',
+          click: () => sendContextAction('flute:collapse', null),
+        },
+    {
+      label: '重置位置到屏幕中央',
+      click: () => sendContextAction('reset-position', null),
+    },
+    { type: 'separator' },
+    {
+      label: '退出',
+      click: () => sendContextAction('quit', null),
+    },
+  ];
+
+  const menu = Menu.buildFromTemplate(template);
+  isContextMenuOpen = true;
+  isDraggingActive = false;
+
+  menu.popup({
+    window: mainWindow,
+    callback: () => {
+      isContextMenuOpen = false;
+      applyIgnoreMouseEvents(true, true, {
+        force: true,
+        dragging: false,
+        notifyRendererReason: 'context-menu-close',
+      });
+    },
+  });
+}
+
+function rebuildTrayMenu(spared = isTraySpared, muted = isTrayMuted) {
+  isTraySpared = Boolean(spared);
+  isTrayMuted = Boolean(muted);
+  if (!tray || tray.isDestroyed()) return;
+
+  const items = [
+    {
+      label: '打开控制面板',
+      click: () => openPanelWindow(null),
+    },
+  ];
+
+  if (isTraySpared) {
+    items.push({
+      label: '吹响溜溜笛（召回）',
+      click: () => sendContextAction('flute:summon', null),
+    });
+  }
+
+  items.push(
+    {
+      label: '重置位置到屏幕中央',
+      click: () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send(CHANNELS.RESET_POSITION, { timestamp: Date.now() });
+        }
+      },
+    },
+    {
+      label: '静音',
+      type: 'checkbox',
+      checked: isTrayMuted,
+      click: (item) => sendContextAction('mute:set', Boolean(item.checked)),
+    },
+    { type: 'separator' },
+    {
+      label: '退出',
+      click: () => {
+        quitCleanly();
+      },
+    }
+  );
+
+  tray.setContextMenu(Menu.buildFromTemplate(items));
+}
+
+// ======================== 全屏锁定窗口、托盘与 F9 热键 ========================
+
+function syncWindowToPrimaryDisplay() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+
+  const { bounds } = screen.getPrimaryDisplay();
+  try {
+    mainWindow.setResizable(true);
+    mainWindow.setMovable(true);
+    mainWindow.setBounds(
+      {
+        x: bounds.x,
+        y: bounds.y,
+        width: bounds.width,
+        height: bounds.height,
+      },
+      false
+    );
+  } finally {
+    if (!mainWindow.isDestroyed()) {
+      mainWindow.setResizable(false);
+      mainWindow.setMovable(false);
+    }
+  }
+}
+
+function createMainWindow() {
+  const { bounds } = screen.getPrimaryDisplay();
+
+  const win = new BrowserWindow({
+    x: bounds.x,
+    y: bounds.y,
+    width: bounds.width,
+    height: bounds.height,
+    icon: getBabyPlumAppIconOnce(),
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    hasShadow: false,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false,
+    },
+  });
+
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (event) => {
+    event.preventDefault();
+  });
+
+  win.setAlwaysOnTop(true, 'screen-saver');
+  try {
+    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  } catch (_error) {
+    /* 部分平台/系统版本不支持该选项时忽略 */
+  }
+
+  currentIgnoreMouse = true;
+  win.setIgnoreMouseEvents(true, { forward: true });
+
+  win.once('ready-to-show', () => {
+    if (isQuitting || win.isDestroyed()) return;
+    syncWindowToPrimaryDisplay();
+    win.setAlwaysOnTop(true, 'screen-saver');
+    win.setIgnoreMouseEvents(true, { forward: true });
+    win.showInactive();
+  });
+
+  win.on('blur', () => {
+    applyIgnoreMouseEvents(true, true, {
+      force: true,
+      dragging: false,
+      notifyRendererReason: 'window-blur',
+    });
+  });
+
+  win.on('closed', () => {
+    stopCaptureWatchdog();
+    mainWindow = null;
+  });
+
+  win.loadFile(path.join(__dirname, 'index.html'));
+  mainWindow = win;
+}
+
+function createTray() {
+  const icon = getSkinTrayIcon(currentTraySkin);
+  tray = new Tray(icon);
+  tray.setToolTip('糖梅宝宝桌宠');
+  rebuildTrayMenu(false, isTrayMuted);
+}
+
+function registerGlobalHotkeys() {
+  try {
+    const ok = globalShortcut.register('F9', () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(CHANNELS.TOGGLE_HUD, { timestamp: Date.now() });
+      }
+    });
+    if (!ok) {
+      console.warn('[main] 全局快捷键 F9 注册失败（可能已被其他程序占用），已安全降级继续运行。');
+    }
+  } catch (error) {
+    console.warn('[main] 全局快捷键 F9 注册异常，已安全降级继续运行:', error);
+  }
+}
+
+function registerIpcHandlers() {
+  ipcMain.on(CHANNELS.SET_IGNORE_MOUSE, (_event, payload) => {
+    if (!payload || typeof payload !== 'object') return;
+    if (isContextMenuOpen || isPanelOpen) {
+      if (payload.ignore === false && mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(CHANNELS.FORCE_THROUGH, {
+          reason: isPanelOpen ? 'panel-guard' : 'context-menu-guard',
+        });
+      }
+      return;
+    }
+    const ignore = Boolean(payload.ignore);
+    const forward = 'forward' in payload ? Boolean(payload.forward) : true;
+    const dragging = 'dragging' in payload ? Boolean(payload.dragging) : false;
+    applyIgnoreMouseEvents(ignore, forward, { dragging });
+  });
+
+  ipcMain.handle(CHANNELS.GET_SKILLS_CONFIG, () => loadSkillsConfigOnce());
+  ipcMain.handle(CHANNELS.GET_ASSET_BUNDLE, () => loadAssetBundleOnce());
+  ipcMain.handle(CHANNELS.GET_CONFIG, () => loadUserConfig());
+  ipcMain.handle(CHANNELS.SAVE_CONFIG, (_event, patch) => saveUserConfigPatch(patch));
+  ipcMain.on(CHANNELS.ECONOMY_EARN, (_event, payload) => {
+    handleEconomyEarnInMain(payload);
+  });
+
+  // 独立控制面板 IPC 通道
+  ipcMain.on(CHANNELS.OPEN_PANEL, (_event, payload) => {
+    const anchor = payload && payload.anchor && typeof payload.anchor === 'object' ? payload.anchor : null;
+    openPanelWindow(anchor);
+  });
+
+  ipcMain.on(CHANNELS.SYNC_PANEL_STATE, (_event, snapshot) => {
+    if (!snapshot || typeof snapshot !== 'object') return;
+    latestPanelState = Object.assign(buildDefaultPanelState(), snapshot, { version: APP_VERSION });
+    pushPanelStateToWindow();
+  });
+
+  ipcMain.handle(CHANNELS.PANEL_GET_STATE, () => getPanelStateSnapshot());
+  ipcMain.handle(CHANNELS.PANEL_GET_ASSETS, () => loadAssetBundleOnce());
+
+  ipcMain.on(CHANNELS.PANEL_COMMAND, (_event, payload) => {
+    if (!payload || typeof payload !== 'object' || typeof payload.action !== 'string') return;
+    if (payload.action === 'panel:theme_change') {
+      handlePanelThemeChangeInMain(payload.value);
+      return;
+    }
+    if (payload.action === 'care:checkin') {
+      handleCareCheckinInMain();
+      return;
+    }
+    if (payload.action === 'care:supply') {
+      handleCareSupplyInMain(payload.value);
+      return;
+    }
+    if (payload.action === 'quit') {
+      hidePanelWindow('panel-quit');
+    }
+    sendContextAction(payload.action, payload.value);
+  });
+
+  ipcMain.on(CHANNELS.PANEL_HIDE, () => {
+    hidePanelWindow('panel-hide');
+  });
+
+  ipcMain.on(CHANNELS.SHOW_CONTEXT_MENU, (_event, descriptor) => {
+    popupNativeContextMenu(descriptor);
+  });
+
+  ipcMain.on(CHANNELS.SYNC_TRAY_STATE, (_event, payload) => {
+    if (!payload || typeof payload !== 'object') return;
+    const spared = Boolean(payload.isSpared);
+    const muted = typeof payload.muted === 'boolean' ? payload.muted : isTrayMuted;
+    const skin = typeof payload.skin === 'string' && VALID_SKINS.includes(payload.skin) ? payload.skin : currentTraySkin;
+
+    if (spared !== isTraySpared || muted !== isTrayMuted) {
+      rebuildTrayMenu(spared, muted);
+    }
+    if (skin !== currentTraySkin) {
+      currentTraySkin = skin;
+      if (tray && !tray.isDestroyed()) {
+        try {
+          tray.setImage(getSkinTrayIcon(skin));
+        } catch (_error) {
+          /* 忽略个别系统托盘热换图异常 */
+        }
+      }
+    }
+  });
+
+  ipcMain.on(CHANNELS.REQUEST_QUIT, (_event, payload) => {
+    hidePanelWindow('app-quit');
+    const immediate = Boolean(payload && payload.immediate);
+    if (immediate) {
+      quitCleanly();
+      return;
+    }
+    const rawTimeout = payload && Number.isFinite(payload.timeoutMs) ? payload.timeoutMs : HARD_QUIT_MAX_MS;
+    const timeoutMs = Math.max(200, Math.min(HARD_QUIT_MAX_MS, Math.round(rawTimeout)));
+    if (quitFallbackTimer !== null) {
+      clearTimeout(quitFallbackTimer);
+    }
+    quitFallbackTimer = setTimeout(() => {
+      quitFallbackTimer = null;
+      quitCleanly();
+    }, timeoutMs);
+  });
+}
+
+function handleDisplayMetricsChanged() {
+  if (isQuitting || !mainWindow || mainWindow.isDestroyed()) return;
+  syncWindowToPrimaryDisplay();
+  const workArea = getRelativeWorkArea();
+  if (cachedAssetBundle) cachedAssetBundle.workArea = workArea;
+  mainWindow.webContents.send(CHANNELS.DISPLAY_WORK_AREA, workArea);
+  if (isPanelOpen && panelWindow && !panelWindow.isDestroyed()) {
+    const pos = computePanelWindowPosition(latestPanelState ? latestPanelState.anchor : null);
+    panelWindow.setPosition(pos.x, pos.y, false);
+  }
+}
+
+function cleanupResources() {
+  stopCaptureWatchdog();
+  if (quitFallbackTimer !== null) {
+    clearTimeout(quitFallbackTimer);
+    quitFallbackTimer = null;
+  }
+
+  flushConfigOnQuit();
+
+  try {
+    globalShortcut.unregisterAll();
+  } catch (error) {
+    console.warn('[main] 注销全局快捷键时发生异常:', error);
+  }
+
+  if (displayListenerAttached) {
+    try {
+      screen.removeListener('display-metrics-changed', handleDisplayMetricsChanged);
+    } catch (_error) {
+      /* 忽略 */
+    }
+    displayListenerAttached = false;
+  }
+
+  if (tray) {
+    try {
+      if (!tray.isDestroyed()) tray.destroy();
+    } catch (_error) {
+      /* 忽略 */
+    }
+    tray = null;
+  }
+}
+
+function quitCleanly() {
+  if (isQuitting) return;
+  isQuitting = true;
+  isPanelOpen = false;
+
+  cleanupResources();
+
+  if (panelWindow && !panelWindow.isDestroyed()) {
+    try {
+      panelWindow.removeAllListeners('close');
+      panelWindow.removeAllListeners('blur');
+      panelWindow.destroy();
+    } catch (_error) {
+      /* 忽略 */
+    }
+    panelWindow = null;
+  }
+
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      mainWindow.removeAllListeners('close');
+      mainWindow.removeAllListeners('blur');
+      mainWindow.destroy();
+    } catch (_error) {
+      /* 忽略 */
+    }
+    mainWindow = null;
+  }
+
+  app.quit();
+}
+
+// ======================== 应用生命周期 ========================
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.setAlwaysOnTop(true, 'screen-saver');
+      mainWindow.showInactive();
+    }
+  });
+
+  app.whenReady().then(() => {
+    loadUserConfig();
+    loadSkillsConfigOnce();
+    loadSkinsConfigOnce();
+    loadAssetBundleOnce();
+    preloadSkinTrayIconsOnce();
+    registerIpcHandlers();
+    createMainWindow();
+    createPanelWindow();
+    createTray();
+    registerGlobalHotkeys();
+
+    screen.on('display-metrics-changed', handleDisplayMetricsChanged);
+    displayListenerAttached = true;
+  });
+
+  app.on('before-quit', () => {
+    isQuitting = true;
+    cleanupResources();
+  });
+
+  app.on('will-quit', () => {
+    cleanupResources();
+  });
+
+  app.on('window-all-closed', () => {
+    cleanupResources();
+    app.quit();
+  });
+
+  process.on('SIGINT', () => {
+    quitCleanly();
+  });
+
+  process.on('SIGTERM', () => {
+    quitCleanly();
+  });
+}

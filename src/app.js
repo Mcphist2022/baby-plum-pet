@@ -1,0 +1,1353 @@
+/**
+ * 糖梅宝宝桌宠 · 渲染进程组合根与防锁死几何穿透控制器（M1 + M2 + M3 + M4 完整闭环版）
+ *
+ * 职责：
+ *   - 装配 core(event_bus/audio)、engine(renderer/bullet_pool/debug_hud)、pet(sprite_loader/input_router/state_machine)
+ *     与 features(flute_mode/pomodoro/context_menu)。
+ *   - 启动期一次性读取主进程缓存的 config.json、data/skills.json 与 .anm2/图像/音频资源包（运行期零读盘）。
+ *   - 缩放倍率（1x/2x/3x）全链路同步（绘制倍率、bodyRadius、hitRadius、groundOffsetY、clampMargin、HUD 碰撞圈）。
+ *   - 全状态穿透命中区切换：正常态命中宠物本体、溜溜笛收起态仅命中右下角溜溜笛、不可交互隐藏/过渡态全屏 THROUGH；
+ *     窗口失焦与原生右键菜单关闭均立即强制恢复 THROUGH 防锁死，且失焦绝不打断自主招式与演出。
+ */
+(function (root, factory) {
+  'use strict';
+  if (typeof module === 'object' && module.exports) {
+    module.exports = factory();
+  } else {
+    const api = factory();
+    root.BabyPlum = root.BabyPlum || {};
+    root.BabyPlum.PassThroughController = api.PassThroughController;
+    root.BabyPlum.computeOrbitPosition = api.computeOrbitPosition;
+    root.BabyPlum.computeScaleMetrics = api.computeScaleMetrics;
+    root.BabyPlum.isPointInCircle = api.isPointInCircle;
+    root.BabyPlum.clampAnchor = api.clampAnchor;
+    root.BabyPlum.startM1App = api.startApp;
+    root.BabyPlum.startApp = api.startApp;
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  'use strict';
+
+  const DEFAULT_SCALE = 2;
+  const VALID_SCALES = Object.freeze([1, 1.5, 2, 3]);
+  const DEFAULT_SKIN = 'classic';
+  const VALID_SKINS = Object.freeze(['classic', 'delirium', 'fruity', 'delirium_fruity']);
+  const PLACEHOLDER_GRID_WIDTH = 20;
+  const SPRITE_BODY_RADIUS_1X = 18;
+  const SPRITE_GROUND_OFFSET_1X = 28;
+  const HIT_BUFFER_PX = 8;
+  const IDLE_ORBIT_RADIUS_PX = 10;
+  const IDLE_ORBIT_RAD_PER_SEC = 2.2;
+  const ORBIT_RESUME_DURATION_SEC = 0.18;
+  const MAX_FRAME_DT_MS = 50;
+  const RENDERER_WATCHDOG_MS = 200;
+  const FPS_SAMPLE_WINDOW_MS = 500;
+  const CONFIG_SAVE_DEBOUNCE_MS = 250;
+
+  function normalizeScale(scale) {
+    return VALID_SCALES.includes(scale) ? scale : DEFAULT_SCALE;
+  }
+
+  function normalizeSkin(skin) {
+    return typeof skin === 'string' && VALID_SKINS.includes(skin) ? skin : DEFAULT_SKIN;
+  }
+
+  /**
+   * 统一计算缩放倍率对应的全链路几何指标（绘制尺寸、碰撞半径、地面投影偏移与四边夹紧边距）。
+   * @param {number} scale 1 | 2 | 3
+   * @param {boolean} [hasSprite=true]
+   */
+  function computeScaleMetrics(scale, hasSprite = true) {
+    const safeScale = normalizeScale(scale);
+    const bodyRadius = hasSprite ? SPRITE_BODY_RADIUS_1X * safeScale : (PLACEHOLDER_GRID_WIDTH * safeScale) / 2;
+    const hitRadius = bodyRadius + HIT_BUFFER_PX;
+    const groundOffsetY = hasSprite ? SPRITE_GROUND_OFFSET_1X * safeScale : 0;
+    const clampMargin = Math.max(hitRadius + IDLE_ORBIT_RADIUS_PX, groundOffsetY + 14);
+    return {
+      scale: safeScale,
+      bodyRadius,
+      hitRadius,
+      groundOffsetY,
+      clampMargin,
+    };
+  }
+
+  function isPointInCircle(px, py, cx, cy, radius) {
+    if (
+      !Number.isFinite(px) ||
+      !Number.isFinite(py) ||
+      !Number.isFinite(cx) ||
+      !Number.isFinite(cy) ||
+      !Number.isFinite(radius) ||
+      radius <= 0
+    ) {
+      return false;
+    }
+    return Math.hypot(px - cx, py - cy) <= radius;
+  }
+
+  function computeOrbitPosition(anchor, angleRad, orbitRadius = IDLE_ORBIT_RADIUS_PX) {
+    const ax = anchor && Number.isFinite(anchor.x) ? anchor.x : 0;
+    const ay = anchor && Number.isFinite(anchor.y) ? anchor.y : 0;
+    const angle = Number.isFinite(angleRad) ? angleRad : 0;
+    const r = Number.isFinite(orbitRadius) && orbitRadius >= 0 ? orbitRadius : IDLE_ORBIT_RADIUS_PX;
+
+    return {
+      x: ax + Math.cos(angle) * r,
+      y: ay + Math.sin(angle) * r,
+      facingX: -Math.sin(angle),
+      facingY: Math.cos(angle),
+    };
+  }
+
+  function clampAnchor(anchor, width, height, margin) {
+    const safeW = Math.max(1, Number.isFinite(width) ? width : 1);
+    const safeH = Math.max(1, Number.isFinite(height) ? height : 1);
+    const safeMargin = Math.max(0, Number.isFinite(margin) ? margin : 0);
+
+    const minX = Math.min(safeW / 2, safeMargin);
+    const maxX = Math.max(safeW / 2, safeW - safeMargin);
+    const minY = Math.min(safeH / 2, safeMargin);
+    const maxY = Math.max(safeH / 2, safeH - safeMargin);
+
+    const x = anchor && Number.isFinite(anchor.x) ? anchor.x : safeW / 2;
+    const y = anchor && Number.isFinite(anchor.y) ? anchor.y : safeH / 2;
+
+    return {
+      x: Math.min(maxX, Math.max(minX, x)),
+      y: Math.min(maxY, Math.max(minY, y)),
+    };
+  }
+
+  class PassThroughController {
+    constructor(bridge = null) {
+      this._bridge = bridge;
+      this._ignore = true;
+      this._dragLocked = false;
+      this._lastSentDragging = false;
+      this._lastReason = 'init';
+      this._send(true, { force: true, dragging: false });
+    }
+
+    isIgnoring() {
+      return this._ignore;
+    }
+
+    isDragLocked() {
+      return this._dragLocked;
+    }
+
+    getMode() {
+      return this._ignore ? 'THROUGH' : 'CAPTURE';
+    }
+
+    getLastReason() {
+      return this._lastReason;
+    }
+
+    _send(ignore, options = {}) {
+      const { force = false, notifyMain = true, dragging = this._dragLocked } = options;
+      const nextIgnore = Boolean(ignore);
+      const nextDragging = nextIgnore ? false : Boolean(dragging);
+      const stateChanged = nextIgnore !== this._ignore || nextDragging !== this._lastSentDragging;
+
+      this._ignore = nextIgnore;
+      this._lastSentDragging = nextDragging;
+
+      if (!notifyMain) return stateChanged;
+      if (!force && !stateChanged) return false;
+
+      if (this._bridge && typeof this._bridge.setIgnoreMouseEvents === 'function') {
+        const ipcOptions = nextDragging ? { forward: true, dragging: true } : { forward: true };
+        this._bridge.setIgnoreMouseEvents(nextIgnore, ipcOptions);
+      }
+      return true;
+    }
+
+    setDragLock(locked, mouse = null, target = null) {
+      const nextLocked = Boolean(locked);
+      if (nextLocked === this._dragLocked) {
+        return this.getMode();
+      }
+
+      this._dragLocked = nextLocked;
+      if (nextLocked) {
+        this._lastReason = 'drag-lock';
+        this._send(false, { dragging: true });
+        return 'CAPTURE';
+      }
+
+      this._lastReason = 'drag-unlock';
+      if (mouse !== null || target !== null) {
+        return this.evaluate(mouse, target);
+      }
+      this._send(this._ignore, { dragging: false });
+      return this.getMode();
+    }
+
+    evaluate(mouse, targetOrTargets) {
+      if (this._dragLocked) {
+        this._send(false, { dragging: true });
+        return 'CAPTURE';
+      }
+
+      let hit = false;
+      if (mouse && mouse.inside && targetOrTargets) {
+        if (Array.isArray(targetOrTargets)) {
+          for (let i = 0; i < targetOrTargets.length; i += 1) {
+            const t = targetOrTargets[i];
+            if (t && isPointInCircle(mouse.x, mouse.y, t.x, t.y, t.hitRadius)) {
+              hit = true;
+              break;
+            }
+          }
+        } else {
+          hit = isPointInCircle(mouse.x, mouse.y, targetOrTargets.x, targetOrTargets.y, targetOrTargets.hitRadius);
+        }
+      }
+
+      const nextIgnore = !hit;
+      if (nextIgnore !== this._ignore || this._lastSentDragging) {
+        this._lastReason = hit ? 'hit-enter' : 'hit-leave';
+        this._send(nextIgnore, { dragging: false });
+      }
+      return this.getMode();
+    }
+
+    forceThrough(options = {}) {
+      const { reason = 'forced-through', notifyMain = true, forceSend = false } = options;
+      this._dragLocked = false;
+      this._lastReason = reason;
+      this._send(true, { notifyMain, force: forceSend, dragging: false });
+      return 'THROUGH';
+    }
+  }
+
+  async function startApp() {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return null;
+
+    const canvas = document.getElementById('pet-canvas');
+    const ns = window.BabyPlum || {};
+    const bridge = window.babyPlum || null;
+
+    if (
+      !canvas ||
+      !ns.Renderer ||
+      !ns.BulletPool ||
+      !ns.DebugHud ||
+      !ns.SpriteLoader ||
+      !ns.InputRouter ||
+      !ns.PetStateMachine ||
+      !ns.FluteMode ||
+      !ns.Pomodoro ||
+      !ns.ContextMenu ||
+      !ns.AudioManager ||
+      !ns.eventBus
+    ) {
+      console.error('[app] 初始化失败：缺少 Canvas 或核心/引擎/宠物/功能模块。');
+      return null;
+    }
+
+    // 启动期一次性并行加载主进程缓存的 config.json、skills.json 与 .anm2/图片/音频资源包（运行期零读盘）
+    const [userConfig, skillsFile, assetBundle] = await Promise.all([
+      bridge && typeof bridge.getConfig === 'function'
+        ? bridge.getConfig().catch(() => null)
+        : Promise.resolve(null),
+      bridge && typeof bridge.getSkillsConfig === 'function'
+        ? bridge.getSkillsConfig().catch(() => null)
+        : Promise.resolve(null),
+      bridge && typeof bridge.getAssetBundle === 'function'
+        ? bridge.getAssetBundle().catch(() => null)
+        : Promise.resolve(null),
+    ]);
+
+    const spriteLoader = new ns.SpriteLoader();
+    await spriteLoader.loadFromBundle(assetBundle);
+
+    const gestureConfig = skillsFile && typeof skillsFile === 'object' ? skillsFile.gesture : null;
+    const bulletPoolConfig = skillsFile && typeof skillsFile === 'object' ? skillsFile.bullet_pool : null;
+    const skillsConfig = skillsFile && typeof skillsFile === 'object' ? skillsFile.skills : null;
+    const pomodoroConfig = skillsFile && typeof skillsFile === 'object' ? skillsFile.pomodoro : null;
+    const eggConfig = skillsFile && typeof skillsFile === 'object' ? skillsFile.egg : null;
+    const fluteConfig = skillsFile && typeof skillsFile === 'object' ? skillsFile.flute : null;
+    const coinsConfig = skillsFile && typeof skillsFile === 'object' ? skillsFile.coins : null;
+    const economyConfig = skillsFile && typeof skillsFile === 'object' ? skillsFile.economy : null;
+
+    const eventBus = ns.eventBus;
+    const hasSprite =
+      typeof spriteLoader.hasAnyPetSprite === 'function'
+        ? spriteLoader.hasAnyPetSprite()
+        : spriteLoader.hasBabyPlumSprite();
+
+    // 初始化音频模块并预解码已存在的原版音效槽位（默认静音，缺配置安全回退 true，已有配置尊重用户选择）
+    const initialMuted =
+      userConfig && typeof userConfig.muted === 'boolean' ? userConfig.muted : true;
+    const audioManager = new ns.AudioManager({ muted: initialMuted });
+    if (assetBundle && assetBundle.sfx) {
+      await audioManager.preloadFromBundle(assetBundle.sfx);
+    }
+
+    let metrics = computeScaleMetrics(
+      userConfig && Number.isFinite(userConfig.scale) ? userConfig.scale : DEFAULT_SCALE,
+      hasSprite
+    );
+    let muted = initialMuted;
+    let configuredSkin = normalizeSkin(userConfig && userConfig.skin);
+    let activeSkin =
+      typeof spriteLoader.resolveSkinId === 'function'
+        ? spriteLoader.resolveSkinId(configuredSkin)
+        : configuredSkin;
+
+    const readViewport = () => ({
+      width: Math.max(1, Math.round(window.innerWidth || 1)),
+      height: Math.max(1, Math.round(window.innerHeight || 1)),
+      dpr: Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1,
+    });
+
+    let viewport = readViewport();
+    let workArea =
+      assetBundle && assetBundle.workArea && typeof assetBundle.workArea === 'object'
+        ? assetBundle.workArea
+        : { x: 0, y: 0, width: viewport.width, height: viewport.height };
+
+    const renderer = new ns.Renderer(canvas, {
+      logicalWidth: viewport.width,
+      logicalHeight: viewport.height,
+      dpr: viewport.dpr,
+    });
+
+    const bulletPool = new ns.BulletPool({
+      eventBus,
+      config: bulletPoolConfig,
+    });
+
+    const coinPool = ns.CoinPool
+      ? new ns.CoinPool({
+          eventBus,
+          config: coinsConfig,
+        })
+      : null;
+
+    let economySnapshot =
+      userConfig && userConfig.economy && typeof userConfig.economy === 'object'
+        ? Object.assign({}, userConfig.economy)
+        : { coins: 0, xp: 0, level: 1, vitality: 80, fullness: 80, mood: 80, luck: 0 };
+
+    function getEffectiveLuck() {
+      if (ns.economy && typeof ns.economy.computeEffectiveLuck === 'function') {
+        return ns.economy.computeEffectiveLuck(economySnapshot);
+      }
+      return Number.isFinite(economySnapshot.luck) ? Math.max(0, economySnapshot.luck) : 0;
+    }
+
+    function getActiveTearTheme() {
+      if (typeof spriteLoader.getSkinTearTheme === 'function') {
+        return spriteLoader.getSkinTearTheme(activeSkin);
+      }
+      return 'red';
+    }
+
+    const debugHud = new ns.DebugHud({ eventBus, initialVisible: false, maxLogs: 6 });
+    const passThrough = new PassThroughController(bridge);
+    const fluteMode = new ns.FluteMode({ eventBus, config: fluteConfig });
+    const pomodoro = new ns.Pomodoro({ eventBus, config: pomodoroConfig });
+    const contextMenu = new ns.ContextMenu({ eventBus });
+
+    // 启动恢复保存的位置（按当前显示器可视区域夹紧，严防换分辨率/拆副屏丢屏）
+    const initialRawPos =
+      userConfig &&
+      userConfig.position &&
+      Number.isFinite(userConfig.position.x) &&
+      Number.isFinite(userConfig.position.y)
+        ? { x: userConfig.position.x, y: userConfig.position.y }
+        : { x: Math.round(viewport.width / 2), y: Math.round(viewport.height / 2) };
+
+    let anchor = clampAnchor(initialRawPos, viewport.width, viewport.height, metrics.clampMargin);
+    let orbitAngle = 0;
+    let orbitBlend = 1;
+    let capturedPointerId = null;
+
+    const mouse = {
+      x: Number.NaN,
+      y: Number.NaN,
+      inside: false,
+    };
+
+    const currentPet = {
+      x: anchor.x + IDLE_ORBIT_RADIUS_PX,
+      y: anchor.y,
+      scale: metrics.scale,
+      bodyRadius: metrics.bodyRadius,
+      hitRadius: metrics.hitRadius,
+      facingX: 0,
+      facingY: 1,
+    };
+
+    const renderAssets = spriteLoader.getRenderAssets();
+
+    // ======================== 防抖配置持久化 ========================
+    let pendingConfigPatch = null;
+    let configSaveTimer = null;
+
+    function flushConfigSave() {
+      if (configSaveTimer !== null) {
+        window.clearTimeout(configSaveTimer);
+        configSaveTimer = null;
+      }
+      if (!pendingConfigPatch) return;
+      const patch = pendingConfigPatch;
+      pendingConfigPatch = null;
+      if (bridge && typeof bridge.saveConfig === 'function') {
+        bridge.saveConfig(patch).catch(() => {});
+      }
+    }
+
+    function scheduleConfigSave(patch, immediate = false) {
+      if (!patch || typeof patch !== 'object') return;
+      pendingConfigPatch = Object.assign(pendingConfigPatch || {}, patch);
+      if (immediate) {
+        flushConfigSave();
+        return;
+      }
+      if (configSaveTimer !== null) {
+        window.clearTimeout(configSaveTimer);
+      }
+      configSaveTimer = window.setTimeout(() => {
+        configSaveTimer = null;
+        flushConfigSave();
+      }, CONFIG_SAVE_DEBOUNCE_MS);
+    }
+
+    const stateMachine = new ns.PetStateMachine({
+      eventBus,
+      skillsConfig,
+      eggConfig,
+      pomodoroConfig,
+      fluteConfig,
+      anm2Data: spriteLoader.babyPlumAnm2,
+      enableSkills: true,
+      getAnchor: () => ({ x: anchor.x, y: anchor.y }),
+      getPetCenter: () => ({ x: currentPet.x, y: currentPet.y }),
+      getMousePosition: () =>
+        mouse.inside && Number.isFinite(mouse.x) && Number.isFinite(mouse.y)
+          ? { x: mouse.x, y: mouse.y }
+          : null,
+      getGroundOffsetY: () => metrics.groundOffsetY,
+      getViewportBounds: () => ({
+        width: viewport.width,
+        height: viewport.height,
+        margin: metrics.clampMargin,
+      }),
+      getTearTheme: () => getActiveTearTheme(),
+      onPositionChange: (pos) => {
+        if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) return;
+        anchor = clampAnchor(pos, viewport.width, viewport.height, metrics.clampMargin);
+        orbitBlend = 0;
+        currentPet.x = anchor.x;
+        currentPet.y = anchor.y;
+      },
+      onSpawnBullet: (spec) => {
+        bulletPool.spawnBullet(spec);
+      },
+      onSpawnStain: (spec) => {
+        bulletPool.spawnStain(spec);
+      },
+      onSpawnSmoke: (spec) => {
+        bulletPool.spawnSmokeBurst(spec);
+      },
+      onSpawnCoin: (spec) => {
+        if (!coinPool || !spec || fluteMode.isSpared()) return;
+        coinPool.spawnCoin(
+          Object.assign({}, spec, {
+            workArea,
+            viewport,
+            luck: getEffectiveLuck(),
+          })
+        );
+      },
+      onQuitReady: () => {
+        flushConfigSave();
+        if (bridge && typeof bridge.requestQuit === 'function') {
+          bridge.requestQuit({ immediate: true });
+        }
+      },
+    });
+
+    // 首次启动播放一次原版 Descend 降落登场
+    stateMachine.playIntroDescend();
+
+    function getActiveFluteTarget() {
+      return fluteMode.getFluteTarget(viewport, workArea);
+    }
+
+    /**
+     * 获取当前状态下所有有效的鼠标捕获命中圆（有限集合 <= 13：宠物/溜溜笛 + 活跃硬币池）：
+     *   - 溜溜笛收起态：仅右下角溜溜笛图标区域（硬币已清场）；
+     *   - 正常活动态：存活可拾取硬币 + 宠物本体（若可交互）；
+     *   - 不可交互态且无存活硬币：空数组（全屏 THROUGH）。
+     */
+    function getActiveHitTargets() {
+      if (fluteMode.isFluteVisible()) {
+        const flute = getActiveFluteTarget();
+        return [{ x: flute.x, y: flute.y, hitRadius: flute.hitRadius, kind: 'flute' }];
+      }
+      const targets = [];
+      if (coinPool) {
+        const coinTargets = coinPool.getHitTargets();
+        for (let i = 0; i < coinTargets.length; i += 1) {
+          targets.push(coinTargets[i]);
+        }
+      }
+      if (stateMachine.isPetInteractive()) {
+        targets.push({ x: currentPet.x, y: currentPet.y, hitRadius: currentPet.hitRadius, kind: 'pet' });
+      }
+      return targets;
+    }
+
+    function getPrimaryPanelTarget() {
+      if (fluteMode.isFluteVisible()) {
+        const flute = getActiveFluteTarget();
+        return { x: flute.x, y: flute.y, hitRadius: flute.hitRadius, kind: 'flute' };
+      }
+      if (!stateMachine.isPetInteractive()) return null;
+      return { x: currentPet.x, y: currentPet.y, hitRadius: currentPet.hitRadius, kind: 'pet' };
+    }
+
+    function updatePetTransform() {
+      const petState = stateMachine.getState();
+
+      if (petState !== 'idle') {
+        currentPet.x = anchor.x;
+        currentPet.y = anchor.y;
+        currentPet.facingX = 0;
+        currentPet.facingY = 0;
+        return;
+      }
+
+      const effectiveRadius = IDLE_ORBIT_RADIUS_PX * orbitBlend;
+      const pos = computeOrbitPosition(anchor, orbitAngle, effectiveRadius);
+      currentPet.x = pos.x;
+      currentPet.y = pos.y;
+      currentPet.facingX = pos.facingX;
+      currentPet.facingY = pos.facingY;
+    }
+
+    function applyScale(nextScale) {
+      metrics = computeScaleMetrics(nextScale, hasSprite);
+      currentPet.scale = metrics.scale;
+      currentPet.bodyRadius = metrics.bodyRadius;
+      currentPet.hitRadius = metrics.hitRadius;
+      anchor = clampAnchor(anchor, viewport.width, viewport.height, metrics.clampMargin);
+      updatePetTransform();
+      passThrough.evaluate(mouse, getActiveHitTargets());
+    }
+
+    function applySkin(nextSkin) {
+      configuredSkin = normalizeSkin(nextSkin);
+      activeSkin =
+        typeof spriteLoader.resolveSkinId === 'function'
+          ? spriteLoader.resolveSkinId(configuredSkin)
+          : configuredSkin;
+    }
+
+    function syncTrayStateNow() {
+      if (bridge && typeof bridge.syncTrayState === 'function') {
+        bridge.syncTrayState({
+          isSpared: fluteMode.isSpared(),
+          muted,
+          skin: configuredSkin,
+        });
+      }
+    }
+
+    function buildPanelStateSnapshot(nowMs = performance.now()) {
+      return {
+        skin: configuredSkin,
+        effectiveSkin: activeSkin,
+        scale: metrics.scale,
+        muted,
+        hudVisible: debugHud.isVisible(),
+        petState: stateMachine.getState(),
+        stateLabel: stateMachine.getStateLabel(),
+        isSpared: fluteMode.isSpared(),
+        fluteVisible: fluteMode.isFluteVisible(),
+        petInteractive: stateMachine.isPetInteractive(),
+        anchor: { x: Math.round(anchor.x), y: Math.round(anchor.y) },
+        pomodoro: pomodoro.getStatus(nowMs),
+      };
+    }
+
+    function syncPanelStateNow(nowMs = performance.now()) {
+      if (bridge && typeof bridge.syncPanelState === 'function') {
+        bridge.syncPanelState(buildPanelStateSnapshot(nowMs));
+      }
+    }
+
+    function releaseCapturedPointer() {
+      if (capturedPointerId === null) return;
+      const pid = capturedPointerId;
+      capturedPointerId = null;
+      try {
+        if (typeof canvas.hasPointerCapture === 'function' && canvas.hasPointerCapture(pid)) {
+          canvas.releasePointerCapture(pid);
+        }
+      } catch (_error) {
+        /* 指针已释放时静默忽略 */
+      }
+    }
+
+    const inputRouter = new ns.InputRouter({
+      eventBus,
+      gestureConfig,
+      getAnchor: () => ({ x: anchor.x, y: anchor.y }),
+      getDragOrigin: () => ({ x: currentPet.x, y: currentPet.y }),
+      getPetCenter: () => ({ x: currentPet.x, y: currentPet.y }),
+      isInteractionAllowed: () => stateMachine.isPetInteractive() && !fluteMode.isFluteVisible(),
+      isHit: (x, y) => isPointInCircle(x, y, currentPet.x, currentPet.y, currentPet.hitRadius),
+      clampAnchor: (pos) => clampAnchor(pos, viewport.width, viewport.height, metrics.clampMargin),
+      onDragMove: (clampedPos) => {
+        anchor = { x: clampedPos.x, y: clampedPos.y };
+        orbitBlend = 0;
+        updatePetTransform();
+      },
+      onDragLockChange: (locked) => {
+        passThrough.setDragLock(locked, mouse, getActiveHitTargets());
+      },
+    });
+
+    function syncViewportIfNeeded() {
+      const next = readViewport();
+      if (
+        next.width !== viewport.width ||
+        next.height !== viewport.height ||
+        next.dpr !== viewport.dpr
+      ) {
+        viewport = next;
+        renderer.resize(viewport.width, viewport.height, viewport.dpr);
+        anchor = clampAnchor(anchor, viewport.width, viewport.height, metrics.clampMargin);
+        updatePetTransform();
+        passThrough.evaluate(mouse, getActiveHitTargets());
+      }
+    }
+
+    function resetAnchorToCenter() {
+      stateMachine.interrupt('tray-reset');
+      inputRouter.cancel();
+      releaseCapturedPointer();
+      syncViewportIfNeeded();
+      anchor = {
+        x: Math.round(viewport.width / 2),
+        y: Math.round(viewport.height / 2),
+      };
+      orbitBlend = 1;
+      updatePetTransform();
+      passThrough.evaluate(mouse, getActiveHitTargets());
+      syncTrayStateNow();
+      syncPanelStateNow();
+      scheduleConfigSave({ position: { x: anchor.x, y: anchor.y } }, true);
+    }
+
+    function handlePointerCoordinates(x, y) {
+      if (!Number.isFinite(x) || !Number.isFinite(y)) {
+        if (!passThrough.isDragLocked()) {
+          mouse.inside = false;
+          passThrough.forceThrough({ reason: 'invalid-coords' });
+        }
+        return;
+      }
+
+      const inBounds = x >= 0 && y >= 0 && x < viewport.width && y < viewport.height;
+      mouse.x = x;
+      mouse.y = y;
+      mouse.inside = inBounds;
+
+      if (!inBounds && !passThrough.isDragLocked()) {
+        passThrough.forceThrough({ reason: 'coords-out-of-bounds' });
+        return;
+      }
+
+      passThrough.evaluate(mouse, getActiveHitTargets());
+    }
+
+    function onPointerDown(event) {
+      audioManager.unlock();
+      handlePointerCoordinates(event.clientX, event.clientY);
+
+      // 溜溜笛收起态：左键点击右下角笛子吹响召回，严禁进入宠物手势路由器
+      if (fluteMode.isFluteVisible()) {
+        if (event.button === 0) {
+          const flute = getActiveFluteTarget();
+          if (isPointInCircle(event.clientX, event.clientY, flute.x, flute.y, flute.hitRadius)) {
+            inputRouter.cancel();
+            releaseCapturedPointer();
+            fluteMode.requestSummon('click', performance.now());
+            passThrough.forceThrough({ reason: 'flute-summon-click', notifyMain: true });
+          }
+        }
+        return;
+      }
+
+      // M5.1 硬币拾取优先级严格高于宠物手势：命中硬币立刻拾取并消费指针事件，绝不误触大坐/拖拽
+      if (event.button === 0 && coinPool) {
+        const picked = coinPool.collectCoinAt(event.clientX, event.clientY, performance.now());
+        if (picked) {
+          inputRouter.cancel();
+          releaseCapturedPointer();
+          if (bridge && typeof bridge.earnCoins === 'function') {
+            bridge.earnCoins({
+              source: 'pickup',
+              kind: picked.kind,
+              amount: picked.value,
+            });
+          }
+          passThrough.evaluate(mouse, getActiveHitTargets());
+          return;
+        }
+      }
+
+      if (!stateMachine.isPetInteractive()) return;
+
+      // 台球反弹飞行中左键命中宠物：0ms 立刻刹停进入 Attack3End 收尾（不进 350ms 单击窗口，绝不误触大坐）
+      if (
+        event.button === 0 &&
+        stateMachine.getState() === 'bounce' &&
+        isPointInCircle(event.clientX, event.clientY, currentPet.x, currentPet.y, currentPet.hitRadius)
+      ) {
+        inputRouter.cancel();
+        releaseCapturedPointer();
+        stateMachine.brakeBounce(performance.now());
+        orbitBlend = 0;
+        updatePetTransform();
+        passThrough.evaluate(mouse, getActiveHitTargets());
+        return;
+      }
+
+      const accepted = inputRouter.handlePointerDown({
+        x: event.clientX,
+        y: event.clientY,
+        button: event.button,
+        pointerId: event.pointerId,
+        timestamp: performance.now(),
+      });
+      if (accepted && typeof canvas.setPointerCapture === 'function') {
+        try {
+          canvas.setPointerCapture(event.pointerId);
+          capturedPointerId = event.pointerId;
+        } catch (_error) {
+          capturedPointerId = null;
+        }
+      }
+    }
+
+    function onMouseMove(event) {
+      handlePointerCoordinates(event.clientX, event.clientY);
+    }
+
+    function onPointerMove(event) {
+      handlePointerCoordinates(event.clientX, event.clientY);
+      inputRouter.handlePointerMove({
+        x: event.clientX,
+        y: event.clientY,
+        pointerId: event.pointerId,
+        buttons: event.buttons,
+        timestamp: performance.now(),
+      });
+    }
+
+    function onPointerUp(event) {
+      const wasActive =
+        inputRouter.isPressing() &&
+        (inputRouter.getActivePointerId() === null || inputRouter.getActivePointerId() === event.pointerId);
+
+      inputRouter.handlePointerUp({
+        x: event.clientX,
+        y: event.clientY,
+        button: event.button,
+        pointerId: event.pointerId,
+        timestamp: performance.now(),
+      });
+
+      if (wasActive) {
+        releaseCapturedPointer();
+      }
+      handlePointerCoordinates(event.clientX, event.clientY);
+    }
+
+    function onPointerCancel() {
+      inputRouter.cancel();
+      releaseCapturedPointer();
+      passThrough.evaluate(mouse, getActiveHitTargets());
+    }
+
+    function onLostPointerCapture() {
+      capturedPointerId = null;
+      if (inputRouter.isDragging()) {
+        inputRouter.cancel();
+        passThrough.evaluate(mouse, getActiveHitTargets());
+      }
+    }
+
+    function onContextMenu(event) {
+      event.preventDefault();
+      audioManager.unlock();
+      handlePointerCoordinates(event.clientX, event.clientY);
+
+      const target = getPrimaryPanelTarget();
+      if (!target || !isPointInCircle(event.clientX, event.clientY, target.x, target.y, target.hitRadius)) {
+        return;
+      }
+
+      inputRouter.cancel();
+      releaseCapturedPointer();
+      syncPanelStateNow(performance.now());
+
+      if (bridge && typeof bridge.openPanel === 'function') {
+        passThrough.forceThrough({ reason: 'panel-open', notifyMain: true, forceSend: true });
+        bridge.openPanel({ x: Math.round(target.x), y: Math.round(target.y) });
+      } else if (bridge && typeof bridge.showContextMenu === 'function') {
+        const descriptor = contextMenu.buildMenuDescriptor({
+          scale: metrics.scale,
+          skin: configuredSkin,
+          muted,
+          isSpared: fluteMode.isSpared(),
+          pomodoroStatus: pomodoro.getStatus(performance.now()),
+        });
+        bridge.showContextMenu(descriptor);
+      }
+    }
+
+    function onWindowBlur() {
+      // 失焦只结束拖拽与待定指针计时器、恢复 THROUGH；严禁打断自主招式与演出
+      inputRouter.cancel();
+      releaseCapturedPointer();
+      mouse.inside = false;
+      passThrough.forceThrough({ reason: 'window-blur', notifyMain: true, forceSend: true });
+    }
+
+    function onDocumentMouseLeave() {
+      if (passThrough.isDragLocked()) return;
+      mouse.inside = false;
+      passThrough.forceThrough({ reason: 'document-mouseleave', notifyMain: true });
+    }
+
+    function onWindowMouseOut(event) {
+      if (passThrough.isDragLocked()) return;
+      if (!event.relatedTarget) {
+        mouse.inside = false;
+        passThrough.forceThrough({ reason: 'window-mouseout', notifyMain: true });
+      }
+    }
+
+    function onVisibilityChange() {
+      if (document.hidden) {
+        inputRouter.cancel();
+        releaseCapturedPointer();
+        mouse.inside = false;
+        passThrough.forceThrough({ reason: 'document-hidden', notifyMain: true, forceSend: true });
+      }
+    }
+
+    function onWindowResize() {
+      syncViewportIfNeeded();
+    }
+
+    canvas.addEventListener('pointerdown', onPointerDown);
+    canvas.addEventListener('lostpointercapture', onLostPointerCapture);
+    window.addEventListener('mousemove', onMouseMove, { passive: true });
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerCancel);
+    window.addEventListener('contextmenu', onContextMenu);
+    window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('mouseout', onWindowMouseOut);
+    window.addEventListener('resize', onWindowResize);
+    document.addEventListener('mouseleave', onDocumentMouseLeave);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    // ======================== 总线订阅（M4 事件闭环） ========================
+    const unsubscribers = [];
+
+    unsubscribers.push(
+      eventBus.on('audio:play', (payload) => {
+        if (payload && typeof payload.name === 'string') {
+          audioManager.play(payload.name);
+        }
+      }),
+
+      eventBus.on('scale:change', (payload) => {
+        if (payload && VALID_SCALES.includes(payload.scale)) {
+          applyScale(payload.scale);
+          syncPanelStateNow();
+        }
+      }),
+
+      eventBus.on('skin:change', (payload) => {
+        if (payload && VALID_SKINS.includes(payload.skin)) {
+          applySkin(payload.skin);
+          syncTrayStateNow();
+          syncPanelStateNow();
+        }
+      }),
+
+      eventBus.on('hud:toggle', () => {
+        syncPanelStateNow();
+      }),
+
+      eventBus.on('pomodoro:start', () => {
+        syncPanelStateNow();
+      }),
+
+      eventBus.on('pomodoro:cancel', () => {
+        syncPanelStateNow();
+      }),
+
+      eventBus.on('pomodoro:finish', (payload) => {
+        if (bridge && typeof bridge.earnCoins === 'function' && payload && typeof payload.mode === 'string') {
+          bridge.earnCoins({
+            source: 'timer',
+            mode: payload.mode,
+            minutes: Number.isFinite(payload.minutes) ? payload.minutes : null,
+          });
+        }
+        syncPanelStateNow();
+      }),
+
+      eventBus.on('config:change_request', (payload) => {
+        if (!payload || !payload.patch || typeof payload.patch !== 'object') return;
+        const patch = payload.patch;
+        if (typeof patch.muted === 'boolean') {
+          muted = patch.muted;
+          audioManager.setMuted(muted);
+        }
+        if (VALID_SCALES.includes(patch.scale) && patch.scale !== metrics.scale) {
+          applyScale(patch.scale);
+        }
+        if (VALID_SKINS.includes(patch.skin) && patch.skin !== configuredSkin) {
+          applySkin(patch.skin);
+        }
+        scheduleConfigSave(patch, Boolean(payload.immediate));
+        syncTrayStateNow();
+        syncPanelStateNow();
+        eventBus.emit('config:changed', {
+          config: {
+            scale: metrics.scale,
+            muted,
+            skin: configuredSkin,
+            position: { x: Math.round(anchor.x), y: Math.round(anchor.y) },
+          },
+          timestamp: performance.now(),
+        });
+      }),
+
+      eventBus.on('tray:reset_position', () => {
+        resetAnchorToCenter();
+      }),
+
+      eventBus.on('egg:defeat', () => {
+        inputRouter.cancel();
+        releaseCapturedPointer();
+        passThrough.forceThrough({ reason: 'egg-defeat', notifyMain: true });
+        syncPanelStateNow();
+      }),
+
+      eventBus.on('flute:collapse', () => {
+        inputRouter.cancel();
+        releaseCapturedPointer();
+        if (coinPool) coinPool.clear();
+        passThrough.forceThrough({ reason: 'flute-collapse', notifyMain: true });
+        syncTrayStateNow();
+        syncPanelStateNow();
+      }),
+
+      eventBus.on('flute:summon', () => {
+        inputRouter.cancel();
+        releaseCapturedPointer();
+        passThrough.forceThrough({ reason: 'flute-summon', notifyMain: true });
+        syncTrayStateNow();
+        syncPanelStateNow();
+      }),
+
+      eventBus.on('pet:hide', (payload) => {
+        if (payload && payload.reason === 'spared' && coinPool) {
+          coinPool.clear();
+          passThrough.evaluate(mouse, getActiveHitTargets());
+        }
+        syncTrayStateNow();
+        syncPanelStateNow();
+      }),
+
+      eventBus.on('pet:revive', () => {
+        syncPanelStateNow();
+      }),
+
+      eventBus.on('pet:drag_end', () => {
+        scheduleConfigSave({ position: { x: Math.round(anchor.x), y: Math.round(anchor.y) } }, false);
+        syncPanelStateNow();
+      }),
+
+      eventBus.on('pet:state_change', (payload) => {
+        if (!payload || typeof payload !== 'object') return;
+        if (
+          payload.to === 'idle' &&
+          (payload.from === 'spin' || payload.from === 'bounce' || payload.from === 'slam' || payload.from === 'dragging')
+        ) {
+          scheduleConfigSave({ position: { x: Math.round(anchor.x), y: Math.round(anchor.y) } }, false);
+        }
+        if (payload.to === 'idle') {
+          syncTrayStateNow();
+        }
+        syncPanelStateNow();
+      }),
+
+      eventBus.on('app:quit_request', () => {
+        inputRouter.cancel();
+        releaseCapturedPointer();
+        if (coinPool) coinPool.clear();
+        passThrough.forceThrough({ reason: 'app-quit', notifyMain: true });
+        scheduleConfigSave(
+          {
+            scale: metrics.scale,
+            muted,
+            skin: configuredSkin,
+            position: { x: Math.round(anchor.x), y: Math.round(anchor.y) },
+          },
+          true
+        );
+        if (bridge && typeof bridge.requestQuit === 'function') {
+          const timeoutMs = fluteMode.getConfig().quit_timeout_ms;
+          const immediate = fluteMode.isFluteVisible() || !stateMachine.isPetVisible();
+          bridge.requestQuit({ immediate, timeoutMs });
+        }
+      })
+    );
+
+    if (bridge) {
+      if (typeof bridge.onResetPosition === 'function') {
+        unsubscribers.push(
+          bridge.onResetPosition(() => {
+            resetAnchorToCenter();
+          })
+        );
+      }
+
+      if (typeof bridge.onToggleHud === 'function') {
+        unsubscribers.push(
+          bridge.onToggleHud(() => {
+            const nextVisible = !debugHud.isVisible();
+            eventBus.emit('hud:toggle', {
+              visible: nextVisible,
+              timestamp: performance.now(),
+            });
+          })
+        );
+      }
+
+      if (typeof bridge.onContextMenuAction === 'function') {
+        unsubscribers.push(
+          bridge.onContextMenuAction((payload) => {
+            if (!payload || typeof payload.action !== 'string') return;
+            contextMenu.dispatchAction(payload.action, payload.value, performance.now());
+          })
+        );
+      }
+
+      if (typeof bridge.onDisplayWorkArea === 'function') {
+        unsubscribers.push(
+          bridge.onDisplayWorkArea((nextWorkArea) => {
+            if (nextWorkArea && typeof nextWorkArea === 'object') {
+              workArea = nextWorkArea;
+            }
+          })
+        );
+      }
+
+      if (typeof bridge.onForceThrough === 'function') {
+        unsubscribers.push(
+          bridge.onForceThrough((payload) => {
+            const rawReason = payload && typeof payload.reason === 'string' ? payload.reason : 'force-through';
+            inputRouter.cancel();
+            releaseCapturedPointer();
+            mouse.inside = false;
+            passThrough.forceThrough({ reason: `main:${rawReason}`, notifyMain: false });
+          })
+        );
+      }
+
+      if (typeof bridge.onEconomyUpdated === 'function') {
+        unsubscribers.push(
+          bridge.onEconomyUpdated((payload) => {
+            if (!payload || typeof payload !== 'object') return;
+            if (payload.economy && typeof payload.economy === 'object') {
+              economySnapshot = Object.assign({}, payload.economy);
+            }
+            if (payload.reason === 'timer' && Number.isFinite(payload.deltaCoins) && payload.deltaCoins > 0 && coinPool) {
+              coinPool.spawnFloatingText({
+                x: currentPet.x,
+                y: currentPet.y - metrics.bodyRadius - 12,
+                text: `定时 +${payload.deltaCoins}¢`,
+                color: '#4ade80',
+                large: true,
+                durationMs: 1400,
+              });
+            }
+            eventBus.emit('economy:updated', {
+              economy: economySnapshot,
+              reason: payload.reason || '',
+              deltaCoins: payload.deltaCoins || 0,
+              message: payload.message || '',
+              timestamp: performance.now(),
+            });
+          })
+        );
+      }
+
+      if (typeof bridge.onWatchdogCursor === 'function') {
+        unsubscribers.push(
+          bridge.onWatchdogCursor((payload) => {
+            if (passThrough.isDragLocked()) return;
+            if (!payload || !Number.isFinite(payload.x) || !Number.isFinite(payload.y)) {
+              mouse.inside = false;
+              passThrough.forceThrough({ reason: 'watchdog-invalid-cursor', notifyMain: true });
+              return;
+            }
+            handlePointerCoordinates(payload.x, payload.y);
+          })
+        );
+      }
+    }
+
+    const watchdogInterval = window.setInterval(() => {
+      if (passThrough.isIgnoring()) return;
+      if (document.hidden) {
+        inputRouter.cancel();
+        releaseCapturedPointer();
+        mouse.inside = false;
+        passThrough.forceThrough({ reason: 'renderer-watchdog-hidden', notifyMain: true, forceSend: true });
+        return;
+      }
+      if (passThrough.isDragLocked()) return;
+      if (!mouse.inside) {
+        passThrough.forceThrough({ reason: 'renderer-watchdog', notifyMain: true, forceSend: true });
+        return;
+      }
+      passThrough.evaluate(mouse, getActiveHitTargets());
+    }, RENDERER_WATCHDOG_MS);
+
+    let rafId = null;
+    let lastFrameTime = performance.now();
+    let fpsWindowStart = lastFrameTime;
+    let fpsFrameCount = 0;
+    let currentFps = 60;
+
+    function tick(now) {
+      const rawDtMs = now - lastFrameTime;
+      lastFrameTime = now;
+      const safeDtMs = Math.min(MAX_FRAME_DT_MS, Math.max(0, rawDtMs));
+      const dtSec = safeDtMs / 1000;
+
+      fpsFrameCount += 1;
+      const fpsElapsed = now - fpsWindowStart;
+      if (fpsElapsed >= FPS_SAMPLE_WINDOW_MS) {
+        currentFps = (fpsFrameCount * 1000) / fpsElapsed;
+        fpsFrameCount = 0;
+        fpsWindowStart = now;
+      }
+
+      syncViewportIfNeeded();
+
+      // 1. 推进 .anm2 时间轴、招式与 M4 演出（饶恕/溜溜笛/击破复活/番茄钟连招）
+      stateMachine.update(safeDtMs, now);
+
+      // 2. 推进固定对象池泪弹、水花、烟雾、3 秒血泊淡出与桌面硬币池
+      bulletPool.update(safeDtMs, viewport);
+      if (coinPool) {
+        coinPool.update(safeDtMs, now);
+      }
+
+      // 3. 待机原地小半径转圈
+      const petState = stateMachine.getState();
+      if (petState === 'idle' && !inputRouter.isPressing()) {
+        orbitAngle = (orbitAngle + dtSec * IDLE_ORBIT_RAD_PER_SEC) % (Math.PI * 2);
+        if (orbitBlend < 1) {
+          orbitBlend = Math.min(1, orbitBlend + dtSec / ORBIT_RESUME_DURATION_SEC);
+        }
+      } else if (petState !== 'idle') {
+        orbitBlend = 0;
+      }
+      updatePetTransform();
+
+      // 4. 穿透命中复核（仅宠物/溜溜笛 + 存活硬币参与有限多目标捕获，弹幕/水花/烟雾/血泊完全穿透）
+      const activeTargets = getActiveHitTargets();
+      if (mouse.inside || !passThrough.isIgnoring()) {
+        passThrough.evaluate(mouse, activeTargets);
+      }
+
+      const animState = stateMachine.getAnimationState();
+      const effectiveSkin =
+        typeof spriteLoader.resolveSkinId === 'function'
+          ? spriteLoader.resolveSkinId(activeSkin)
+          : activeSkin;
+      const anm2Frame =
+        typeof spriteLoader.sampleSkinFrame === 'function'
+          ? spriteLoader.sampleSkinFrame(effectiveSkin, animState.name, animState.tick, {
+              movingUp: animState.movingUp,
+            })
+          : spriteLoader.sampleBabyPlumFrame(animState.name, animState.tick);
+      const spriteImage =
+        typeof spriteLoader.getSkinImage === 'function'
+          ? spriteLoader.getSkinImage(effectiveSkin)
+          : renderAssets.babyplumImage;
+      const stateLabel = stateMachine.getStateLabel();
+      const fluteTarget = getActiveFluteTarget();
+      const fluteHovered =
+        fluteTarget.visible &&
+        mouse.inside &&
+        isPointInCircle(mouse.x, mouse.y, fluteTarget.x, fluteTarget.y, fluteTarget.hitRadius);
+
+      const frame = {
+        state: stateLabel,
+        animName: animState.name,
+        skin: effectiveSkin,
+        passThroughMode: passThrough.getMode(),
+        fps: currentFps,
+        dpr: viewport.dpr,
+        muted,
+        pomodoro: pomodoro.getStatus(now),
+        viewport: { width: viewport.width, height: viewport.height },
+        assets: renderAssets,
+        anchor: {
+          x: anchor.x,
+          y: anchor.y,
+          orbitRadius: petState === 'idle' ? IDLE_ORBIT_RADIUS_PX : 0,
+        },
+        pet: {
+          x: currentPet.x,
+          y: currentPet.y,
+          groundX: currentPet.x,
+          groundY: currentPet.y + metrics.groundOffsetY,
+          scale: currentPet.scale,
+          bodyRadius: currentPet.bodyRadius,
+          hitRadius: currentPet.hitRadius,
+          facingX: currentPet.facingX,
+          facingY: currentPet.facingY,
+          facingFlipX: animState.flipX,
+          visible: animState.visible,
+          extraLiftPx: animState.extraLiftPx,
+          state: stateLabel,
+          anm2Frame,
+          spriteImage,
+          feedback: stateMachine.getActiveFeedback(now),
+        },
+        flute: {
+          x: fluteTarget.x,
+          y: fluteTarget.y,
+          size: fluteTarget.size,
+          hitRadius: fluteTarget.hitRadius,
+          visible: fluteTarget.visible,
+          hovered: fluteHovered,
+        },
+        coins: coinPool ? coinPool.getCoinSlots() : [],
+        coinFloats: coinPool ? coinPool.getFloatSlots() : [],
+        coinTargets: coinPool ? coinPool.getHitTargets() : [],
+        walletCoins: Number.isFinite(economySnapshot.coins) ? economySnapshot.coins : 0,
+        fx: {
+          bullets: bulletPool.getBulletSlots(),
+          stains: bulletPool.getStainSlots(),
+          splashes: bulletPool.getSplashSlots(),
+          smokes: bulletPool.getSmokeSlots(),
+          activeBullets: bulletPool.getActiveBulletCount(),
+          maxBullets: bulletPool.getMaxBullets(),
+          activeStains: bulletPool.getActiveStainCount(),
+          activeSplashes: bulletPool.getActiveSplashCount(),
+        },
+        mouse: {
+          x: mouse.x,
+          y: mouse.y,
+          inside: mouse.inside,
+        },
+      };
+
+      renderer.render(frame, debugHud);
+      rafId = window.requestAnimationFrame(tick);
+    }
+
+    updatePetTransform();
+    syncTrayStateNow();
+    syncPanelStateNow();
+    rafId = window.requestAnimationFrame(tick);
+
+    function destroy() {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      flushConfigSave();
+      window.clearInterval(watchdogInterval);
+      canvas.removeEventListener('pointerdown', onPointerDown);
+      canvas.removeEventListener('lostpointercapture', onLostPointerCapture);
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
+      window.removeEventListener('contextmenu', onContextMenu);
+      window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener('mouseout', onWindowMouseOut);
+      window.removeEventListener('resize', onWindowResize);
+      document.removeEventListener('mouseleave', onDocumentMouseLeave);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      for (const unsub of unsubscribers) {
+        try {
+          unsub();
+        } catch (_error) {
+          /* 忽略清理异常 */
+        }
+      }
+      fluteMode.destroy();
+      pomodoro.destroy();
+      stateMachine.destroy();
+      inputRouter.destroy();
+      audioManager.stopAll();
+      releaseCapturedPointer();
+      bulletPool.clear();
+      if (coinPool) coinPool.clear();
+      debugHud.destroy();
+      passThrough.forceThrough({ reason: 'unload', notifyMain: true, forceSend: true });
+    }
+
+    window.addEventListener('beforeunload', destroy);
+
+    return {
+      destroy,
+      resetAnchorToCenter,
+      applyScale,
+      applySkin,
+      passThrough,
+      debugHud,
+      renderer,
+      spriteLoader,
+      bulletPool,
+      coinPool,
+      inputRouter,
+      stateMachine,
+      fluteMode,
+      pomodoro,
+      contextMenu,
+      audioManager,
+    };
+  }
+
+  return {
+    DEFAULT_SCALE,
+    VALID_SCALES,
+    DEFAULT_SKIN,
+    VALID_SKINS,
+    HIT_BUFFER_PX,
+    IDLE_ORBIT_RADIUS_PX,
+    computeScaleMetrics,
+    isPointInCircle,
+    computeOrbitPosition,
+    clampAnchor,
+    PassThroughController,
+    startM1App: startApp,
+    startApp,
+  };
+});

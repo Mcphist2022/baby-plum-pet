@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<!-- 糖梅宝宝桌宠 · 渲染进程入口（由 M0 占位升级为 M1/M2/M3/M4 实现：全屏锁定 Canvas、弹幕特效层 + 实体交互层、像素化渲染） -->
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>糖梅宝宝桌宠</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: transparent;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+
+      #pet-canvas {
+        display: block;
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        background: transparent;
+        image-rendering: pixelated;
+        image-rendering: crisp-edges;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="pet-canvas" aria-label="Baby Plum Pet Canvas"></canvas>
+
+    <!-- 严格按 ARCHITECTURE.md 约定顺序加载：core → engine → pet → features → 组合根 -->
+    <script src="./src/core/event_bus.js"></script>
+    <script src="./src/core/audio.js"></script>
+    <script src="./src/core/economy.js"></script>
+    <script src="./src/engine/renderer.js"></script>
+    <script src="./src/engine/bullet_pool.js"></script>
+    <script src="./src/engine/coin_pool.js"></script>
+    <script src="./src/engine/debug_hud.js"></script>
+    <script src="./src/pet/sprite_loader.js"></script>
+    <script src="./src/pet/input_router.js"></script>
+    <script src="./src/pet/state_machine.js"></script>
+    <script src="./src/features/flute_mode.js"></script>
+    <script src="./src/features/pomodoro.js"></script>
+    <script src="./src/features/context_menu.js"></script>
+    <script src="./src/app.js"></script>
+    <script>
+      if (window.BabyPlum && typeof window.BabyPlum.startApp === 'function') {
+        window.BabyPlum.startApp();
+      }
+    </script>
+  </body>
+</html>

@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "default_skin": "classic",
+  "scales": [
+    { "value": 1, "label": "迷你", "shortLabel": "1x" },
+    { "value": 1.5, "label": "小巧", "shortLabel": "1.5x" },
+    { "value": 2, "label": "标准", "shortLabel": "2x" },
+    { "value": 3, "label": "巨大", "shortLabel": "3x" }
+  ],
+  "skins": [
+    {
+      "id": "classic",
+      "name": "糖梅宝宝",
+      "subtitle": "Baby Plum",
+      "description": "《以撒的结合：忏悔》原版 Boss 形态，圆滚滚扑腾小翅膀。",
+      "anm2_type": "boss",
+      "anm2_key": "babyplum",
+      "anm2_path": "assets/raw/908.000_baby plum.anm2",
+      "sheet_key": "babyplum",
+      "sheet_path": "assets/raw/babyplum.png",
+      "frame_size": 64,
+      "sprite_normalize_scale": 1.0,
+      "tear_theme": "red",
+      "accent_color": "#e85d8a",
+      "preview_crop": { "x": 0, "y": 128, "width": 64, "height": 64 }
+    },
+    {
+      "id": "delirium",
+      "name": "精神错乱糖梅",
+      "subtitle": "Delirium Plum",
+      "description": "精神错乱（Delirium）Boss 幻化形态，苍白身躯配亮黄空眼。",
+      "anm2_type": "boss",
+      "anm2_key": "babyplum",
+      "anm2_path": "assets/raw/908.000_baby plum.anm2",
+      "sheet_key": "delirium",
+      "sheet_path": "assets/raw/skins/delirium/babyplum.png",
+      "frame_size": 64,
+      "sprite_normalize_scale": 1.0,
+      "tear_theme": "white",
+      "accent_color": "#eab308",
+      "preview_crop": { "x": 0, "y": 128, "width": 64, "height": 64 }
+    },
+    {
+      "id": "fruity",
+      "name": "甜甜糖梅宝",
+      "subtitle": "Fruity Plum",
+      "description": "道具 #649 跟班形态，自有飞行攻击帧并融合 Boss 果冻招式曲线。",
+      "anm2_type": "familiar",
+      "anm2_key": "fruityplum",
+      "anm2_path": "assets/raw/skins/fruity_plum/003.225_fruity plum.anm2",
+      "sheet_key": "fruity",
+      "sheet_path": "assets/raw/skins/fruity_plum/familiar_fruityplum.png",
+      "frame_size": 32,
+      "sprite_normalize_scale": 1.85,
+      "tear_theme": "purple",
+      "accent_color": "#a855f7",
+      "preview_crop": { "x": 0, "y": 0, "width": 32, "height": 32 }
+    },
+    {
+      "id": "delirium_fruity",
+      "name": "精神错乱甜甜",
+      "subtitle": "Delirium Fruity",
+      "description": "精神错乱幻化的甜甜糖梅宝跟班，淡粉苍白配色与亮黄双眼。",
+      "anm2_type": "familiar",
+      "anm2_key": "fruityplum",
+      "anm2_path": "assets/raw/skins/fruity_plum/003.225_fruity plum.anm2",
+      "sheet_key": "delirium_fruity",
+      "sheet_path": "assets/raw/skins/delirium/familiar_fruityplum.png",
+      "frame_size": 32,
+      "sprite_normalize_scale": 1.85,
+      "tear_theme": "white",
+      "accent_color": "#f472b6",
+      "preview_crop": { "x": 0, "y": 0, "width": 32, "height": 32 }
+    }
+  ]
+}

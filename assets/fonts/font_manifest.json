@@ -1,0 +1,411 @@
+{
+  "schema_version": 1,
+  "generated_on": "2026-12-26",
+  "project": "baby_plum_pet",
+  "description": "Bundled open-source Simplified Chinese pixel font for the Electron control panel (@font-face).",
+  "font": {
+    "upstream_name": "Fusion Pixel Font (缝合像素字体)",
+    "display_name": "Fusion Pixel Font (缝合像素字体) 12px Proportional zh-Hans",
+    "family_name": "Fusion Pixel 12px Prop zh-Hans",
+    "full_name": "Fusion Pixel 12px Prop zh-Hans Regular",
+    "postscript_name": "Fusion-Pixel-12px-Prop-zh-Hans-Regular",
+    "style": "Regular",
+    "source_variant": "12px-proportional-zh_hans",
+    "version": "2026.11.10",
+    "release_tag": "2026.11.10",
+    "weight_class": 400,
+    "units_per_em": 1200,
+    "glyph_count": 37678,
+    "cmap_codepoint_count": 38213,
+    "container_format": "WOFF2",
+    "sfnt_format": "OTF/CFF"
+  },
+  "source": {
+    "provider": "Official GitHub Releases (TakWolf/fusion-pixel-font)",
+    "upstream_repo": "TakWolf/fusion-pixel-font",
+    "release_api_url": "https://api.github.com/repos/TakWolf/fusion-pixel-font/releases/latest",
+    "release_url": "https://github.com/TakWolf/fusion-pixel-font/releases/tag/2026.11.10",
+    "release_published_at": "2026-11-09T20:53:07Z",
+    "release_prerelease": false,
+    "release_draft": false,
+    "archive_asset_name": "fusion-pixel-font-12px-proportional-otf.woff2-v2026.11.10.zip",
+    "archive_download_url": "https://github.com/TakWolf/fusion-pixel-font/releases/download/2026.11.10/fusion-pixel-font-12px-proportional-otf.woff2-v2026.11.10.zip",
+    "archive_api_asset_url": "https://api.github.com/repos/TakWolf/fusion-pixel-font/releases/assets/728955494",
+    "archive_download_method": "GitHub Releases API asset endpoint with 'Accept: application/octet-stream'; archive SHA-256 checked against the release API digest.",
+    "archive_size_bytes": 4913064,
+    "archive_sha256": "4a0bab32ebb6ca0525f87024f3adbacf409a74b0fc8373d5345c93b1b7cbb075",
+    "archive_digest_from_release_api": "sha256:4a0bab32ebb6ca0525f87024f3adbacf409a74b0fc8373d5345c93b1b7cbb075",
+    "archive_sha256_matches_release_api_digest": true,
+    "archive_member": "fusion-pixel-12px-proportional-zh_hans.otf.woff2",
+    "primary_source_selected": true,
+    "fallback_required": false
+  },
+  "artifact": {
+    "filename": "isaac_pixel_cjk.woff2",
+    "relative_path": "assets/fonts/isaac_pixel_cjk.woff2",
+    "bytes": 694824,
+    "sha256": "4f0ccc75b874c97b79d0cbfa5babcd51d1fdc7da5be4ddc7f2895ccae3bc301d",
+    "magic_ascii": "wOF2",
+    "magic_hex": "774f4632",
+    "byte_identical_to_official_archive_member": true
+  },
+  "license": {
+    "name": "SIL Open Font License, Version 1.1",
+    "spdx": "OFL-1.1",
+    "primary_file": "LICENSE_FONT.txt",
+    "primary_file_sha256": "bc518cf64b8032c07690f33cc270c35c179255a6ac8efa7c165ebae7e8f76a63",
+    "primary_source_in_archive": "OFL.txt",
+    "primary_source_url": "https://github.com/TakWolf/fusion-pixel-font/blob/2026.11.10/LICENSE-OFL",
+    "third_party_files": [
+      {
+        "path": "licenses/ark-pixel/OFL.txt",
+        "archive_member": "LICENSES/ark-pixel/OFL.txt",
+        "bytes": 4412,
+        "sha256": "3ab41567e68e3988ba1ef16dd2644eca95ca5648ea12e7d46e6287fc0bbe5aee"
+      },
+      {
+        "path": "licenses/cubic-11/OFL.txt",
+        "archive_member": "LICENSES/cubic-11/OFL.txt",
+        "bytes": 5364,
+        "sha256": "2b6e5938e5cffa0b9e183bd05f8c363e174e7ebed1a0556e2855fd1707fa2188"
+      },
+      {
+        "path": "licenses/galmuri/LICENSE.txt",
+        "archive_member": "LICENSES/galmuri/LICENSE.txt",
+        "bytes": 4360,
+        "sha256": "86a3ee9495f942f0243f18c103da9faca27adb88142613edb8bb852e56c892c1"
+      }
+    ],
+    "official_archive_license_bundle_complete": true
+  },
+  "coverage": {
+    "target_definition": "Han ideographs (U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+20000-2EBEF, U+2F800-2FA1F, U+30000-323AF, U+3007) plus Chinese/CJK punctuation (U+3000-303F, fullwidth punctuation/symbols in U+FF00-FFEF, and common Chinese marks … — “ ” ‘ ’ ·).",
+    "method": "Read-only extraction from assets/raw/items/items_catalog.json (all 721 items), panel.html (visible text + title/aria-label/placeholder/alt), src/panel/panel.js (string/template literals), plus the user-required panel UI phrases. Each unique character is looked up in the font's best Unicode cmap (Windows (3,10) format 12) and must resolve to a non-.notdef glyph present in the glyph order.",
+    "primary_gate": {
+      "metric": "name_zh + panel_ui (deduplicated Han ideographs and Chinese/CJK punctuation)",
+      "unique_chars": 1100,
+      "cmap_hits": 1100,
+      "missing_count": 0,
+      "missing_chars": [],
+      "missing_codepoints": [],
+      "coverage_percent": 100.0,
+      "threshold_percent": 99.0,
+      "passed": true
+    },
+    "catalog": {
+      "source": "assets/raw/items/items_catalog.json",
+      "source_sha256": "631a7d83383fac5788cd4417dffd7674d6a194a28f641e95ff07fce9461fb9a0",
+      "item_count": 721,
+      "name_zh": {
+        "unique_chars": 945,
+        "cmap_hits": 945,
+        "missing_count": 0,
+        "missing_chars": [],
+        "missing_codepoints": [],
+        "coverage_percent": 100.0,
+        "threshold_percent": 99.0,
+        "passed": true
+      },
+      "name_zh_all_nonspace": {
+        "unique_chars": 971,
+        "cmap_hits": 971,
+        "missing_count": 0,
+        "missing_chars": [],
+        "missing_codepoints": [],
+        "coverage_percent": 100.0,
+        "threshold_percent": 99.0,
+        "passed": true
+      },
+      "description_zh": {
+        "unique_chars": 813,
+        "cmap_hits": 813,
+        "missing_count": 0,
+        "missing_chars": [],
+        "missing_codepoints": [],
+        "coverage_percent": 100.0,
+        "threshold_percent": 99.0,
+        "passed": true
+      },
+      "description_zh_all_nonspace": {
+        "unique_chars": 831,
+        "cmap_hits": 831,
+        "missing_count": 0,
+        "missing_chars": [],
+        "missing_codepoints": [],
+        "coverage_percent": 100.0,
+        "threshold_percent": 99.0,
+        "passed": true
+      },
+      "all_items_cjk_punct": {
+        "unique_chars": 1302,
+        "cmap_hits": 1302,
+        "missing_count": 0,
+        "missing_chars": [],
+        "missing_codepoints": [],
+        "coverage_percent": 100.0,
+        "threshold_percent": 99.0,
+        "passed": true
+      },
+      "all_items_han_only": {
+        "unique_chars": 1297,
+        "cmap_hits": 1297,
+        "missing_count": 0,
+        "missing_chars": [],
+        "missing_codepoints": [],
+        "coverage_percent": 100.0,
+        "threshold_percent": 99.0,
+        "passed": true
+      },
+      "all_items_nonspace_including_ascii": {
+        "unique_chars": 1334,
+        "cmap_hits": 1334,
+        "missing_count": 0,
+        "missing_chars": [],
+        "missing_codepoints": [],
+        "coverage_percent": 100.0,
+        "threshold_percent": 99.0,
+        "passed": true
+      }
+    },
+    "panel_ui": {
+      "required_phrases": [
+        "糖梅宝宝",
+        "精神错乱",
+        "甜甜",
+        "地下室",
+        "商店",
+        "补货机",
+        "宝箱房",
+        "骰子房",
+        "钥匙",
+        "养成",
+        "换肤",
+        "定时",
+        "图鉴",
+        "设置",
+        "安全退出",
+        "静音",
+        "幸运",
+        "大坐",
+        "螺旋",
+        "台球反弹",
+        "溜溜笛"
+      ],
+      "required_phrases_text": "糖梅宝宝、精神错乱、甜甜、地下室、商店、补货机、宝箱房、骰子房、钥匙、养成、换肤、定时、图鉴、设置、安全退出、静音、幸运、大坐、螺旋、台球反弹、溜溜笛",
+      "required_phrases_cjk": {
+        "unique_chars": 51,
+        "cmap_hits": 51,
+        "missing_count": 0,
+        "missing_chars": [],
+        "missing_codepoints": [],
+        "coverage_percent": 100.0,
+        "threshold_percent": 99.0,
+        "passed": true
+      },
+      "live_panel_html": {
+        "source": "panel.html",
+        "source_sha256": "dfebd951a5b2ec1abd8b06b07900151491d31f52017cc6856beba74c72a6633a",
+        "unique_chars": 277,
+        "cmap_hits": 277,
+        "missing_count": 0,
+        "missing_chars": [],
+        "missing_codepoints": [],
+        "coverage_percent": 100.0,
+        "threshold_percent": 99.0,
+        "passed": true
+      },
+      "live_panel_js_string_literals": {
+        "source": "src/panel/panel.js",
+        "source_sha256": "445162bebcc54c6552510455fb30478a33d242a037a2ec257e9241b47f8060f2",
+        "unique_chars": 134,
+        "cmap_hits": 134,
+        "missing_count": 0,
+        "missing_chars": [],
+        "missing_codepoints": [],
+        "coverage_percent": 100.0,
+        "threshold_percent": 99.0,
+        "passed": true
+      },
+      "live_panel_combined": {
+        "unique_chars": 320,
+        "cmap_hits": 320,
+        "missing_count": 0,
+        "missing_chars": [],
+        "missing_codepoints": [],
+        "coverage_percent": 100.0,
+        "threshold_percent": 99.0,
+        "passed": true
+      },
+      "combined_required_and_live": {
+        "unique_chars": 332,
+        "cmap_hits": 332,
+        "missing_count": 0,
+        "missing_chars": [],
+        "missing_codepoints": [],
+        "coverage_percent": 100.0,
+        "threshold_percent": 99.0,
+        "passed": true
+      },
+      "non_target_panel_symbols": {
+        "characters": [
+          "¢",
+          "×",
+          "✓"
+        ],
+        "covered_by_font": [
+          "¢",
+          "×"
+        ],
+        "not_covered_by_font": [
+          "✓"
+        ],
+        "note": "Excluded from the Chinese character/punctuation coverage gate; these are non-CJK decorative symbols."
+      }
+    },
+    "supplementary_checks": {
+      "catalog_cjk_plus_panel_ui": {
+        "metric": "all catalog name_zh + description_zh + panel_ui (Han ideographs and Chinese/CJK punctuation)",
+        "unique_chars": 1385,
+        "cmap_hits": 1385,
+        "missing_count": 0,
+        "missing_chars": [],
+        "missing_codepoints": [],
+        "coverage_percent": 100.0,
+        "threshold_percent": 99.0,
+        "passed": true
+      },
+      "catalog_all_nonspace_plus_panel_ui": {
+        "metric": "all catalog non-whitespace characters (including ASCII) + panel_ui",
+        "unique_chars": 1417,
+        "cmap_hits": 1417,
+        "missing_count": 0,
+        "missing_chars": [],
+        "missing_codepoints": [],
+        "coverage_percent": 100.0,
+        "threshold_percent": 99.0,
+        "passed": true
+      }
+    },
+    "missing_chars": {
+      "name_zh": [],
+      "description_zh": [],
+      "catalog_all_cjk_punct": [],
+      "catalog_all_nonspace_including_ascii": [],
+      "panel_ui_required": [],
+      "panel_ui_live": [],
+      "panel_ui_combined": [],
+      "name_zh_plus_panel_ui": [],
+      "catalog_all_plus_panel_ui": [],
+      "any_target_corpus": []
+    }
+  },
+  "css_font_face": {
+    "font_family": "IsaacPixelCJK",
+    "relative_url_from_panel_css": "../../assets/fonts/isaac_pixel_cjk.woff2",
+    "resolved_path_from_panel_css": "assets/fonts/isaac_pixel_cjk.woff2",
+    "url_resolution_verified": true,
+    "font_weight": 400,
+    "font_style": "normal",
+    "font_display": "swap",
+    "declaration": "@font-face {\n  font-family: \"IsaacPixelCJK\";\n  src: url(\"../../assets/fonts/isaac_pixel_cjk.woff2\") format(\"woff2\");\n  font-weight: 400;\n  font-style: normal;\n  font-display: swap;\n}",
+    "recommended_font_family_stack": "\"IsaacPixelCJK\", \"Microsoft YaHei UI\", \"PingFang SC\", sans-serif",
+    "usage_note": "Paste the declaration into src/panel/panel.css (the relative URL is verified from that file's directory). Use 12px or integer multiples of 12px for pixel-grid alignment. Keep system fallback fonts after IsaacPixelCJK: non-Chinese decorative symbol(s) ✓ are not present in this font's cmap (the Chinese/CJK-punctuation gate is unaffected)."
+  },
+  "validation": {
+    "python": "3.10.7",
+    "fonttools": "4.62.1",
+    "brotli": "1.2.1",
+    "pillow": "12.3.0",
+    "magic_and_container": {
+      "signature": "wOF2",
+      "flavor": "OTTO",
+      "length": 694824,
+      "num_tables": 14,
+      "reserved": 0,
+      "total_sfnt_size": 5140620,
+      "total_compressed_size": 694734,
+      "version": "1.0",
+      "metadata_and_private_blocks_empty": true
+    },
+    "sfnt_tables": [
+      "CFF ",
+      "GPOS",
+      "GSUB",
+      "OS/2",
+      "VORG",
+      "cmap",
+      "head",
+      "hhea",
+      "hmtx",
+      "maxp",
+      "name",
+      "post",
+      "vhea",
+      "vmtx"
+    ],
+    "cmap_subtables": [
+      {
+        "platform_id": 0,
+        "encoding_id": 3,
+        "format": 4,
+        "codepoint_count": 36453
+      },
+      {
+        "platform_id": 3,
+        "encoding_id": 1,
+        "format": 4,
+        "codepoint_count": 36453
+      },
+      {
+        "platform_id": 3,
+        "encoding_id": 10,
+        "format": 12,
+        "codepoint_count": 38213
+      }
+    ],
+    "selected_cmap": {
+      "platform_id": 3,
+      "encoding_id": 10,
+      "format": 12,
+      "codepoint_count": 38213
+    },
+    "sfnt_probe_bytes": 5140620,
+    "glyph_outline_check": {
+      "characters_checked": 1417,
+      "criterion": "BoundsPen(glyphSet[glyph]).bounds is not None for every checked non-whitespace character.",
+      "failed_characters": [],
+      "passed": true
+    },
+    "raster_smoke_test": {
+      "performed": true,
+      "engine": "Pillow 12.3.0 / FreeType",
+      "sample_text": "糖梅宝宝 精神错乱 骰子房 钥匙 台球反弹 溜溜笛 安全退出",
+      "font_size_px": 24,
+      "canvas_px": [
+        900,
+        64
+      ],
+      "ink_pixels": 4916,
+      "passed": true,
+      "temp_artifacts": [
+        "validation_sfnt_probe.otf",
+        "validation_sample.png"
+      ]
+    },
+    "font_tree_files": [
+      "LICENSE_FONT.txt",
+      "font_manifest.json",
+      "isaac_pixel_cjk.woff2",
+      "licenses/ark-pixel/OFL.txt",
+      "licenses/cubic-11/OFL.txt",
+      "licenses/galmuri/LICENSE.txt"
+    ],
+    "all_checks_passed": true
+  },
+  "notes": [
+    "Primary source TakWolf/fusion-pixel-font 12px-proportional-zh_hans (official WOFF2 artifact) passed all checks; no fallback font was required.",
+    "The font binary was extracted unchanged from the official GitHub release archive; it was not re-subset, renamed internally, or converted.",
+    "panel.css was not modified during font provisioning; paste css_font_face.declaration into src/panel/panel.css to load the font.",
+    "OFL.txt from the official archive is preserved byte-for-byte as LICENSE_FONT.txt; the three third-party licence files shipped in the same archive are preserved under licenses/."
+  ]
+}

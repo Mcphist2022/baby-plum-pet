@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "scale": 2,
+  "muted": true,
+  "position": null,
+  "skin": "classic",
+  "panel_theme": "dark",
+  "economy": {
+    "coins": 0,
+    "xp": 0,
+    "level": 1,
+    "vitality": 80,
+    "fullness": 80,
+    "mood": 80,
+    "luck": 0,
+    "last_checkin_date": "",
+    "checkin_streak": 0,
+    "total_coins_earned": 0,
+    "last_care_ts": 0
+  }
+}

@@ -1,0 +1,526 @@
+/**
+ * 糖梅宝宝桌宠 · 以撒金币与养成账本纯函数核心（M5.1）
+ *
+ * 单一职责：
+ *   - 定义经济与养成账本的合法归一化、自然日签到防重、金币入账与补给扣费校验、
+ *     离线温和衰减（保底 30，绝不扣金币不锁招式）、等级称号换算、有效幸运值与定时发币规则。
+ *   - 由主进程 main.js 经 storage.js 驱动唯一事实源并原子落盘，同时可供面板只读展示与单测确定性校验。
+ *
+ * 禁止：
+ *   - 禁止直接操作磁盘、Electron、DOM 或 Canvas。
+ *   - 禁止允许余额为负或跳过合法性校验。
+ */
+(function (root, factory) {
+  'use strict';
+  if (typeof module === 'object' && module.exports) {
+    module.exports = factory();
+  } else {
+    const api = factory();
+    root.BabyPlum = root.BabyPlum || {};
+    root.BabyPlum.economy = api;
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  'use strict';
+
+  const VALID_PANEL_THEMES = Object.freeze(['dark', 'isaac_will']);
+
+  const DEFAULT_ECONOMY_STATE = Object.freeze({
+    coins: 0,
+    xp: 0,
+    level: 1,
+    vitality: 80,
+    fullness: 80,
+    mood: 80,
+    luck: 0,
+    last_checkin_date: '',
+    checkin_streak: 0,
+    total_coins_earned: 0,
+    last_care_ts: 0,
+  });
+
+  const DEFAULT_ECONOMY_CONFIG = Object.freeze({
+    stat_min: 0,
+    stat_max: 100,
+    offline_decay_floor: 30,
+    offline_decay_per_hour: Object.freeze({
+      vitality: 1.5,
+      fullness: 2.5,
+      mood: 2.0,
+    }),
+    xp_per_level_base: 50,
+    xp_per_level_step: 25,
+    pickup_xp: 2,
+    checkin_base_coins: 10,
+    checkin_streak_bonus_coins: 2,
+    checkin_max_streak_bonus: 14,
+    checkin_xp: 20,
+    timer_rewards: Object.freeze({
+      test: 1,
+      '25m': 15,
+      '45m': 30,
+      custom_per_min: 0.6,
+    }),
+    supplies: Object.freeze([
+      Object.freeze({
+        id: 'heart_candy',
+        name: '红心软糖',
+        cost: 5,
+        desc: '饱腹 +25 · 心情 +15 · 经验 +12',
+        effects: Object.freeze({ vitality: 5, fullness: 25, mood: 15, luck: 0, xp: 12 }),
+      }),
+      Object.freeze({
+        id: 'soul_soda',
+        name: '魂心冰饮',
+        cost: 8,
+        desc: '活力 +28 · 心情 +12 · 幸运 +1 · 经验 +18',
+        effects: Object.freeze({ vitality: 28, fullness: 8, mood: 12, luck: 1, xp: 18 }),
+      }),
+    ]),
+  });
+
+  const LEVEL_TITLES = Object.freeze([
+    '地下室小梅宝',
+    '哭泣小跟班',
+    '红泪弹幕手',
+    '台球冲锋王',
+    '恶魔房常客',
+    '忏悔室小霸王',
+  ]);
+
+  const MAX_STORED_LUCK = 10;
+  const MAX_EFFECTIVE_LUCK = 15;
+
+  function nonNegativeInt(val, fallback) {
+    return typeof val === 'number' && Number.isFinite(val) && val >= 0 ? Math.floor(val) : fallback;
+  }
+
+  function nonNegativeNum(val, fallback) {
+    return typeof val === 'number' && Number.isFinite(val) && val >= 0 ? val : fallback;
+  }
+
+  function positiveNum(val, fallback) {
+    return typeof val === 'number' && Number.isFinite(val) && val > 0 ? val : fallback;
+  }
+
+  function clampStat(val, minVal, maxVal) {
+    if (typeof val !== 'number' || !Number.isFinite(val)) return minVal;
+    return Math.round(Math.min(maxVal, Math.max(minVal, val)));
+  }
+
+  function normalizePanelTheme(theme) {
+    return typeof theme === 'string' && VALID_PANEL_THEMES.includes(theme) ? theme : 'dark';
+  }
+
+  function normalizeEconomyConfig(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const rawDecay =
+      src.offline_decay_per_hour && typeof src.offline_decay_per_hour === 'object'
+        ? src.offline_decay_per_hour
+        : {};
+    const rawTimer = src.timer_rewards && typeof src.timer_rewards === 'object' ? src.timer_rewards : {};
+
+    let supplies = DEFAULT_ECONOMY_CONFIG.supplies;
+    if (Array.isArray(src.supplies) && src.supplies.length > 0) {
+      const normalizedSupplies = [];
+      for (let i = 0; i < src.supplies.length; i += 1) {
+        const s = src.supplies[i];
+        if (!s || typeof s !== 'object' || typeof s.id !== 'string' || s.id.length === 0) continue;
+        const eff = s.effects && typeof s.effects === 'object' ? s.effects : {};
+        normalizedSupplies.push(
+          Object.freeze({
+            id: s.id,
+            name: typeof s.name === 'string' && s.name.length > 0 ? s.name : s.id,
+            cost: Math.max(1, nonNegativeInt(s.cost, 5)),
+            desc: typeof s.desc === 'string' ? s.desc : '',
+            effects: Object.freeze({
+              vitality: nonNegativeInt(eff.vitality, 0),
+              fullness: nonNegativeInt(eff.fullness, 0),
+              mood: nonNegativeInt(eff.mood, 0),
+              luck: nonNegativeInt(eff.luck, 0),
+              xp: nonNegativeInt(eff.xp, 0),
+            }),
+          })
+        );
+      }
+      if (normalizedSupplies.length > 0) supplies = Object.freeze(normalizedSupplies);
+    }
+
+    return Object.freeze({
+      stat_min: nonNegativeInt(src.stat_min, DEFAULT_ECONOMY_CONFIG.stat_min),
+      stat_max: Math.max(10, nonNegativeInt(src.stat_max, DEFAULT_ECONOMY_CONFIG.stat_max)),
+      offline_decay_floor: clampStat(
+        typeof src.offline_decay_floor === 'number'
+          ? src.offline_decay_floor
+          : DEFAULT_ECONOMY_CONFIG.offline_decay_floor,
+        0,
+        100
+      ),
+      offline_decay_per_hour: Object.freeze({
+        vitality: nonNegativeNum(rawDecay.vitality, DEFAULT_ECONOMY_CONFIG.offline_decay_per_hour.vitality),
+        fullness: nonNegativeNum(rawDecay.fullness, DEFAULT_ECONOMY_CONFIG.offline_decay_per_hour.fullness),
+        mood: nonNegativeNum(rawDecay.mood, DEFAULT_ECONOMY_CONFIG.offline_decay_per_hour.mood),
+      }),
+      xp_per_level_base: positiveNum(src.xp_per_level_base, DEFAULT_ECONOMY_CONFIG.xp_per_level_base),
+      xp_per_level_step: nonNegativeNum(src.xp_per_level_step, DEFAULT_ECONOMY_CONFIG.xp_per_level_step),
+      pickup_xp: nonNegativeInt(src.pickup_xp, DEFAULT_ECONOMY_CONFIG.pickup_xp),
+      checkin_base_coins: Math.max(1, nonNegativeInt(src.checkin_base_coins, DEFAULT_ECONOMY_CONFIG.checkin_base_coins)),
+      checkin_streak_bonus_coins: nonNegativeInt(
+        src.checkin_streak_bonus_coins,
+        DEFAULT_ECONOMY_CONFIG.checkin_streak_bonus_coins
+      ),
+      checkin_max_streak_bonus: nonNegativeInt(
+        src.checkin_max_streak_bonus,
+        DEFAULT_ECONOMY_CONFIG.checkin_max_streak_bonus
+      ),
+      checkin_xp: nonNegativeInt(src.checkin_xp, DEFAULT_ECONOMY_CONFIG.checkin_xp),
+      timer_rewards: Object.freeze({
+        test: nonNegativeInt(rawTimer.test, DEFAULT_ECONOMY_CONFIG.timer_rewards.test),
+        '25m': nonNegativeInt(rawTimer['25m'], DEFAULT_ECONOMY_CONFIG.timer_rewards['25m']),
+        '45m': nonNegativeInt(rawTimer['45m'], DEFAULT_ECONOMY_CONFIG.timer_rewards['45m']),
+        custom_per_min: positiveNum(rawTimer.custom_per_min, DEFAULT_ECONOMY_CONFIG.timer_rewards.custom_per_min),
+      }),
+      supplies,
+    });
+  }
+
+  function getLevelTitle(level) {
+    const idx = Math.max(0, Math.min(LEVEL_TITLES.length - 1, Math.floor(level) - 1));
+    return LEVEL_TITLES[idx];
+  }
+
+  function computeLevelProgress(xp, rawConfig = null) {
+    const cfg = normalizeEconomyConfig(rawConfig);
+    const totalXp = nonNegativeInt(xp, 0);
+    let level = 1;
+    let remaining = totalXp;
+    let need = cfg.xp_per_level_base;
+
+    while (remaining >= need && level < 99) {
+      remaining -= need;
+      level += 1;
+      need = cfg.xp_per_level_base + (level - 1) * cfg.xp_per_level_step;
+    }
+
+    return {
+      level,
+      title: getLevelTitle(level),
+      currentLevelXp: remaining,
+      nextLevelXp: need,
+      progressRatio: need > 0 ? Math.min(1, remaining / need) : 1,
+    };
+  }
+
+  function sanitizeEconomyState(raw, rawConfig = null) {
+    const cfg = normalizeEconomyConfig(rawConfig);
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const xp = nonNegativeInt(src.xp, DEFAULT_ECONOMY_STATE.xp);
+    const progress = computeLevelProgress(xp, cfg);
+    const coins = nonNegativeInt(src.coins, DEFAULT_ECONOMY_STATE.coins);
+    const totalEarned = Math.max(coins, nonNegativeInt(src.total_coins_earned, DEFAULT_ECONOMY_STATE.total_coins_earned));
+    const dateStr =
+      typeof src.last_checkin_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(src.last_checkin_date)
+        ? src.last_checkin_date
+        : '';
+
+    return {
+      coins,
+      xp,
+      level: progress.level,
+      vitality: clampStat(
+        typeof src.vitality === 'number' && Number.isFinite(src.vitality)
+          ? src.vitality
+          : DEFAULT_ECONOMY_STATE.vitality,
+        cfg.stat_min,
+        cfg.stat_max
+      ),
+      fullness: clampStat(
+        typeof src.fullness === 'number' && Number.isFinite(src.fullness)
+          ? src.fullness
+          : DEFAULT_ECONOMY_STATE.fullness,
+        cfg.stat_min,
+        cfg.stat_max
+      ),
+      mood: clampStat(
+        typeof src.mood === 'number' && Number.isFinite(src.mood) ? src.mood : DEFAULT_ECONOMY_STATE.mood,
+        cfg.stat_min,
+        cfg.stat_max
+      ),
+      luck: clampStat(
+        typeof src.luck === 'number' && Number.isFinite(src.luck) ? src.luck : DEFAULT_ECONOMY_STATE.luck,
+        0,
+        MAX_STORED_LUCK
+      ),
+      last_checkin_date: dateStr,
+      checkin_streak: dateStr ? nonNegativeInt(src.checkin_streak, 0) : 0,
+      total_coins_earned: totalEarned,
+      last_care_ts: nonNegativeInt(src.last_care_ts, 0),
+    };
+  }
+
+  /**
+   * 计算本地自然日 YYYY-MM-DD（使用本地时区，避免 UTC 跨午夜错位）。
+   */
+  function getLocalDateKey(nowMs = Date.now()) {
+    const d = new Date(Number.isFinite(nowMs) ? nowMs : Date.now());
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  function getYesterdayDateKey(nowMs = Date.now()) {
+    const d = new Date(Number.isFinite(nowMs) ? nowMs : Date.now());
+    const yest = new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1);
+    const y = yest.getFullYear();
+    const m = String(yest.getMonth() + 1).padStart(2, '0');
+    const day = String(yest.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  /**
+   * 有效幸运值：基础幸运值 + 高心情温和加成 + 等级温和加成（永不为负）。
+   */
+  function computeEffectiveLuck(economy) {
+    const e = sanitizeEconomyState(economy);
+    const moodBonus = e.mood >= 80 ? 1 : 0;
+    const levelBonus = Math.floor(Math.max(0, e.level - 1) / 2);
+    return Math.min(MAX_EFFECTIVE_LUCK, Math.max(0, e.luck + moodBonus + levelBonus));
+  }
+
+  /**
+   * 离线柔和衰减（零惩罚不逼肝）：
+   *   - 仅当 last_care_ts > 0 且经过正向时间时温和降低活力/饱腹/心情；
+   *   - 严格保底在 offline_decay_floor（默认 30），绝不饿死、绝不扣金币、绝不降级、绝不锁招式。
+   */
+  function applyOfflineDecay(economy, nowMs = Date.now(), rawConfig = null) {
+    const cfg = normalizeEconomyConfig(rawConfig);
+    const cur = sanitizeEconomyState(economy, cfg);
+    const safeNow = nonNegativeInt(nowMs, Date.now());
+
+    if (cur.last_care_ts <= 0 || safeNow <= cur.last_care_ts) {
+      return Object.assign({}, cur, {
+        last_care_ts: cur.last_care_ts > 0 ? cur.last_care_ts : safeNow,
+      });
+    }
+
+    const elapsedHours = (safeNow - cur.last_care_ts) / 3600000;
+    if (elapsedHours < 0.05) {
+      return cur;
+    }
+
+    const floor = cfg.offline_decay_floor;
+    const decayField = (value, ratePerHour) => {
+      if (value <= floor) return value;
+      const decayed = value - elapsedHours * ratePerHour;
+      return Math.round(Math.max(floor, decayed));
+    };
+
+    return Object.assign({}, cur, {
+      vitality: decayField(cur.vitality, cfg.offline_decay_per_hour.vitality),
+      fullness: decayField(cur.fullness, cfg.offline_decay_per_hour.fullness),
+      mood: decayField(cur.mood, cfg.offline_decay_per_hour.mood),
+      last_care_ts: safeNow,
+    });
+  }
+
+  /**
+   * 按本地自然日执行每日签到（同日防重复刷币，连续签到递增小额奖励）。
+   */
+  function performDailyCheckin(economy, nowMs = Date.now(), rawConfig = null) {
+    const cfg = normalizeEconomyConfig(rawConfig);
+    const safeNow = nonNegativeInt(nowMs, Date.now());
+    const cur = applyOfflineDecay(economy, safeNow, cfg);
+    const today = getLocalDateKey(safeNow);
+
+    if (cur.last_checkin_date === today) {
+      return {
+        ok: false,
+        reason: 'already_checked_in',
+        rewardCoins: 0,
+        streak: cur.checkin_streak,
+        economy: cur,
+        message: '今天已经签过到啦，明天再来领币吧',
+      };
+    }
+
+    const yesterday = getYesterdayDateKey(safeNow);
+    const nextStreak = cur.last_checkin_date === yesterday ? cur.checkin_streak + 1 : 1;
+    const bonus = Math.min(cfg.checkin_max_streak_bonus, (nextStreak - 1) * cfg.checkin_streak_bonus_coins);
+    const rewardCoins = cfg.checkin_base_coins + bonus;
+    const nextXp = cur.xp + cfg.checkin_xp;
+    const progress = computeLevelProgress(nextXp, cfg);
+
+    const nextEconomy = sanitizeEconomyState(
+      Object.assign({}, cur, {
+        coins: cur.coins + rewardCoins,
+        total_coins_earned: cur.total_coins_earned + rewardCoins,
+        xp: nextXp,
+        level: progress.level,
+        mood: clampStat(cur.mood + 10, cfg.stat_min, cfg.stat_max),
+        last_checkin_date: today,
+        checkin_streak: nextStreak,
+        last_care_ts: safeNow,
+      }),
+      cfg
+    );
+
+    return {
+      ok: true,
+      reason: 'checked_in',
+      rewardCoins,
+      streak: nextStreak,
+      economy: nextEconomy,
+      message: `签到成功！连签 ${nextStreak} 天，获得 +${rewardCoins}¢`,
+    };
+  }
+
+  /**
+   * 消费金币购买养成补给（余额不足严格拦截，绝不扣为负数）。
+   */
+  function applyCareSupply(economy, supplyId, nowMs = Date.now(), rawConfig = null) {
+    const cfg = normalizeEconomyConfig(rawConfig);
+    const safeNow = nonNegativeInt(nowMs, Date.now());
+    const cur = applyOfflineDecay(economy, safeNow, cfg);
+
+    const supply = cfg.supplies.find((item) => item.id === supplyId);
+    if (!supply) {
+      return {
+        ok: false,
+        reason: 'unknown_supply',
+        economy: cur,
+        message: '未找到该补给品',
+      };
+    }
+
+    if (cur.coins < supply.cost) {
+      return {
+        ok: false,
+        reason: 'insufficient_coins',
+        cost: supply.cost,
+        economy: cur,
+        message: `金币不足（需要 ${supply.cost}¢，当前 ${cur.coins}¢）`,
+      };
+    }
+
+    const eff = supply.effects;
+    const nextXp = cur.xp + (eff.xp || 0);
+    const progress = computeLevelProgress(nextXp, cfg);
+
+    const nextEconomy = sanitizeEconomyState(
+      Object.assign({}, cur, {
+        coins: cur.coins - supply.cost,
+        xp: nextXp,
+        level: progress.level,
+        vitality: clampStat(cur.vitality + (eff.vitality || 0), cfg.stat_min, cfg.stat_max),
+        fullness: clampStat(cur.fullness + (eff.fullness || 0), cfg.stat_min, cfg.stat_max),
+        mood: clampStat(cur.mood + (eff.mood || 0), cfg.stat_min, cfg.stat_max),
+        luck: clampStat(cur.luck + (eff.luck || 0), 0, MAX_STORED_LUCK),
+        last_care_ts: safeNow,
+      }),
+      cfg
+    );
+
+    return {
+      ok: true,
+      reason: 'supply_applied',
+      supply,
+      spentCoins: supply.cost,
+      economy: nextEconomy,
+      message: `已投喂「${supply.name}」(-${supply.cost}¢)`,
+    };
+  }
+
+  /**
+   * 增加金币（仅允许正整数入账，用于拾取硬币或定时完成发币）。
+   */
+  function addCoins(economy, amount, options = {}) {
+    const cfg = normalizeEconomyConfig(options.config);
+    const safeNow = nonNegativeInt(options.nowMs, Date.now());
+    const cur = sanitizeEconomyState(economy, cfg);
+
+    if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) {
+      return { ok: false, added: 0, economy: cur };
+    }
+
+    const added = Math.floor(amount);
+    if (added <= 0) return { ok: false, added: 0, economy: cur };
+
+    const xpGain = nonNegativeInt(options.xpGain, 0);
+    const moodGain = nonNegativeInt(options.moodGain, 0);
+    const nextXp = cur.xp + xpGain;
+    const progress = computeLevelProgress(nextXp, cfg);
+
+    const nextEconomy = sanitizeEconomyState(
+      Object.assign({}, cur, {
+        coins: cur.coins + added,
+        total_coins_earned: cur.total_coins_earned + added,
+        xp: nextXp,
+        level: progress.level,
+        mood: clampStat(cur.mood + moodGain, cfg.stat_min, cfg.stat_max),
+        last_care_ts: safeNow,
+      }),
+      cfg
+    );
+
+    return { ok: true, added, economy: nextEconomy };
+  }
+
+  /**
+   * 定时正常归零发币核算（取消时不调用；自定义按每分钟 0.6¢ 向上取整）。
+   */
+  function computeTimerRewardCoins(mode, minutes = null, rawConfig = null) {
+    const cfg = normalizeEconomyConfig(rawConfig);
+    const rewards = cfg.timer_rewards;
+    if (mode === 'test') return rewards.test;
+    if (mode === '25m') return rewards['25m'];
+    if (mode === '45m') return rewards['45m'];
+    if (mode === 'custom') {
+      const m = Number(minutes);
+      if (!Number.isSafeInteger(m) || m < 1 || m > 180) return 0;
+      return Math.max(1, Math.ceil(m * rewards.custom_per_min));
+    }
+    return 0;
+  }
+
+  function buildEconomyView(economy, nowMs = Date.now(), rawConfig = null) {
+    const cfg = normalizeEconomyConfig(rawConfig);
+    const e = sanitizeEconomyState(economy, cfg);
+    const progress = computeLevelProgress(e.xp, cfg);
+    const today = getLocalDateKey(nowMs);
+    const yesterday = getYesterdayDateKey(nowMs);
+    const effectiveLuck = computeEffectiveLuck(e);
+    const previewStreak = e.last_checkin_date === yesterday ? e.checkin_streak + 1 : 1;
+    const previewBonus = Math.min(cfg.checkin_max_streak_bonus, (previewStreak - 1) * cfg.checkin_streak_bonus_coins);
+    const nextCheckinReward = cfg.checkin_base_coins + previewBonus;
+    return Object.assign({}, e, {
+      title: progress.title,
+      currentLevelXp: progress.currentLevelXp,
+      nextLevelXp: progress.nextLevelXp,
+      xpProgressRatio: progress.progressRatio,
+      effectiveLuck,
+      checkedInToday: e.last_checkin_date === today,
+      nextCheckinReward,
+      supplies: cfg.supplies,
+    });
+  }
+
+  return {
+    VALID_PANEL_THEMES,
+    DEFAULT_ECONOMY_STATE,
+    DEFAULT_ECONOMY_CONFIG,
+    LEVEL_TITLES,
+    normalizePanelTheme,
+    normalizeEconomyConfig,
+    sanitizeEconomyState,
+    getLocalDateKey,
+    getYesterdayDateKey,
+    computeLevelProgress,
+    computeEffectiveLuck,
+    applyOfflineDecay,
+    performDailyCheckin,
+    applyCareSupply,
+    addCoins,
+    computeTimerRewardCoins,
+    buildEconomyView,
+  };
+});

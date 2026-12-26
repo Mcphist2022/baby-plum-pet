@@ -1,0 +1,337 @@
+/**
+ * 糖梅宝宝桌宠 · Electron Preload 桥接层（由 M0 占位升级为 M1/M4/M5 实现）
+ *
+ * 职责（M1/M4/M5 实现）：
+ *   1. 在 contextIsolation: true、nodeIntegration: false、sandbox: true 前提下，
+ *      通过 contextBridge.exposeInMainWorld('babyPlum', api) 暴露最小化白名单 API。
+ *   2. 渲染进程 → 主进程：切换鼠标穿透状态、读取/保存 config.json（含 skin 与 4 档 scale）、
+ *      打开独立控制面板、同步面板与托盘状态、弹出原生右键菜单（兼容保留）、请求安全退出。
+ *   3. 主进程 → 渲染进程：监听托盘重置位置、全局 F9 调试 HUD 开关、控制面板/托盘动作回调、
+ *      显示器工作区变化、以及主进程失焦 / 面板开关 / 越界兜底时的穿透同步与光标安全校验。
+ *
+ * 禁止：
+ *   - 禁止暴露原始 ipcRenderer、require、fs 或任意 Node 能力给页面。
+ *   - 禁止承载业务逻辑或对事件做语义解释（只做参数白名单校验与转发）。
+ */
+'use strict';
+
+const { contextBridge, ipcRenderer } = require('electron');
+
+const VALID_SCALES = [1, 1.5, 2, 3];
+const VALID_SKINS = ['classic', 'delirium', 'fruity', 'delirium_fruity'];
+const VALID_PANEL_THEMES = ['dark', 'isaac_will'];
+const VALID_COIN_KINDS = ['penny', 'nickel', 'dime'];
+const VALID_TIMER_MODES = ['test', '25m', '45m', 'custom'];
+
+const CHANNELS = Object.freeze({
+  SET_IGNORE_MOUSE: 'baby-plum:set-ignore-mouse',
+  GET_SKILLS_CONFIG: 'baby-plum:get-skills-config',
+  GET_ASSET_BUNDLE: 'baby-plum:get-asset-bundle',
+  GET_CONFIG: 'baby-plum:get-config',
+  SAVE_CONFIG: 'baby-plum:save-config',
+  ECONOMY_EARN: 'baby-plum:economy-earn',
+  ECONOMY_UPDATED: 'baby-plum:economy-updated',
+  SHOW_CONTEXT_MENU: 'baby-plum:show-context-menu',
+  CONTEXT_MENU_ACTION: 'baby-plum:context-menu-action',
+  OPEN_PANEL: 'baby-plum:open-panel',
+  SYNC_PANEL_STATE: 'baby-plum:sync-panel-state',
+  SYNC_TRAY_STATE: 'baby-plum:sync-tray-state',
+  REQUEST_QUIT: 'baby-plum:request-quit',
+  DISPLAY_WORK_AREA: 'baby-plum:display-work-area',
+  RESET_POSITION: 'baby-plum:tray-reset-position',
+  TOGGLE_HUD: 'baby-plum:toggle-hud',
+  FORCE_THROUGH: 'baby-plum:force-through',
+  WATCHDOG_CURSOR: 'baby-plum:watchdog-cursor',
+});
+
+/**
+ * 订阅主进程单向通知并返回幂等退订函数。
+ * @param {string} channel
+ * @param {Function} callback
+ * @returns {() => void}
+ */
+function subscribe(channel, callback) {
+  if (typeof callback !== 'function') {
+    throw new TypeError(`preload: listener for "${channel}" must be a function`);
+  }
+
+  const listener = (_event, payload) => {
+    callback(payload);
+  };
+  ipcRenderer.on(channel, listener);
+
+  let active = true;
+  return () => {
+    if (!active) return;
+    active = false;
+    ipcRenderer.removeListener(channel, listener);
+  };
+}
+
+const babyPlumApi = Object.freeze({
+  /**
+   * 切换窗口鼠标穿透状态。
+   * @param {boolean} ignore true 为穿透态 THROUGH，false 为捕获态 CAPTURE
+   * @param {{ forward?: boolean, dragging?: boolean }} [options]
+   */
+  setIgnoreMouseEvents(ignore, options) {
+    const normalizedIgnore = Boolean(ignore);
+    const forward =
+      options && typeof options === 'object' && 'forward' in options
+        ? Boolean(options.forward)
+        : true;
+    const dragging =
+      options && typeof options === 'object' && 'dragging' in options
+        ? Boolean(options.dragging)
+        : false;
+    ipcRenderer.send(CHANNELS.SET_IGNORE_MOUSE, {
+      ignore: normalizedIgnore,
+      forward,
+      dragging,
+    });
+  },
+
+  /**
+   * 读取启动阶段已由主进程载入内存的只读 data/skills.json 配置（运行期不读盘）。
+   * @returns {Promise<object|null>}
+   */
+  getSkillsConfig() {
+    return ipcRenderer.invoke(CHANNELS.GET_SKILLS_CONFIG);
+  },
+
+  /**
+   * 读取启动阶段已由主进程缓存的 .anm2、皮肤清单、图片路径、可用音频字节与工作区信息（运行期不读盘）。
+   * @returns {Promise<object|null>}
+   */
+  getAssetBundle() {
+    return ipcRenderer.invoke(CHANNELS.GET_ASSET_BUNDLE);
+  },
+
+  /**
+   * 读取主进程经 storage.js 归一化后的 config.json。
+   */
+  getConfig() {
+    return ipcRenderer.invoke(CHANNELS.GET_CONFIG);
+  },
+
+  /**
+   * 请求主进程将白名单配置补丁原子落盘到 config.json。
+   * @param {{ scale?: number, muted?: boolean, skin?: string, position?: { x: number, y: number } | null }} patch
+   * @returns {Promise<object|null>}
+   */
+  saveConfig(patch) {
+    if (!patch || typeof patch !== 'object') return Promise.resolve(null);
+    const safePatch = {};
+    if (VALID_SCALES.includes(patch.scale)) {
+      safePatch.scale = patch.scale;
+    }
+    if (typeof patch.muted === 'boolean') {
+      safePatch.muted = patch.muted;
+    }
+    if (typeof patch.skin === 'string' && VALID_SKINS.includes(patch.skin)) {
+      safePatch.skin = patch.skin;
+    }
+    if (typeof patch.panel_theme === 'string' && VALID_PANEL_THEMES.includes(patch.panel_theme)) {
+      safePatch.panel_theme = patch.panel_theme;
+    }
+    if (patch.position === null) {
+      safePatch.position = null;
+    } else if (
+      patch.position &&
+      typeof patch.position === 'object' &&
+      Number.isFinite(patch.position.x) &&
+      Number.isFinite(patch.position.y)
+    ) {
+      safePatch.position = {
+        x: Math.round(patch.position.x),
+        y: Math.round(patch.position.y),
+      };
+    }
+    return ipcRenderer.invoke(CHANNELS.SAVE_CONFIG, safePatch);
+  },
+
+  /**
+   * 向主进程单一账本上报硬币拾取或定时完成发币事件（由主进程校验金额并原子落盘）。
+   * @param {{ source: 'pickup' | 'timer', kind?: string, mode?: string, minutes?: number | null }} payload
+   */
+  earnCoins(payload) {
+    if (!payload || typeof payload !== 'object') return;
+    if (payload.source === 'pickup') {
+      const kind = typeof payload.kind === 'string' && VALID_COIN_KINDS.includes(payload.kind) ? payload.kind : 'penny';
+      ipcRenderer.send(CHANNELS.ECONOMY_EARN, { source: 'pickup', kind });
+      return;
+    }
+    if (payload.source === 'timer') {
+      const mode = typeof payload.mode === 'string' && VALID_TIMER_MODES.includes(payload.mode) ? payload.mode : '';
+      if (!mode) return;
+      const minutes = Number.isSafeInteger(payload.minutes) ? payload.minutes : null;
+      ipcRenderer.send(CHANNELS.ECONOMY_EARN, { source: 'timer', mode, minutes });
+    }
+  },
+
+  /**
+   * 订阅主进程校验落盘后的只读经济账本更新通知。
+   */
+  onEconomyUpdated(callback) {
+    return subscribe(CHANNELS.ECONOMY_UPDATED, callback);
+  },
+
+  /**
+   * 请求主进程在宠物/溜溜笛就近位置打开独立暗色控制面板（严格夹紧在 workArea 内）。
+   * @param {{ x?: number, y?: number }} [anchor]
+   */
+  openPanel(anchor) {
+    const safeAnchor =
+      anchor && typeof anchor === 'object' && Number.isFinite(anchor.x) && Number.isFinite(anchor.y)
+        ? { x: Math.round(anchor.x), y: Math.round(anchor.y) }
+        : null;
+    ipcRenderer.send(CHANNELS.OPEN_PANEL, { anchor: safeAnchor });
+  },
+
+  /**
+   * 将主画布最新只读运行态快照同步给主进程，供独立控制面板实时渲染。
+   * @param {object} snapshot
+   */
+  syncPanelState(snapshot) {
+    if (!snapshot || typeof snapshot !== 'object') return;
+    ipcRenderer.send(CHANNELS.SYNC_PANEL_STATE, {
+      skin: typeof snapshot.skin === 'string' && VALID_SKINS.includes(snapshot.skin) ? snapshot.skin : 'classic',
+      effectiveSkin:
+        typeof snapshot.effectiveSkin === 'string' && VALID_SKINS.includes(snapshot.effectiveSkin)
+          ? snapshot.effectiveSkin
+          : 'classic',
+      scale: VALID_SCALES.includes(snapshot.scale) ? snapshot.scale : 2,
+      muted: typeof snapshot.muted === 'boolean' ? snapshot.muted : true,
+      hudVisible: Boolean(snapshot.hudVisible),
+      petState: typeof snapshot.petState === 'string' ? snapshot.petState : 'idle',
+      stateLabel: typeof snapshot.stateLabel === 'string' ? snapshot.stateLabel : 'IDLE',
+      isSpared: Boolean(snapshot.isSpared),
+      fluteVisible: Boolean(snapshot.fluteVisible),
+      petInteractive: snapshot.petInteractive !== false,
+      anchor:
+        snapshot.anchor && Number.isFinite(snapshot.anchor.x) && Number.isFinite(snapshot.anchor.y)
+          ? { x: Math.round(snapshot.anchor.x), y: Math.round(snapshot.anchor.y) }
+          : null,
+      pomodoro:
+        snapshot.pomodoro && typeof snapshot.pomodoro === 'object'
+          ? {
+              running: Boolean(snapshot.pomodoro.running),
+              mode: typeof snapshot.pomodoro.mode === 'string' ? snapshot.pomodoro.mode : null,
+              customMinutes: Number.isFinite(snapshot.pomodoro.customMinutes)
+                ? snapshot.pomodoro.customMinutes
+                : null,
+              durationMs: Number.isFinite(snapshot.pomodoro.durationMs) ? snapshot.pomodoro.durationMs : 0,
+              remainingMs: Number.isFinite(snapshot.pomodoro.remainingMs) ? snapshot.pomodoro.remainingMs : 0,
+              formatted: typeof snapshot.pomodoro.formatted === 'string' ? snapshot.pomodoro.formatted : '',
+              endsAtEpochMs: Number.isFinite(snapshot.pomodoro.endsAtEpochMs)
+                ? snapshot.pomodoro.endsAtEpochMs
+                : null,
+            }
+          : { running: false, mode: null, customMinutes: null, durationMs: 0, remainingMs: 0, formatted: '', endsAtEpochMs: null },
+    });
+  },
+
+  /**
+   * 请求主进程弹出 Electron 原生右键菜单（兼容保留）。
+   * @param {object} descriptor
+   */
+  showContextMenu(descriptor) {
+    if (!descriptor || typeof descriptor !== 'object') return;
+    ipcRenderer.send(CHANNELS.SHOW_CONTEXT_MENU, {
+      scale: VALID_SCALES.includes(descriptor.scale) ? descriptor.scale : 2,
+      skin: typeof descriptor.skin === 'string' && VALID_SKINS.includes(descriptor.skin) ? descriptor.skin : 'classic',
+      muted: typeof descriptor.muted === 'boolean' ? descriptor.muted : true,
+      isSpared: Boolean(descriptor.isSpared),
+      pomodoroRunning: Boolean(descriptor.pomodoroRunning),
+      pomodoroMode: typeof descriptor.pomodoroMode === 'string' ? descriptor.pomodoroMode : null,
+      pomodoroRemainingText:
+        typeof descriptor.pomodoroRemainingText === 'string' ? descriptor.pomodoroRemainingText : '',
+    });
+  },
+
+  /**
+   * 同步托盘状态（溜溜笛收起态、静音勾选与当前皮肤图标）。
+   * @param {{ isSpared?: boolean, muted?: boolean, skin?: string }} state
+   */
+  syncTrayState(state) {
+    const payload = {
+      isSpared: Boolean(state && state.isSpared),
+    };
+    if (state && typeof state.muted === 'boolean') {
+      payload.muted = state.muted;
+    }
+    if (state && typeof state.skin === 'string' && VALID_SKINS.includes(state.skin)) {
+      payload.skin = state.skin;
+    }
+    ipcRenderer.send(CHANNELS.SYNC_TRAY_STATE, payload);
+  },
+
+  /**
+   * 请求主进程退出（支持挥手动画期间硬超时兜底或立即退出）。
+   * @param {{ immediate?: boolean, timeoutMs?: number }} [options]
+   */
+  requestQuit(options) {
+    const immediate = Boolean(options && options.immediate);
+    const timeoutMs =
+      options && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+        ? Math.min(2200, Math.round(options.timeoutMs))
+        : 2200;
+    ipcRenderer.send(CHANNELS.REQUEST_QUIT, { immediate, timeoutMs });
+  },
+
+  /**
+   * 监听独立控制面板、原生右键菜单或托盘触发的动作回调。
+   * @param {(payload: { action: string, value?: any, timestamp?: number }) => void} callback
+   * @returns {() => void}
+   */
+  onContextMenuAction(callback) {
+    return subscribe(CHANNELS.CONTEXT_MENU_ACTION, callback);
+  },
+
+  /**
+   * 监听主显示器工作区（避开任务栏）变化通知。
+   * @param {(payload: { x: number, y: number, width: number, height: number }) => void} callback
+   * @returns {() => void}
+   */
+  onDisplayWorkArea(callback) {
+    return subscribe(CHANNELS.DISPLAY_WORK_AREA, callback);
+  },
+
+  /**
+   * 监听托盘菜单“重置位置到屏幕中央”事件。
+   * @param {() => void} callback
+   * @returns {() => void}
+   */
+  onResetPosition(callback) {
+    return subscribe(CHANNELS.RESET_POSITION, callback);
+  },
+
+  /**
+   * 监听全局 F9 切换调试 HUD 事件。
+   * @param {(payload?: { timestamp?: number }) => void} callback
+   * @returns {() => void}
+   */
+  onToggleHud(callback) {
+    return subscribe(CHANNELS.TOGGLE_HUD, callback);
+  },
+
+  /**
+   * 监听主进程在窗口失焦、面板开关或鼠标越界时强制恢复穿透态的通知。
+   * @param {(payload: { reason: string }) => void} callback
+   * @returns {() => void}
+   */
+  onForceThrough(callback) {
+    return subscribe(CHANNELS.FORCE_THROUGH, callback);
+  },
+
+  /**
+   * 监听主进程仅在 CAPTURE 态下发出的周期性 OS 光标兜底位置（相对窗口左上角的 DIP 逻辑坐标）。
+   * @param {(payload: { x: number, y: number }) => void} callback
+   * @returns {() => void}
+   */
+  onWatchdogCursor(callback) {
+    return subscribe(CHANNELS.WATCHDOG_CURSOR, callback);
+  },
+});
+
+contextBridge.exposeInMainWorld('babyPlum', babyPlumApi);

@@ -1,0 +1,224 @@
+{
+  "schema_version": 1,
+  "gesture": {
+    "drag_threshold_px": 5,
+    "long_press_ms": 500,
+    "multi_click_window_ms": 350,
+    "flick_window_ms": 100,
+    "flick_speed_threshold_px_s": 900
+  },
+  "bullet_pool": {
+    "max_bullets": 180,
+    "recycle_policy": "oldest",
+    "bullet_radius_px": 12.5,
+    "max_stains": 24,
+    "max_splashes": 48,
+    "splash_duration_ms": 200,
+    "default_height_px": 28,
+    "default_gravity_px_s2": 180,
+    "max_lifetime_ms": 6000,
+    "offscreen_margin_px": 48,
+    "water_stain": {
+      "enabled": true,
+      "fade_ms": 3000,
+      "radius_px": 10
+    }
+  },
+  "skills": {
+    "slam": {
+      "id": "slam",
+      "name": "大坐",
+      "trigger_event": "pet:single_click",
+      "anm2_name": "Attack2",
+      "shoot_frame": 19,
+      "bullet_radius_px": 12.5,
+      "tear_anim": "RegularTear7",
+      "rings": [
+        {
+          "name": "inner",
+          "count": 14,
+          "speed_px_s": 145,
+          "spawn_radius_px": 90,
+          "launch_z_px": 24,
+          "vz_px_s": 40,
+          "gravity_px_s2": 220,
+          "color": "#df1f38"
+        },
+        {
+          "name": "outer",
+          "count": 8,
+          "speed_px_s": 285,
+          "spawn_radius_px": 130,
+          "launch_z_px": 28,
+          "vz_px_s": 82,
+          "gravity_px_s2": 165,
+          "color": "#df1f38"
+        }
+      ],
+      "water_stain": true
+    },
+    "spin": {
+      "id": "spin",
+      "name": "螺旋旋转",
+      "trigger_event": "pet:triple_click",
+      "anm2_name": "Attack1",
+      "shoot_frame": 7,
+      "duration_ms": 1500,
+      "emit_duration_ms": 450,
+      "bullet_count": 13,
+      "emit_interval_ms": 36,
+      "angle_step_deg": 27.7,
+      "bullet_speed_px_s": 235,
+      "bullet_radius_px": 12.5,
+      "tear_anim": "RegularTear7",
+      "glide_distance_px": 140,
+      "center_deadzone_px": 6,
+      "glide_start_frame": 4,
+      "glide_end_frame": 26,
+      "wall_min_space_ratio": 0.25,
+      "launch_z_px": 36,
+      "vz_px_s": 55,
+      "gravity_px_s2": 130,
+      "color": "#df1f38"
+    },
+    "bounce": {
+      "id": "bounce",
+      "name": "台球反弹",
+      "trigger_events": [
+        "pet:long_press",
+        "pet:flick"
+      ],
+      "anm2_windup": "Attack3",
+      "anm2_loop_front": "Attack3Loop",
+      "anm2_loop_back": "Attack3BackLoop",
+      "anm2_end": "Attack3End",
+      "shoot_frame": 22,
+      "flick_start_frame": 18,
+      "duration_ms": 5000,
+      "bullet_speed_px_s": 320,
+      "pet_speed_px_s": 480,
+      "min_pet_speed_px_s": 320,
+      "max_pet_speed_px_s": 960,
+      "spray_count": 6,
+      "spray_speed_px_s": 230,
+      "spray_cone_deg": 20,
+      "spray_interval_ms": 52,
+      "spray_radius_scales": [0.68, 1.0, 1.35],
+      "spray_tear_anims": ["RegularTear3", "RegularTear7", "RegularTear9"],
+      "spray_speed_jitter_ratio": 0.22,
+      "spray_z_range_px": [26, 46],
+      "spray_vz_range_px_s": [18, 78],
+      "spray_gravity_px_s2": 210,
+      "wall_bounce": true,
+      "stop_on_single_click": true,
+      "color": "#df1f38"
+    }
+  },
+  "pomodoro": {
+    "modes": {
+      "test": 10000,
+      "25m": 1500000,
+      "45m": 2700000
+    },
+    "alert_bounce_ms": 3000,
+    "alert_follow_slam": true
+  },
+  "egg": {
+    "burst_bullet_count": 18,
+    "burst_speed_px_s": 250,
+    "burst_radius_px": 12.5,
+    "burst_tear_anim": "RegularTear7",
+    "smoke_duration_ms": 650,
+    "smoke_particle_count": 14,
+    "revive_delay_ms": 3000
+  },
+  "flute": {
+    "icon_size_px": 48,
+    "margin_right_px": 24,
+    "margin_bottom_px": 24,
+    "hit_padding_px": 8,
+    "leave_lift_accel_px_s2": 1400,
+    "quit_timeout_ms": 2200
+  },
+  "sfx": {
+    "slots": ["slam", "spin", "bounce", "flute", "bye", "defeat", "penny_drop", "penny_pickup"]
+  },
+  "coins": {
+    "max_coins": 12,
+    "recycle_policy": "oldest",
+    "lifetime_ms": 15000,
+    "blink_last_ms": 3000,
+    "blink_interval_ms": 120,
+    "scatter_min_px": 48,
+    "scatter_max_px": 96,
+    "hit_radius_px": 22,
+    "coin_scale": 2,
+    "float_duration_ms": 950,
+    "float_rise_px": 34,
+    "bounce_max_drops": 2,
+    "bounce_rates": {
+      "nickel": 0.14,
+      "dime": 0.04,
+      "luck_nickel_per_point": 0.012,
+      "luck_dime_per_point": 0.005,
+      "max_nickel_rate": 0.30,
+      "max_dime_rate": 0.14
+    },
+    "values": {
+      "penny": 1,
+      "nickel": 5,
+      "dime": 10
+    }
+  },
+  "economy": {
+    "stat_min": 0,
+    "stat_max": 100,
+    "offline_decay_floor": 30,
+    "offline_decay_per_hour": {
+      "vitality": 1.5,
+      "fullness": 2.5,
+      "mood": 2.0
+    },
+    "xp_per_level_base": 50,
+    "xp_per_level_step": 25,
+    "pickup_xp": 2,
+    "checkin_base_coins": 10,
+    "checkin_streak_bonus_coins": 2,
+    "checkin_max_streak_bonus": 14,
+    "checkin_xp": 20,
+    "timer_rewards": {
+      "test": 1,
+      "25m": 15,
+      "45m": 30,
+      "custom_per_min": 0.6
+    },
+    "supplies": [
+      {
+        "id": "heart_candy",
+        "name": "红心软糖",
+        "cost": 5,
+        "desc": "饱腹 +25 · 心情 +15 · 经验 +12",
+        "effects": {
+          "vitality": 5,
+          "fullness": 25,
+          "mood": 15,
+          "luck": 0,
+          "xp": 12
+        }
+      },
+      {
+        "id": "soul_soda",
+        "name": "魂心冰饮",
+        "cost": 8,
+        "desc": "活力 +28 · 心情 +12 · 幸运 +1 · 经验 +18",
+        "effects": {
+          "vitality": 28,
+          "fullness": 8,
+          "mood": 12,
+          "luck": 1,
+          "xp": 18
+        }
+      }
+    ]
+  }
+}
