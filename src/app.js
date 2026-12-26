@@ -43,6 +43,7 @@
   const MAX_FRAME_DT_MS = 50;
   const RENDERER_WATCHDOG_MS = 200;
   const STALE_LOCK_GRACE_MS = 220;
+  const RENDERER_LOCK_STALE_TIMEOUT_MS = 6000;
   const DRAG_HEARTBEAT_INTERVAL_MS = 1000;
   const FPS_SAMPLE_WINDOW_MS = 500;
   const CONFIG_SAVE_DEBOUNCE_MS = 250;
@@ -496,10 +497,12 @@
     documentHidden = false,
     getActiveHitTargets = () => [],
     getLastPointerActivityAt = () => 0,
+    getLockStartedAt = () => 0,
     clearPointerPressesSilently = null,
     clearAllPointerPresses = null,
     now = () => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now()),
     staleGraceMs = STALE_LOCK_GRACE_MS,
+    lockStaleTimeoutMs = RENDERER_LOCK_STALE_TIMEOUT_MS,
   }) {
     if (!passThrough || !inputRouter) return 'noop';
 
@@ -543,7 +546,36 @@
       passThrough.forceThrough({ reason: 'renderer-watchdog-hidden', notifyMain: true, forceSend: true });
       return 'hidden-force-through';
     }
-    if (passThrough.isLocked()) return 'locked';
+    if (passThrough.isLocked()) {
+      const nowMs = now();
+      const rawLockStart = typeof getLockStartedAt === 'function' ? getLockStartedAt() : 0;
+      const rawLastAct = typeof getLastPointerActivityAt === 'function' ? getLastPointerActivityAt() : 0;
+      const anchorTs = Math.max(
+        Number.isFinite(rawLockStart) ? rawLockStart : 0,
+        Number.isFinite(rawLastAct) ? rawLastAct : 0
+      );
+      if (nowMs - anchorTs >= lockStaleTimeoutMs) {
+        if (typeof clearAllPointerPresses === 'function') {
+          clearAllPointerPresses();
+        } else if (typeof clearPointerPressesSilently === 'function') {
+          clearPointerPressesSilently();
+        }
+        if (typeof inputRouter.cancel === 'function') {
+          inputRouter.cancel();
+        }
+        if (typeof passThrough.resetLocksSilently === 'function') {
+          passThrough.resetLocksSilently('renderer-watchdog-lock-timeout', {
+            preserveSentDragging: true,
+          });
+        } else {
+          if (typeof passThrough.setPressLock === 'function') passThrough.setPressLock(false);
+          if (typeof passThrough.setDragLock === 'function') passThrough.setDragLock(false);
+        }
+        passThrough.evaluate(mouse, getActiveHitTargets());
+        return 'unlocked-stale-capture-lock';
+      }
+      return 'locked';
+    }
     if (!mouse || !mouse.inside) {
       passThrough.forceThrough({ reason: 'renderer-watchdog', notifyMain: true, forceSend: true });
       return 'outside-force-through';
@@ -1015,6 +1047,7 @@
     let orbitBlend = 1;
     let capturedPointerId = null;
     let lastPointerActivityAt = 0;
+    let lockStartedAt = 0;
     let lastDragHeartbeatAt = 0;
     const activePressedPointers = new Set();
 
@@ -1295,6 +1328,9 @@
       if (!event || (event.button !== 0 && event.button !== 2)) return;
       const nowPerf = performance.now();
       lastPointerActivityAt = nowPerf;
+      if (!passThrough.isLocked() || lockStartedAt <= 0) {
+        lockStartedAt = nowPerf;
+      }
       lastDragHeartbeatAt = nowPerf;
       const pid = Number.isFinite(event.pointerId) ? event.pointerId : 0;
       activePressedPointers.add(pid);
@@ -1318,6 +1354,9 @@
       if (activePressedPointers.size === 0) {
         releaseCapturedPointer();
         pressFeedback.release();
+        if (!passThrough.isDragLocked()) {
+          lockStartedAt = 0;
+        }
         passThrough.setPressLock(false, mouse, getActiveHitTargets());
       }
     }
@@ -1326,6 +1365,7 @@
       activePressedPointers.clear();
       releaseCapturedPointer();
       pressFeedback.release();
+      lockStartedAt = 0;
       passThrough.setPressLock(false);
     }
 
@@ -1333,6 +1373,7 @@
       activePressedPointers.clear();
       releaseCapturedPointer();
       pressFeedback.release();
+      lockStartedAt = 0;
     }
 
     const inputRouter = new ns.InputRouter({
@@ -1350,6 +1391,13 @@
         updatePetTransform();
       },
       onDragLockChange: (locked) => {
+        if (locked) {
+          if (!passThrough.isLocked() || lockStartedAt <= 0) {
+            lockStartedAt = performance.now();
+          }
+        } else if (!passThrough.isPressLocked()) {
+          lockStartedAt = 0;
+        }
         passThrough.setDragLock(locked, mouse, getActiveHitTargets());
       },
     });
@@ -1513,7 +1561,10 @@
       if (
         typeof event.buttons === 'number' &&
         (event.buttons & 3) === 0 &&
-        (activePressedPointers.size > 0 || inputRouter.isDragging() || inputRouter.isPressing())
+        (activePressedPointers.size > 0 ||
+          inputRouter.isDragging() ||
+          inputRouter.isPressing() ||
+          passThrough.isLocked())
       ) {
         if (inputRouter.isDragging() || inputRouter.isPressing()) {
           inputRouter.cancel();
@@ -1524,6 +1575,7 @@
     }
 
     function onPointerUp(event) {
+      lastPointerActivityAt = performance.now();
       if (!event || event.button === 0) {
         pressFeedback.release();
       }
@@ -1540,19 +1592,56 @@
     }
 
     function onPointerCancel() {
+      lastPointerActivityAt = performance.now();
       inputRouter.cancel();
       clearAllPointerPresses();
       passThrough.evaluate(mouse, getActiveHitTargets());
     }
 
     function onLostPointerCapture(event) {
-      capturedPointerId = null;
-      const buttons = event && typeof event.buttons === 'number' ? event.buttons : 0;
-      // 仅在物理左右键已全部抬起时才在失捕获时复位，避免正常长按/拖拽中途误提前解穿透；
-      // 同时覆盖 isPressing() 与 isDragging()，根治 pointerup 遗漏导致的 _pressing 永久卡死。
-      if ((buttons & 3) === 0 && (inputRouter.isDragging() || inputRouter.isPressing() || activePressedPointers.size > 0)) {
+      const pid = event && Number.isFinite(event.pointerId) ? event.pointerId : null;
+      if (pid === null || capturedPointerId === pid) {
+        capturedPointerId = null;
+      }
+      const hasActivePress =
+        (pid !== null && activePressedPointers.has(pid)) ||
+        activePressedPointers.size > 0 ||
+        inputRouter.isDragging() ||
+        inputRouter.isPressing() ||
+        passThrough.isLocked();
+      if (!hasActivePress) return;
+
+      // 系统抢焦/浏览器语音浮层导致失捕获时，无论底层是否上报陈旧 event.buttons，均直接清理按压锁并取消活跃按压
+      if (pid !== null) {
+        activePressedPointers.delete(pid);
+      }
+      if (typeof inputRouter.cancelActivePress === 'function') {
+        inputRouter.cancelActivePress();
+      } else {
         inputRouter.cancel();
-        clearAllPointerPresses();
+      }
+      clearAllPointerPresses();
+      passThrough.evaluate(mouse, getActiveHitTargets());
+    }
+
+    function onWindowMouseUp(event) {
+      lastPointerActivityAt = performance.now();
+      const hasStuckPress =
+        activePressedPointers.size > 0 ||
+        passThrough.isLocked() ||
+        inputRouter.isDragging() ||
+        inputRouter.isPressing();
+      if (!hasStuckPress) return;
+
+      if (typeof inputRouter.cancelActivePress === 'function') {
+        inputRouter.cancelActivePress();
+      } else {
+        inputRouter.cancel();
+      }
+      clearAllPointerPresses();
+      if (event && Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
+        handlePointerCoordinates(event.clientX, event.clientY);
+      } else {
         passThrough.evaluate(mouse, getActiveHitTargets());
       }
     }
@@ -1636,6 +1725,7 @@
     window.addEventListener('mousemove', onMouseMove, { passive: true });
     window.addEventListener('pointermove', onPointerMove, { passive: true });
     window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('mouseup', onWindowMouseUp);
     window.addEventListener('pointercancel', onPointerCancel);
     window.addEventListener('contextmenu', onContextMenu);
     window.addEventListener('blur', onWindowBlur);
@@ -2005,6 +2095,7 @@
         documentHidden: document.hidden,
         getActiveHitTargets,
         getLastPointerActivityAt: () => lastPointerActivityAt,
+        getLockStartedAt: () => lockStartedAt,
         clearPointerPressesSilently,
         clearAllPointerPresses,
       });
@@ -2196,6 +2287,7 @@
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('mouseup', onWindowMouseUp);
       window.removeEventListener('pointercancel', onPointerCancel);
       window.removeEventListener('contextmenu', onContextMenu);
       window.removeEventListener('blur', onWindowBlur);
@@ -2243,6 +2335,19 @@
         recycledBullets: bulletPool.getRecycledBulletCount(),
         activeSplashes: bulletPool.getActiveSplashCount(),
       }),
+      getPetTarget: () => ({
+        x: currentPet.x,
+        y: currentPet.y,
+        hitRadius: currentPet.hitRadius,
+      }),
+      getPassThroughState: () => ({
+        mode: passThrough.getMode(),
+        locked: passThrough.isLocked(),
+        pressLocked: passThrough.isPressLocked(),
+        dragLocked: passThrough.isDragLocked(),
+        pressing: inputRouter.isPressing(),
+        dragging: inputRouter.isDragging(),
+      }),
     };
 
     return {
@@ -2274,6 +2379,7 @@
     HIT_BUFFER_PX,
     IDLE_ORBIT_RADIUS_PX,
     STALE_LOCK_GRACE_MS,
+    RENDERER_LOCK_STALE_TIMEOUT_MS,
     DRAG_HEARTBEAT_INTERVAL_MS,
     computeScaleMetrics,
     isPointInCircle,

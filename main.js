@@ -36,6 +36,13 @@ const {
 
 // 保持 GPU 硬件加速开启（60 FPS + 低 CPU），配合 WS_EX_TOOLWINDOW + focusable:false
 // 避免全屏透明主窗干扰 Edge/Chrome 硬件解码视频播放（零黑屏、零暂停）。
+// 禁用 Chromium 原生窗口遮挡挂起与后台渲染/定时器节流，防止长时间闲置或浏览器语音浮层遮挡后渲染冻结。
+if (app && app.commandLine && typeof app.commandLine.appendSwitch === 'function') {
+  app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+  app.commandLine.appendSwitch('disable-renderer-backgrounding');
+  app.commandLine.appendSwitch('disable-background-timer-throttling');
+  app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+}
 
 /**
  * 隔离测试目录支持：必须在 app.requestSingleInstanceLock() 之前调用，
@@ -154,6 +161,8 @@ const WIN32_SWP_FRAMECHANGED_FLAGS =
   WIN32_SWP_FRAMECHANGED;
 const PARCHMENT_HIT_TOLERANCE_PX = 4;
 const HARD_QUIT_MAX_MS = 2200;
+const RENDERER_RECOVERY_WINDOW_MS = 60 * 1000;
+const RENDERER_RECOVERY_MAX_RELOADS = 2;
 const DEFAULT_SFX_SLOTS = Object.freeze([
   'slam',
   'spin',
@@ -232,6 +241,7 @@ let currentTraySkin = 'classic';
 let isQuitting = false;
 let displayListenerAttached = false;
 let powerListenersAttached = false;
+let rendererRecoveryTimestamps = [];
 let dshLoopbackServer = null;
 let cachedSkillsConfig = null;
 let cachedSkinsConfig = null;
@@ -1863,12 +1873,30 @@ function reconcilePanelOpenState(stateOverride = null) {
   if (stateOverride && typeof stateOverride === 'object') {
     if (!stateOverride.isPanelOpen) return false;
     const win = stateOverride.panelWindow;
+    const isMinimized = Boolean(
+      win &&
+        (typeof win.isDestroyed !== 'function' || !win.isDestroyed()) &&
+        typeof win.isMinimized === 'function' &&
+        win.isMinimized()
+    );
     const aliveAndVisible = Boolean(
       win &&
         (typeof win.isDestroyed !== 'function' || !win.isDestroyed()) &&
-        (typeof win.isVisible !== 'function' || win.isVisible())
+        (typeof win.isVisible !== 'function' || win.isVisible()) &&
+        !isMinimized
     );
     if (!aliveAndVisible) {
+      if (isMinimized) {
+        if (typeof stateOverride.hidePanel === 'function') {
+          stateOverride.hidePanel('panel-minimized');
+        } else if (win && typeof win.hide === 'function') {
+          try {
+            win.hide();
+          } catch (_error) {
+            /* 忽略 */
+          }
+        }
+      }
       stateOverride.isPanelOpen = false;
       return true;
     }
@@ -1889,14 +1917,25 @@ function reconcilePanelOpenState(stateOverride = null) {
   }
 
   if (!isPanelOpen) return false;
+  const isMinimized = Boolean(
+    panelWindow &&
+      !panelWindow.isDestroyed() &&
+      typeof panelWindow.isMinimized === 'function' &&
+      panelWindow.isMinimized()
+  );
   const aliveAndVisible = Boolean(
     panelWindow &&
       !panelWindow.isDestroyed() &&
-      panelWindow.isVisible()
+      panelWindow.isVisible() &&
+      !isMinimized
   );
   if (!aliveAndVisible) {
     clearPanelBlurRecheckTimer();
-    isPanelOpen = false;
+    if (isMinimized) {
+      hidePanelWindow('panel-minimized');
+    } else {
+      isPanelOpen = false;
+    }
     return true;
   }
   if (
@@ -2339,6 +2378,7 @@ function startCaptureWatchdog() {
           forceNative: true,
           dragging: false,
           notifyRendererReason: decision.reason,
+          forcePollResync: true,
         });
         return;
       }
@@ -2357,6 +2397,7 @@ function startCaptureWatchdog() {
         forceNative: true,
         dragging: false,
         notifyRendererReason: 'watchdog-error',
+        forcePollResync: true,
       });
     }
   }, WATCHDOG_INTERVAL_MS);
@@ -2438,10 +2479,76 @@ function applyIgnoreMouseEvents(ignore, forward = true, meta = {}) {
   }
 }
 
+/**
+ * 按需维护主窗顶层 Z 序：仅在主窗存活且已丢失 alwaysOnTop 状态时才补设并复核 WS_EX_TOOLWINDOW，
+ * 正常已是 topmost 时直接跳过，避免无谓 DWM 重排导致视频窗口黑屏或闪烁。
+ */
+function reassertMainWindowTopmostIfNeeded(winOverride = null, deps = null) {
+  const win = winOverride !== null && winOverride !== undefined ? winOverride : mainWindow;
+  if (!win || (typeof win.isDestroyed === 'function' && win.isDestroyed())) {
+    return false;
+  }
+  if (typeof win.isAlwaysOnTop === 'function' && win.isAlwaysOnTop()) {
+    return false;
+  }
+  const ensureToolStyle =
+    deps && typeof deps.ensureToolWindowStyle === 'function'
+      ? deps.ensureToolWindowStyle
+      : ensureMainWindowToolWindowStyle;
+  try {
+    if (typeof win.setAlwaysOnTop === 'function') {
+      win.setAlwaysOnTop(true, 'screen-saver');
+    }
+    ensureToolStyle(win);
+    return true;
+  } catch (_error) {
+    return false;
+  }
+}
+
+function shouldReloadAfterRendererGone(timestamps, nowMs = Date.now()) {
+  const cutoff = nowMs - RENDERER_RECOVERY_WINDOW_MS;
+  const recent = Array.isArray(timestamps)
+    ? timestamps.filter((ts) => Number.isFinite(ts) && ts > cutoff)
+    : [];
+  if (recent.length >= RENDERER_RECOVERY_MAX_RELOADS) {
+    return { allowed: false, nextTimestamps: recent };
+  }
+  recent.push(nowMs);
+  return { allowed: true, nextTimestamps: recent };
+}
+
+function handleSystemBeforeSleepOrLock(reason = 'system-suspend') {
+  if (isQuitting) return;
+  isContextMenuOpen = false;
+  if (isPanelOpen || (panelWindow && !panelWindow.isDestroyed() && panelWindow.isVisible())) {
+    hidePanelWindow(reason);
+  } else {
+    reconcilePanelOpenState();
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    applyIgnoreMouseEvents(true, true, {
+      forceNative: true,
+      dragging: false,
+      notifyRendererReason: reason,
+      forcePollResync: true,
+    });
+  }
+}
+
+function handlePowerSuspend() {
+  handleSystemBeforeSleepOrLock('system-suspend');
+}
+
+function handleLockScreen() {
+  handleSystemBeforeSleepOrLock('lock-screen');
+}
+
 function handleSystemResumeOrRecover(reason = 'system-resume') {
   if (isQuitting || !mainWindow || mainWindow.isDestroyed()) return;
   isContextMenuOpen = false;
   reconcilePanelOpenState();
+  reassertMainWindowTopmostIfNeeded();
   ensureMainWindowToolWindowStyle(mainWindow);
   applyIgnoreMouseEvents(true, true, {
     forceNative: true,
@@ -2604,6 +2711,7 @@ function createPanelWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      backgroundThrottling: false,
     },
   });
 
@@ -2707,7 +2815,11 @@ function hidePanelWindow(reason = 'panel-hide') {
   const wasOpen = isPanelOpen;
   isPanelOpen = false;
 
-  if (panelWindow && !panelWindow.isDestroyed() && panelWindow.isVisible()) {
+  if (
+    panelWindow &&
+    !panelWindow.isDestroyed() &&
+    (panelWindow.isVisible() || (typeof panelWindow.isMinimized === 'function' && panelWindow.isMinimized()))
+  ) {
     panelWindow.hide();
   }
 
@@ -2994,6 +3106,41 @@ function createMainWindow() {
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (event) => {
     event.preventDefault();
+  });
+
+  win.webContents.on('render-process-gone', (_event, details) => {
+    if (isQuitting || win.isDestroyed()) return;
+    const reason = details && details.reason ? details.reason : 'unknown';
+    console.warn(`[main] 主窗渲染进程异常退出 (reason=${reason})，正在复位穿透状态并尝试自愈...`);
+    isContextMenuOpen = false;
+    applyIgnoreMouseEvents(true, true, {
+      forceNative: true,
+      dragging: false,
+      forcePollResync: true,
+    });
+    const decision = shouldReloadAfterRendererGone(rendererRecoveryTimestamps, Date.now());
+    rendererRecoveryTimestamps = decision.nextTimestamps;
+    if (decision.allowed) {
+      try {
+        win.loadFile(path.join(__dirname, 'index.html'));
+      } catch (error) {
+        console.warn('[main] 主窗渲染进程自愈重载失败:', error);
+      }
+    } else {
+      console.warn('[main] 主窗渲染进程 60 秒内自愈重载次数已达上限，已停止自动重载防死循环。');
+    }
+  });
+
+  win.webContents.on('unresponsive', () => {
+    if (isQuitting || win.isDestroyed()) return;
+    console.warn('[main] 主窗渲染进程无响应，已强制复位为鼠标穿透防止桌面卡死。');
+    isContextMenuOpen = false;
+    applyIgnoreMouseEvents(true, true, {
+      forceNative: true,
+      dragging: false,
+      notifyRendererReason: 'renderer-unresponsive',
+      forcePollResync: true,
+    });
   });
 
   // 仅在窗口初始化时设定一次顶层合成级别，运行期绝不反复重设 setAlwaysOnTop 引发 DWM 重排
@@ -3301,6 +3448,7 @@ function registerIpcHandlers() {
 function handleDisplayMetricsChanged() {
   if (isQuitting || !mainWindow || mainWindow.isDestroyed()) return;
   syncWindowToPrimaryDisplay();
+  reassertMainWindowTopmostIfNeeded();
   const workArea = getRelativeWorkArea();
   if (cachedAssetBundle) cachedAssetBundle.workArea = workArea;
   mainWindow.webContents.send(CHANNELS.DISPLAY_WORK_AREA, workArea);
@@ -3334,6 +3482,8 @@ function cleanupResources() {
   if (displayListenerAttached) {
     try {
       screen.removeListener('display-metrics-changed', handleDisplayMetricsChanged);
+      screen.removeListener('display-added', handleDisplayMetricsChanged);
+      screen.removeListener('display-removed', handleDisplayMetricsChanged);
     } catch (_error) {
       /* 忽略 */
     }
@@ -3342,6 +3492,8 @@ function cleanupResources() {
 
   if (powerListenersAttached && powerMonitor) {
     try {
+      powerMonitor.removeListener('suspend', handlePowerSuspend);
+      powerMonitor.removeListener('lock-screen', handleLockScreen);
       powerMonitor.removeListener('unlock-screen', handleUnlockScreen);
       powerMonitor.removeListener('resume', handlePowerResume);
     } catch (_error) {
@@ -3463,9 +3615,13 @@ bootstrapSingleInstance({
       registerGlobalHotkeys();
 
       screen.on('display-metrics-changed', handleDisplayMetricsChanged);
+      screen.on('display-added', handleDisplayMetricsChanged);
+      screen.on('display-removed', handleDisplayMetricsChanged);
       displayListenerAttached = true;
 
       if (powerMonitor && typeof powerMonitor.on === 'function') {
+        powerMonitor.on('suspend', handlePowerSuspend);
+        powerMonitor.on('lock-screen', handleLockScreen);
         powerMonitor.on('unlock-screen', handleUnlockScreen);
         powerMonitor.on('resume', handlePowerResume);
         powerListenersAttached = true;
@@ -3545,6 +3701,10 @@ module.exports = {
   handlePanelCommandPayload,
   popupNativeContextMenu,
   ensureMainWindowToolWindowStyle,
+  reassertMainWindowTopmostIfNeeded,
+  shouldReloadAfterRendererGone,
+  RENDERER_RECOVERY_WINDOW_MS,
+  RENDERER_RECOVERY_MAX_RELOADS,
   WIN32_GWL_EXSTYLE,
   WIN32_WS_EX_TOOLWINDOW,
   WIN32_WS_EX_APPWINDOW,
