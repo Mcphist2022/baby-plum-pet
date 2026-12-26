@@ -23,7 +23,12 @@ const {
   IDLE_MICRO_EXPRESSIONS,
 } = require('../src/pet/sprite_loader.js');
 const { InputRouter } = require('../src/pet/input_router.js');
-const { PetStateMachine, HAPPY_ANIM_CONFIG } = require('../src/pet/state_machine.js');
+const {
+  PetStateMachine,
+  HAPPY_ANIM_CONFIG,
+  DEFAULT_IDLE_ACTIONS_CONFIG,
+  MICRO_EXPRESSION_IDS,
+} = require('../src/pet/state_machine.js');
 const { Pomodoro } = require('../src/features/pomodoro.js');
 const { ContextMenu } = require('../src/features/context_menu.js');
 const { PassThroughController, createSafeFrameRunner, isPointInCircle } = require('../src/app.js');
@@ -666,14 +671,35 @@ test('M5.1-8 IDLE 随机微表情：4 套皮肤 100% 映射真实有效帧且 0m
     }
   }
 
-  // 2. 验证状态机在 IDLE 期间自动触发微表情，且 0ms 被单击/双击/三连击/拖拽/长按/收起打断
+  // 2. 验证静置自主动作触发间隔严格落在 270000ms–330000ms（4.5–5.5 分钟），1 分钟/4.4 分钟不误触发，到期后触发且 0ms 被各类交互打断
+  assert.equal(SKILLS_FILE.idle_actions.wait_min_ms, 270000);
+  assert.equal(SKILLS_FILE.idle_actions.wait_max_ms, 330000);
+  assert.equal(DEFAULT_IDLE_ACTIONS_CONFIG.wait_min_ms, 270000);
+  assert.equal(DEFAULT_IDLE_ACTIONS_CONFIG.wait_max_ms, 330000);
+
+  // 验证边界 rng=0 / rng=0.5 / rng=0.999 对应的预约倒计时严格位于 [270000, 330000]ms
+  for (const sampleRng of [0, 0.5, 0.999]) {
+    const bus = new EventBus();
+    const smRange = new PetStateMachine({
+      eventBus: bus,
+      skillsConfig: SKILLS_FILE.skills,
+      idleActionsConfig: SKILLS_FILE.idle_actions,
+      anm2Data: bossAnm2,
+      enableSkills: true,
+      getAnchor: () => ({ x: 400, y: 300 }),
+      rng: () => sampleRng,
+    });
+    const cd = smRange.getIdleActionCooldownMs();
+    assert.ok(cd >= 270000 && cd <= 330000, `cooldown ${cd}ms must fall in [270000, 330000]`);
+  }
+
   const interrupts = [
-    ['pet:single_click', { x: 400, y: 300, timestamp: 9000 }],
-    ['pet:double_click', { x: 400, y: 300, clickCount: 2, timestamp: 9000 }],
-    ['pet:triple_click', { x: 400, y: 300, petX: 400, petY: 300, clickCount: 3, timestamp: 9000 }],
-    ['pet:drag_start', { x: 400, y: 300, pointerId: 1, timestamp: 9000 }],
-    ['pet:long_press', { x: 400, y: 300, durationMs: 500, timestamp: 9000 }],
-    ['flute:collapse', { timestamp: 9000 }],
+    ['pet:single_click', { x: 400, y: 300, timestamp: 300000 }],
+    ['pet:double_click', { x: 400, y: 300, clickCount: 2, timestamp: 300000 }],
+    ['pet:triple_click', { x: 400, y: 300, petX: 400, petY: 300, clickCount: 3, timestamp: 300000 }],
+    ['pet:drag_start', { x: 400, y: 300, pointerId: 1, timestamp: 300000 }],
+    ['pet:long_press', { x: 400, y: 300, durationMs: 500, timestamp: 300000 }],
+    ['flute:collapse', { timestamp: 300000 }],
   ];
 
   for (const [evName, payload] of interrupts) {
@@ -681,19 +707,32 @@ test('M5.1-8 IDLE 随机微表情：4 套皮肤 100% 映射真实有效帧且 0m
     const sm = new PetStateMachine({
       eventBus: bus,
       skillsConfig: SKILLS_FILE.skills,
+      idleActionsConfig: SKILLS_FILE.idle_actions,
       anm2Data: bossAnm2,
       enableSkills: true,
       getAnchor: () => ({ x: 400, y: 300 }),
-      random: () => 0.1,
+      rng: () => 0.1, // 270000 + 0.1 * 60000 = 276000ms
     });
-    // 推进 3500ms 触发微表情
-    for (let i = 0; i < 70; i += 1) sm.update(50, 1000 + i * 50);
+
+    // 推进 60000ms（1 分钟）：绝不提前触发静置动作
+    for (let i = 0; i < 1200; i += 1) sm.update(50, 1000 + i * 50);
+    assert.equal(sm.getMicroExpression(), null, '1 minute idle must NOT trigger autonomous idle action');
+
+    // 再推进至 275000ms（尚未到达 276000ms）：仍不触发
+    for (let i = 1200; i < 5500; i += 1) sm.update(50, 1000 + i * 50);
+    assert.equal(sm.getMicroExpression(), null, '275s idle must NOT trigger 276s scheduled action');
+
+    // 推进越过 276000ms：正常触发桌面自带静置动作，且不改变 idle 状态
+    for (let i = 5500; i < 5530; i += 1) sm.update(50, 1000 + i * 50);
     assert.equal(sm.getState(), 'idle', 'micro-expression must not change pet state');
     assert.ok(sm.getMicroExpression(), `micro-expression should activate before ${evName}`);
+    assert.ok(MICRO_EXPRESSION_IDS.includes(sm.getMicroExpression().id));
 
-    // 0ms 打断
+    // 0ms 打断，且静置倒计时自动重置回 [270000, 330000]ms
     bus.emit(evName, payload);
     assert.equal(sm.getMicroExpression(), null, `${evName} must interrupt micro-expression in 0ms`);
+    const resetCd = sm.getIdleActionCooldownMs();
+    assert.ok(resetCd >= 270000 && resetCd <= 330000, `cooldown after ${evName} must reset into [270000, 330000]`);
   }
 });
 
@@ -1329,19 +1368,19 @@ test('M5.2-3 原版硬币/钥匙上限(99/999)与补零格式化规则：getCoin
   assert.equal(view.keys, 0);
 });
 
-test('M5.2-4 喂食开心闭环：成功触发 happy(Leave 0..20 原地挥手)+糖梅笛音效(静音不发声)、失败不触发、spared/dragging 状态安全守卫', () => {
+test('M5.2-4 喂食开心闭环：从桌面静置动作池随机抽取不同动作展示+重置5分钟静置计时+糖梅笛音效(静音不发声)+零额外掉币产泪+全状态安全守卫', () => {
   const bossAnm2 = parseAnm2Xml(BOSS_XML);
-  assert.ok(bossAnm2 && bossAnm2.animations[HAPPY_ANIM_CONFIG.animName], 'HAPPY_ANIM_CONFIG must reference real .anm2 animation');
-  const leaveAnim = bossAnm2.animations[HAPPY_ANIM_CONFIG.animName];
-  const leaveFrames = leaveAnim.layers[0].frames;
-  // 校验选用的帧区间 [0..20] 在真实 .anm2 中全部原地不动（YPosition === -28，绝不飞走）
-  for (let i = HAPPY_ANIM_CONFIG.startFrame; i <= HAPPY_ANIM_CONFIG.settleEndFrame; i += 1) {
-    assert.equal(leaveFrames[i].yPosition, -28, `Leave frame ${i} must stay stationary (YPosition=-28)`);
-  }
+  const fruityAnm2 = parseAnm2Xml(FRUITY_XML);
+  assert.equal(HAPPY_ANIM_CONFIG.animName, 'Idle');
+  assert.deepEqual([...HAPPY_ANIM_CONFIG.pool], [...MICRO_EXPRESSION_IDS]);
+  assert.equal(HAPPY_ANIM_CONFIG.sfxName, 'flute');
 
   const bus = new EventBus();
   const playedSfx = [];
   const audioPlayCalls = [];
+  const spawnedBullets = [];
+  const spawnedStains = [];
+  const spawnedCoins = [];
   const audioMgr = new AudioManager({
     muted: false,
     sfxVolume: 3,
@@ -1370,88 +1409,205 @@ test('M5.2-4 喂食开心闭环：成功触发 happy(Leave 0..20 原地挥手)+�
   const transitions = [];
   bus.on('pet:state_change', (p) => transitions.push(`${p.from}->${p.to}`));
 
+  // 注入确定性 rng 序列，覆盖多次喂食抽中桌面自带池中不同动作
+  let rngCursor = 0;
+  const rngSeq = [0.5, 0.05, 0.1, 0.4, 0.25, 0.8, 0.65, 0.15, 0.9, 0.35, 0.55, 0.2];
+  const deterministicRng = () => {
+    const val = rngSeq[rngCursor % rngSeq.length];
+    rngCursor += 1;
+    return val;
+  };
+
   const sm = new PetStateMachine({
     eventBus: bus,
     skillsConfig: SKILLS_FILE.skills,
+    idleActionsConfig: SKILLS_FILE.idle_actions,
     anm2Data: bossAnm2,
     enableSkills: true,
     getAnchor: () => ({ x: 400, y: 300 }),
+    onSpawnBullet: (spec) => spawnedBullets.push(spec),
+    onSpawnStain: (spec) => spawnedStains.push(spec),
+    onSpawnCoin: (spec) => spawnedCoins.push(spec),
+    rng: deterministicRng,
   });
 
-  // 1. 扣币投喂成功 -> 触发 pet:feed_happy -> 进入 happy 状态并播糖梅溜溜笛音效
-  const ecoBefore = economyCore.sanitizeEconomyState({ coins: 10 });
+  // 1. 先推进 260 秒使静置计时接近到期，再连续喂食 5 次：
+  //    每次必须抽中桌面自带动作池中的有效动作、连续两次绝不重复、播糖梅笛音效、零掉币/零产泪、展示完平滑回 idle 且重置 5 分钟静置计时
+  for (let i = 0; i < 5200; i += 1) sm.update(50, 1000 + i * 50);
+  const cdBeforeFeed = sm.getIdleActionCooldownMs();
+  assert.ok(cdBeforeFeed < 75000, `expected reduced cooldown before feed, got ${cdBeforeFeed}`);
+
+  const ecoBefore = economyCore.sanitizeEconomyState({ coins: 40 });
   const feedOk = economyCore.applyCareSupply(ecoBefore, 'heart_candy', Date.now(), SKILLS_FILE.economy);
   assert.equal(feedOk.ok, true);
-  assert.equal(feedOk.economy.coins, 5);
-  bus.emit('pet:feed_happy', { supplyId: 'heart_candy', timestamp: 1000 });
+  assert.equal(feedOk.economy.coins, 35);
 
-  assert.equal(sm.getState(), 'happy');
-  assert.equal(sm.getStateLabel(), 'HAPPY');
-  assert.deepEqual(playedSfx, ['flute']);
-  assert.equal(audioPlayCalls.length, 1);
-  assert.ok(audioPlayCalls[0].volume > 0, 'flute must play with configured loudness gain when unmuted');
+  const pickedActions = [];
+  let nowTs = 270000;
+  for (let round = 0; round < 5; round += 1) {
+    const sfxCountBefore = playedSfx.length;
+    bus.emit('pet:feed_happy', { supplyId: 'heart_candy', timestamp: nowTs });
 
-  // 推进全过程：帧号严格锁在 [0..20]，出现轻微原地弹跳，结束后自动回到 idle 且 extraLiftPx 归零
-  let maxTick = 0;
-  let maxHop = 0;
-  for (let step = 1; step <= 26; step += 1) {
-    sm.update(50, 1000 + step * 50);
-    const anim = sm.getAnimationState();
-    if (sm.getState() === 'happy') {
-      assert.equal(anim.name, 'Leave');
-      assert.ok(anim.tick >= HAPPY_ANIM_CONFIG.startFrame && anim.tick <= HAPPY_ANIM_CONFIG.settleEndFrame, `tick ${anim.tick} OOB`);
-      maxTick = Math.max(maxTick, anim.tick);
-      maxHop = Math.max(maxHop, anim.extraLiftPx);
+    assert.equal(sm.getState(), 'happy');
+    assert.equal(sm.getStateLabel(), 'HAPPY');
+    const happyInfo = sm.getHappyInfo();
+    assert.ok(happyInfo && MICRO_EXPRESSION_IDS.includes(happyInfo.actionId), 'must pick action from real desktop idle pool');
+    if (pickedActions.length > 0) {
+      assert.notEqual(
+        happyInfo.actionId,
+        pickedActions[pickedActions.length - 1],
+        'consecutive feeds must avoid repeating identical action'
+      );
     }
-  }
-  assert.ok(maxTick >= 15 && maxTick <= HAPPY_ANIM_CONFIG.settleEndFrame);
-  assert.ok(maxHop > 2 && maxHop <= HAPPY_ANIM_CONFIG.hopHeightPx + 0.1);
-  assert.equal(sm.getState(), 'idle');
-  assert.equal(sm.getAnimationState().extraLiftPx, 0);
-  assert.deepEqual(transitions.slice(-2), ['idle->happy', 'happy->idle']);
+    pickedActions.push(happyInfo.actionId);
 
-  // 2. 静音状态下投喂成功：依然播开心动作，但 AudioManager 静默不发声（sfxVolume=0 同理）
+    // 验证抽中的动作在全部 4 套皮肤中都能采样出有效画面帧
+    const animDuring = sm.getAnimationState();
+    assert.equal(animDuring.name, 'Idle');
+    assert.ok(animDuring.microExpression && animDuring.microExpression.id === happyInfo.actionId);
+    for (const skin of SKINS_FILE.skins) {
+      const sampled = sampleSkinFrameFromData(skin, bossAnm2, fruityAnm2, animDuring.name, animDuring.tick, {
+        microExpression: animDuring.microExpression,
+      });
+      assert.ok(sampled && sampled.microExpressionId === happyInfo.actionId, `${skin.id} must render ${happyInfo.actionId}`);
+    }
+
+    assert.equal(playedSfx.length, sfxCountBefore + 1);
+    assert.equal(playedSfx[playedSfx.length - 1], 'flute');
+
+    // 推进全过程直至自动平滑回 idle
+    for (let step = 1; step <= 30; step += 1) {
+      nowTs += 50;
+      sm.update(50, nowTs);
+    }
+    assert.equal(sm.getState(), 'idle');
+    assert.equal(sm.getHappyInfo(), null);
+    assert.equal(sm.getMicroExpression(), null);
+    assert.equal(sm.getAnimationState().extraLiftPx, 0);
+    assert.deepEqual(transitions.slice(-2), ['idle->happy', 'happy->idle']);
+
+    // 展示结束后静置倒计时必须重新落回 [270000, 330000]ms（防止刚喂完立刻撞上静置计时）
+    const resetCd = sm.getIdleActionCooldownMs();
+    assert.ok(resetCd >= 270000 && resetCd <= 330000, `idle cooldown must reset after feed, got ${resetCd}`);
+  }
+
+  assert.ok(new Set(pickedActions).size >= 3, `expected >=3 distinct desktop actions across 5 feeds, got ${pickedActions.join(',')}`);
+  assert.equal(audioPlayCalls.length, 5);
+  assert.ok(audioPlayCalls.every((c) => c.volume > 0), 'flute must play with loudness gain when unmuted');
+  assert.equal(spawnedBullets.length, 0, 'feed showcase must NOT emit tears');
+  assert.equal(spawnedStains.length, 0, 'feed showcase must NOT emit stains');
+  assert.equal(spawnedCoins.length, 0, 'feed showcase must NOT drop extra coins');
+
+  // 2. 常数 rng=0 下连续投喂 4 次同样严禁连续重复
+  const constBus = new EventBus();
+  const constSm = new PetStateMachine({
+    eventBus: constBus,
+    skillsConfig: SKILLS_FILE.skills,
+    idleActionsConfig: SKILLS_FILE.idle_actions,
+    anm2Data: bossAnm2,
+    enableSkills: true,
+    rng: () => 0,
+  });
+  let prevConstAction = null;
+  for (let i = 0; i < 4; i += 1) {
+    constBus.emit('pet:feed_happy', { supplyId: 'soul_soda', timestamp: 1000 + i * 2000 });
+    const curAction = constSm.getHappyInfo().actionId;
+    if (prevConstAction !== null) {
+      assert.notEqual(curAction, prevConstAction, 'even with constant rng, consecutive feed actions must differ');
+    }
+    prevConstAction = curAction;
+  }
+  for (let i = 0; i < 30; i += 1) constSm.update(50, 10000 + i * 50);
+  assert.equal(constSm.getState(), 'idle');
+
+  // 3. 静音状态下投喂成功：依然播随机桌面动作，但 AudioManager 静默不发声（sfxVolume=0 同理）
   audioMgr.setMuted(true);
   const callsBeforeMute = audioPlayCalls.length;
-  bus.emit('pet:feed_happy', { supplyId: 'soul_soda', timestamp: 3000 });
+  bus.emit('pet:feed_happy', { supplyId: 'soul_soda', timestamp: nowTs + 100 });
   assert.equal(sm.getState(), 'happy');
+  assert.ok(sm.getHappyInfo() && MICRO_EXPRESSION_IDS.includes(sm.getHappyInfo().actionId));
   assert.equal(audioPlayCalls.length, callsBeforeMute, 'muted audio must NOT emit flute sound');
-  for (let step = 1; step <= 26; step += 1) sm.update(50, 3000 + step * 50);
+  for (let step = 1; step <= 30; step += 1) sm.update(50, nowTs + 100 + step * 50);
   assert.equal(sm.getState(), 'idle');
 
   audioMgr.setMuted(false);
   audioMgr.setVolume(0);
-  bus.emit('pet:feed_happy', { supplyId: 'heart_candy', timestamp: 5000 });
+  bus.emit('pet:feed_happy', { supplyId: 'heart_candy', timestamp: nowTs + 3000 });
   assert.equal(sm.getState(), 'happy');
   assert.equal(audioPlayCalls.length, callsBeforeMute, 'sfx_volume=0 must NOT emit flute sound');
-  // 开心演出期间被拖拽立刻打断无死锁
-  bus.emit('pet:drag_start', { x: 400, y: 300, timestamp: 5200 });
-  assert.equal(sm.getState(), 'dragging');
 
-  // 3. dragging 态下收到 pet:feed_happy：安全忽略，绝不打断拖拽
-  const sfxBeforeDragging = playedSfx.length;
-  bus.emit('pet:feed_happy', { supplyId: 'heart_candy', timestamp: 5300 });
-  assert.equal(sm.getState(), 'dragging');
-  assert.equal(playedSfx.length, sfxBeforeDragging);
-  bus.emit('pet:drag_end', { x: 400, y: 300, timestamp: 5400 });
+  // 4. 喂食展示期间随时允许玩家交互打断（单击大坐 / 拖拽），零死锁
+  bus.emit('pet:single_click', { x: 400, y: 300, timestamp: nowTs + 3100 });
+  assert.equal(sm.getState(), 'slam');
+  assert.equal(sm.getHappyInfo(), null);
+  for (let step = 1; step <= 35; step += 1) sm.update(50, nowTs + 3100 + step * 50);
   assert.equal(sm.getState(), 'idle');
 
-  // 4. 余额不足投喂失败：applyCareSupply 返回 ok=false，不触发开心事件与笛声
+  bus.emit('pet:feed_happy', { supplyId: 'heart_candy', timestamp: nowTs + 6000 });
+  assert.equal(sm.getState(), 'happy');
+  bus.emit('pet:drag_start', { x: 400, y: 300, timestamp: nowTs + 6200 });
+  assert.equal(sm.getState(), 'dragging');
+
+  // 5. dragging 态下收到 pet:feed_happy：安全忽略，绝不打断拖拽
+  const sfxBeforeDragging = playedSfx.length;
+  bus.emit('pet:feed_happy', { supplyId: 'heart_candy', timestamp: nowTs + 6300 });
+  assert.equal(sm.getState(), 'dragging');
+  assert.equal(playedSfx.length, sfxBeforeDragging);
+  bus.emit('pet:drag_end', { x: 400, y: 300, timestamp: nowTs + 6400 });
+  assert.equal(sm.getState(), 'idle');
+
+  // 6. 余额不足投喂失败：applyCareSupply 返回 ok=false，不触发开心事件与笛声
   const poor = economyCore.sanitizeEconomyState({ coins: 2 });
   const feedFail = economyCore.applyCareSupply(poor, 'heart_candy', Date.now(), SKILLS_FILE.economy);
   assert.equal(feedFail.ok, false);
   assert.equal(feedFail.reason, 'insufficient_coins');
 
-  // 5. spared / flute_hidden 态下收到 pet:feed_happy：严禁强行显形或破坏溜溜笛流程
-  bus.emit('flute:collapse', { timestamp: 6000 });
+  // 7. spared / flute_hidden 态下收到 pet:feed_happy：严禁强行显形或破坏溜溜笛流程
+  bus.emit('flute:collapse', { timestamp: nowTs + 7000 });
   assert.equal(sm.getState(), 'spared');
-  for (let i = 0; i < 45; i += 1) sm.update(50, 6000 + i * 50);
+  for (let i = 0; i < 45; i += 1) sm.update(50, nowTs + 7000 + i * 50);
   assert.equal(sm.getSubPhase(), 'flute');
   assert.equal(sm.isPetVisible(), false);
   const sfxBeforeSpared = playedSfx.length;
-  bus.emit('pet:feed_happy', { supplyId: 'heart_candy', timestamp: 9000 });
+  bus.emit('pet:feed_happy', { supplyId: 'heart_candy', timestamp: nowTs + 10000 });
   assert.equal(sm.getState(), 'spared');
   assert.equal(sm.getSubPhase(), 'flute');
   assert.equal(sm.isPetVisible(), false);
   assert.equal(playedSfx.length, sfxBeforeSpared);
+
+  // 8. hidden / dying 与 quitting 态下收到 pet:feed_happy：安全忽略零破坏
+  const guardBus = new EventBus();
+  const guardSfx = [];
+  guardBus.on('audio:play', (p) => guardSfx.push(p.name));
+  const guardSm = new PetStateMachine({
+    eventBus: guardBus,
+    skillsConfig: SKILLS_FILE.skills,
+    idleActionsConfig: SKILLS_FILE.idle_actions,
+    anm2Data: bossAnm2,
+    enableSkills: true,
+  });
+  guardBus.emit('egg:defeat', { timestamp: 1000 });
+  assert.equal(guardSm.getState(), 'hidden');
+  assert.equal(guardSm.getSubPhase(), 'dying');
+  const sfxBeforeDying = guardSfx.length;
+  guardBus.emit('pet:feed_happy', { supplyId: 'heart_candy', timestamp: 1100 });
+  assert.equal(guardSm.getState(), 'hidden');
+  assert.equal(guardSm.getSubPhase(), 'dying');
+  assert.equal(guardSfx.length, sfxBeforeDying);
+
+  const quitBus = new EventBus();
+  const quitSfx = [];
+  quitBus.on('audio:play', (p) => quitSfx.push(p.name));
+  const quitSm = new PetStateMachine({
+    eventBus: quitBus,
+    skillsConfig: SKILLS_FILE.skills,
+    idleActionsConfig: SKILLS_FILE.idle_actions,
+    anm2Data: bossAnm2,
+    enableSkills: true,
+  });
+  quitBus.emit('app:quit_request', { timestamp: 2000 });
+  const sfxBeforeQuitFeed = quitSfx.length;
+  quitBus.emit('pet:feed_happy', { supplyId: 'heart_candy', timestamp: 2100 });
+  assert.equal(quitSm.getState(), 'spared');
+  assert.equal(quitSfx.length, sfxBeforeQuitFeed);
 });

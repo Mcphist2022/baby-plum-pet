@@ -140,6 +140,22 @@
     "leave_lift_accel_px_s2": 1400,
     "quit_timeout_ms": 2200
   },
+  "idle_actions": {
+    "pool": [
+      "happy_giggle",
+      "squint_smile",
+      "sleepy_chill",
+      "shy_pout",
+      "peek_look",
+      "happy_tilt"
+    ],
+    "wait_min_ms": 270000,
+    "wait_max_ms": 330000,
+    "duration_min_ms": 900,
+    "duration_max_ms": 1700,
+    "feed_happy_duration_ms": 1350,
+    "feed_happy_sfx": "flute"
+  },
   "sfx": {
     "slots": ["slam", "spin", "bounce", "flute", "bye", "defeat", "penny_drop", "penny_pickup"]
   },

@@ -28,7 +28,7 @@
   const STATE_BADGE_MAP = Object.freeze({
     IDLE: '待机中',
     DRAGGING: '拖拽中',
-    HAPPY: '开心挥手',
+    HAPPY: '开心互动',
     SLAM: '大坐中',
     SPIN: '螺旋中',
     BOUNCE: '反弹中',

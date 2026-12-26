@@ -24,7 +24,9 @@
     root.BabyPlum = root.BabyPlum || {};
     root.BabyPlum.PetStateMachine = api.PetStateMachine;
     root.BabyPlum.DEFAULT_SKILLS_CONFIG = api.DEFAULT_SKILLS_CONFIG;
+    root.BabyPlum.DEFAULT_IDLE_ACTIONS_CONFIG = api.DEFAULT_IDLE_ACTIONS_CONFIG;
     root.BabyPlum.normalizeSkillsConfig = api.normalizeSkillsConfig;
+    root.BabyPlum.normalizeIdleActionsConfig = api.normalizeIdleActionsConfig;
   }
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
@@ -34,18 +36,6 @@
   const DEFAULT_FPS = 30;
   const BOUNCE_SFX_INTERVAL_MS = 180;
 
-  // 喂食开心演出配置：复用 assets/raw/908.000_baby plum.anm2 中真实存在的 Leave 原地挥手笑脸前半段帧 [0..20]（严禁到达第 24 帧起飞）
-  const HAPPY_ANIM_CONFIG = Object.freeze({
-    animName: 'Leave',
-    startFrame: 0,
-    waveStartFrame: 6,
-    waveEndFrame: 17,
-    settleEndFrame: 20,
-    durationMs: 1150,
-    hopHeightPx: 10,
-    sfxName: 'flute',
-  });
-
   const MICRO_EXPRESSION_IDS = Object.freeze([
     'happy_giggle',
     'squint_smile',
@@ -54,10 +44,28 @@
     'peek_look',
     'happy_tilt',
   ]);
-  const MICRO_WAIT_MIN_MS = 2600;
-  const MICRO_WAIT_MAX_MS = 5600;
+  const MICRO_WAIT_MIN_MS = 270000;
+  const MICRO_WAIT_MAX_MS = 330000;
   const MICRO_DURATION_MIN_MS = 900;
   const MICRO_DURATION_MAX_MS = 1700;
+
+  const DEFAULT_IDLE_ACTIONS_CONFIG = Object.freeze({
+    pool: MICRO_EXPRESSION_IDS,
+    wait_min_ms: MICRO_WAIT_MIN_MS,
+    wait_max_ms: MICRO_WAIT_MAX_MS,
+    duration_min_ms: MICRO_DURATION_MIN_MS,
+    duration_max_ms: MICRO_DURATION_MAX_MS,
+    feed_happy_duration_ms: 1350,
+    feed_happy_sfx: 'flute',
+  });
+
+  // 喂食开心演出配置：从桌面静置/待机自带动作池中随机抽取动作展示，保留糖梅溜溜笛音效且无额外掉币/产泪副作用
+  const HAPPY_ANIM_CONFIG = Object.freeze({
+    animName: 'Idle',
+    pool: MICRO_EXPRESSION_IDS,
+    durationMs: DEFAULT_IDLE_ACTIONS_CONFIG.feed_happy_duration_ms,
+    sfxName: DEFAULT_IDLE_ACTIONS_CONFIG.feed_happy_sfx,
+  });
 
   // .anm2 未注入时的权威原版帧数回退表（强制规避 Attack3 Root Delay=40 瑕疵，严格 30 帧）
   const FALLBACK_ANIM_TICKS = Object.freeze({
@@ -431,6 +439,55 @@
     });
   }
 
+  function normalizeIdleActionsConfig(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    let pool = DEFAULT_IDLE_ACTIONS_CONFIG.pool;
+    if (Array.isArray(src.pool) && src.pool.length > 0) {
+      const seen = new Set();
+      const valid = [];
+      for (let i = 0; i < src.pool.length; i += 1) {
+        const id = src.pool[i];
+        if (typeof id === 'string' && MICRO_EXPRESSION_IDS.includes(id) && !seen.has(id)) {
+          seen.add(id);
+          valid.push(id);
+        }
+      }
+      if (valid.length > 0) {
+        pool = Object.freeze(valid);
+      }
+    }
+    const waitMinMs = positiveNumber(src.wait_min_ms, DEFAULT_IDLE_ACTIONS_CONFIG.wait_min_ms);
+    const waitMaxMs = Math.max(
+      waitMinMs,
+      positiveNumber(src.wait_max_ms, DEFAULT_IDLE_ACTIONS_CONFIG.wait_max_ms)
+    );
+    const durationMinMs = positiveNumber(
+      src.duration_min_ms,
+      DEFAULT_IDLE_ACTIONS_CONFIG.duration_min_ms
+    );
+    const durationMaxMs = Math.max(
+      durationMinMs,
+      positiveNumber(src.duration_max_ms, DEFAULT_IDLE_ACTIONS_CONFIG.duration_max_ms)
+    );
+    const feedHappyDurationMs = positiveNumber(
+      src.feed_happy_duration_ms,
+      DEFAULT_IDLE_ACTIONS_CONFIG.feed_happy_duration_ms
+    );
+    const feedHappySfx = nonEmptyString(
+      src.feed_happy_sfx,
+      DEFAULT_IDLE_ACTIONS_CONFIG.feed_happy_sfx
+    );
+    return Object.freeze({
+      pool,
+      wait_min_ms: waitMinMs,
+      wait_max_ms: waitMaxMs,
+      duration_min_ms: durationMinMs,
+      duration_max_ms: durationMaxMs,
+      feed_happy_duration_ms: feedHappyDurationMs,
+      feed_happy_sfx: feedHappySfx,
+    });
+  }
+
   function defaultNow() {
     if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
       return performance.now();
@@ -446,6 +503,7 @@
         eggConfig = null,
         pomodoroConfig = null,
         fluteConfig = null,
+        idleActionsConfig = null,
         anm2Data = null,
         enableSkills = undefined,
         getAnchor = () => ({ x: 0, y: 0 }),
@@ -461,6 +519,7 @@
         onSpawnCoin = null,
         onQuitReady = null,
         now = defaultNow,
+        rng = null,
         random = Math.random,
       } = options;
 
@@ -473,6 +532,7 @@
       this._egg = normalizeEggConfig(eggConfig);
       this._pomodoroAlert = normalizePomodoroAlertConfig(pomodoroConfig);
       this._fluteMotion = normalizeFluteMotionConfig(fluteConfig);
+      this._idleActions = normalizeIdleActionsConfig(idleActionsConfig);
       this._anm2 = anm2Data && typeof anm2Data === 'object' ? anm2Data : null;
       this._skillsEnabled =
         typeof enableSkills === 'boolean'
@@ -494,7 +554,7 @@
       this._onSpawnCoin = typeof onSpawnCoin === 'function' ? onSpawnCoin : null;
       this._onQuitReady = typeof onQuitReady === 'function' ? onQuitReady : null;
       this._now = typeof now === 'function' ? now : defaultNow;
-      this._random = typeof random === 'function' ? random : Math.random;
+      this._random = typeof rng === 'function' ? rng : typeof random === 'function' ? random : Math.random;
 
       this._state = 'idle';
       this._lastGesture = null;
@@ -512,10 +572,11 @@
       this._petVisible = true;
       this._extraLiftPx = 0;
 
-      // IDLE 待机随机微表情子层（0ms 可打断，不改变状态机状态与碰撞圆）
+      // IDLE 桌面静置自主动作子层（约 5 分钟触发一次，0ms 可打断，不改变状态机状态与碰撞圆）
       this._microExpression = null;
-      this._microCooldownMs =
-        MICRO_WAIT_MIN_MS + this._rand01() * (MICRO_WAIT_MAX_MS - MICRO_WAIT_MIN_MS);
+      this._lastIdleActionId = null;
+      this._lastFeedHappyActionId = null;
+      this._microCooldownMs = this._resetIdleActionCooldown();
 
       // 占位回退动画辅参数
       this._wingPhase = 0;
@@ -609,10 +670,29 @@
       this._animTick = Math.max(0, Number.isFinite(startTick) ? startTick : 0);
     }
 
+    _resetIdleActionCooldown() {
+      const minMs = this._idleActions.wait_min_ms;
+      const maxMs = this._idleActions.wait_max_ms;
+      this._microCooldownMs = minMs + this._rand01() * (maxMs - minMs);
+      return this._microCooldownMs;
+    }
+
+    _pickIdleActionId(lastActionId = null) {
+      const pool = this._idleActions.pool;
+      if (!pool || pool.length === 0) return MICRO_EXPRESSION_IDS[0];
+      if (pool.length === 1) return pool[0];
+      const candidates =
+        typeof lastActionId === 'string' && lastActionId.length > 0
+          ? pool.filter((id) => id !== lastActionId)
+          : pool;
+      const list = candidates.length > 0 ? candidates : pool;
+      const idx = Math.min(list.length - 1, Math.floor(this._rand01() * list.length));
+      return list[idx];
+    }
+
     _clearMicroExpression() {
       this._microExpression = null;
-      this._microCooldownMs =
-        MICRO_WAIT_MIN_MS + this._rand01() * (MICRO_WAIT_MAX_MS - MICRO_WAIT_MIN_MS);
+      this._resetIdleActionCooldown();
     }
 
     _clearSkillRuntime() {
@@ -750,9 +830,9 @@
           }
         }),
 
-        // M5.1：喂食成功触发短暂开心挥手动作 + 糖梅溜溜笛音效（严格守卫：仅 idle 可见待机态触发，不破坏拖拽/收起/隐藏/退出/招式）
+        // M5.1/M5.2：喂食成功从桌面自带静置动作池随机抽取一个动作展示 + 糖梅溜溜笛音效（严格守卫非待机/不可交互状态，允许连续投喂刷新展示且可随时被交互打断）
         bus.on('pet:feed_happy', (payload) => {
-          if (!this.isPetInteractive() || this._state !== 'idle') return;
+          if (!this.isPetInteractive() || (this._state !== 'idle' && this._state !== 'happy')) return;
           const ts = payload && Number.isFinite(payload.timestamp) ? payload.timestamp : this._now();
           this._recordGesture('pet:feed_happy', payload);
           this._startHappy(ts);
@@ -883,21 +963,27 @@
     // ======================== 招式与 M4/M5.1 演出启动 ========================
 
     _startHappy(timestamp) {
+      const actionId = this._pickIdleActionId(this._lastFeedHappyActionId);
+      this._lastFeedHappyActionId = actionId;
+      const flipX = this._rand01() < 0.5;
+      const durationMs = this._idleActions.feed_happy_duration_ms;
+
       this._introDescendActive = false;
       this._petVisible = true;
       this._extraLiftPx = 0;
       this._facingFlipX = false;
       this._movingUp = false;
+      this._clearMicroExpression();
       this._skillRuntime = {
         kind: 'happy',
-        animName: HAPPY_ANIM_CONFIG.animName,
+        actionId,
+        animName: 'Idle',
         elapsedMs: 0,
-        durationMs: HAPPY_ANIM_CONFIG.durationMs,
-        startFrame: HAPPY_ANIM_CONFIG.startFrame,
-        endFrame: HAPPY_ANIM_CONFIG.settleEndFrame,
+        durationMs,
+        flipX,
       };
-      this._setAnimation(HAPPY_ANIM_CONFIG.animName, HAPPY_ANIM_CONFIG.startFrame);
-      this._emitAudio(HAPPY_ANIM_CONFIG.sfxName, timestamp);
+      this._setAnimation('Idle', 0);
+      this._emitAudio(this._idleActions.feed_happy_sfx, timestamp);
       this._transition('happy', timestamp);
     }
 
@@ -1407,15 +1493,13 @@
           } else {
             this._microCooldownMs -= safeDtMs;
             if (this._microCooldownMs <= 0) {
-              const idx = Math.min(
-                MICRO_EXPRESSION_IDS.length - 1,
-                Math.floor(this._rand01() * MICRO_EXPRESSION_IDS.length)
-              );
+              const actionId = this._pickIdleActionId(this._lastIdleActionId);
+              this._lastIdleActionId = actionId;
               const durationMs =
-                MICRO_DURATION_MIN_MS +
-                this._rand01() * (MICRO_DURATION_MAX_MS - MICRO_DURATION_MIN_MS);
+                this._idleActions.duration_min_ms +
+                this._rand01() * (this._idleActions.duration_max_ms - this._idleActions.duration_min_ms);
               this._microExpression = {
-                id: MICRO_EXPRESSION_IDS[idx],
+                id: actionId,
                 elapsedMs: 0,
                 durationMs,
                 flipX: this._rand01() < 0.5,
@@ -1444,34 +1528,12 @@
       }
     }
 
-    _updateHappy(runtime, dtMs, _tickDelta, now) {
+    _updateHappy(runtime, dtMs, tickDelta, now) {
       runtime.elapsedMs += dtMs;
-      const progress = Math.min(1, runtime.elapsedMs / runtime.durationMs);
-      const totalTicks = (runtime.elapsedMs / 1000) * this._getFps();
-
-      const waveStart = HAPPY_ANIM_CONFIG.waveStartFrame;
-      const waveEnd = HAPPY_ANIM_CONFIG.waveEndFrame;
-      const settleEnd = HAPPY_ANIM_CONFIG.settleEndFrame;
-      const waveSpan = waveEnd - waveStart + 1;
-
-      let mappedTick;
-      if (totalTicks <= waveEnd) {
-        mappedTick = totalTicks;
-      } else if (totalTicks <= waveEnd + waveSpan) {
-        mappedTick = waveStart + (totalTicks - waveEnd - 1);
-      } else {
-        const tailStartMs = ((waveEnd + waveSpan) / this._getFps()) * 1000;
-        const tailProgress = Math.min(
-          1,
-          Math.max(0, (runtime.elapsedMs - tailStartMs) / Math.max(1, runtime.durationMs - tailStartMs))
-        );
-        mappedTick = waveEnd + 1 + tailProgress * (settleEnd - (waveEnd + 1));
-      }
-
-      this._animName = HAPPY_ANIM_CONFIG.animName;
-      this._animTick = Math.max(HAPPY_ANIM_CONFIG.startFrame, Math.min(settleEnd, mappedTick));
-      // 轻微原地欢快弹跳（3 次柔和轻跳，结束自然归零，绝不起飞离开）
-      this._extraLiftPx = Math.abs(Math.sin(progress * Math.PI * 3)) * HAPPY_ANIM_CONFIG.hopHeightPx * (1 - progress * 0.25);
+      const idleTicks = this._getAnimDurationTicks('Idle');
+      this._animName = 'Idle';
+      this._animTick = (this._animTick + tickDelta) % idleTicks;
+      this._extraLiftPx = 0;
 
       if (runtime.elapsedMs >= runtime.durationMs) {
         this._clearSkillRuntime();
@@ -1871,7 +1933,40 @@
       return this._skills;
     }
 
+    getIdleActionsConfig() {
+      return this._idleActions;
+    }
+
+    getIdleActionCooldownMs() {
+      return this._microCooldownMs;
+    }
+
+    getHappyInfo() {
+      if (this._skillRuntime && this._skillRuntime.kind === 'happy') {
+        return {
+          actionId: this._skillRuntime.actionId,
+          animName: this._skillRuntime.animName,
+          elapsedMs: this._skillRuntime.elapsedMs,
+          durationMs: this._skillRuntime.durationMs,
+          flipX: this._skillRuntime.flipX,
+        };
+      }
+      return null;
+    }
+
+    getLastFeedHappyActionId() {
+      return this._lastFeedHappyActionId;
+    }
+
     getMicroExpression() {
+      if (this._skillRuntime && this._skillRuntime.kind === 'happy') {
+        return {
+          id: this._skillRuntime.actionId,
+          elapsedMs: this._skillRuntime.elapsedMs,
+          durationMs: this._skillRuntime.durationMs,
+          flipX: this._skillRuntime.flipX,
+        };
+      }
       if (!this._microExpression) return null;
       return {
         id: this._microExpression.id,
@@ -1971,11 +2066,17 @@
     DEFAULT_SKILLS_CONFIG,
     DEFAULT_EGG_CONFIG,
     DEFAULT_POMODORO_ALERT_CONFIG,
+    DEFAULT_IDLE_ACTIONS_CONFIG,
     HAPPY_ANIM_CONFIG,
     normalizeSkillsConfig,
     normalizeEggConfig,
+    normalizeIdleActionsConfig,
     FALLBACK_ANIM_TICKS,
     MAX_STEP_DT_MS,
     MICRO_EXPRESSION_IDS,
+    MICRO_WAIT_MIN_MS,
+    MICRO_WAIT_MAX_MS,
+    MICRO_DURATION_MIN_MS,
+    MICRO_DURATION_MAX_MS,
   };
 });

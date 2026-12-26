@@ -127,6 +127,18 @@ test('data/skills.json 初始参数完整：180 硬上限、水迹 3 秒、三�
   assert.equal(bounce.wall_bounce, true);
   assert.equal(bounce.stop_on_single_click, true);
   assert.ok(bounce.spray_count > 0 && bounce.spray_speed_px_s > 0 && bounce.spray_cone_deg > 0);
+
+  const { DEFAULT_IDLE_ACTIONS_CONFIG, MICRO_EXPRESSION_IDS } = require('../src/pet/state_machine.js');
+  assert.ok(skills.idle_actions && typeof skills.idle_actions === 'object', 'idle_actions config missing');
+  assert.deepEqual(skills.idle_actions.pool, [...MICRO_EXPRESSION_IDS]);
+  assert.equal(skills.idle_actions.wait_min_ms, 270000);
+  assert.equal(skills.idle_actions.wait_max_ms, 330000);
+  assert.equal(skills.idle_actions.wait_min_ms, DEFAULT_IDLE_ACTIONS_CONFIG.wait_min_ms);
+  assert.equal(skills.idle_actions.wait_max_ms, DEFAULT_IDLE_ACTIONS_CONFIG.wait_max_ms);
+  assert.equal(skills.idle_actions.duration_min_ms, DEFAULT_IDLE_ACTIONS_CONFIG.duration_min_ms);
+  assert.equal(skills.idle_actions.duration_max_ms, DEFAULT_IDLE_ACTIONS_CONFIG.duration_max_ms);
+  assert.equal(skills.idle_actions.feed_happy_duration_ms, DEFAULT_IDLE_ACTIONS_CONFIG.feed_happy_duration_ms);
+  assert.equal(skills.idle_actions.feed_happy_sfx, 'flute');
 });
 
 test('skills.json 中引用的触发事件均在冻结事件清单内', () => {

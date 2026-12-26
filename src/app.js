@@ -628,6 +628,7 @@
     const fluteConfig = skillsFile && typeof skillsFile === 'object' ? skillsFile.flute : null;
     const coinsConfig = skillsFile && typeof skillsFile === 'object' ? skillsFile.coins : null;
     const economyConfig = skillsFile && typeof skillsFile === 'object' ? skillsFile.economy : null;
+    const idleActionsConfig = skillsFile && typeof skillsFile === 'object' ? skillsFile.idle_actions : null;
 
     const eventBus = ns.eventBus;
     const hasSprite =
@@ -914,6 +915,7 @@
       eggConfig,
       pomodoroConfig,
       fluteConfig,
+      idleActionsConfig,
       anm2Data: spriteLoader.babyPlumAnm2,
       enableSkills: true,
       getAnchor: () => ({ x: anchor.x, y: anchor.y }),
@@ -2036,6 +2038,17 @@
     }
 
     window.addEventListener('beforeunload', destroy);
+
+    // 暴露轻量只读状态查询（便于端到端核验静置计时与喂食随机展示闭环）
+    ns.petInspect = {
+      getState: () => stateMachine.getState(),
+      getStateLabel: () => stateMachine.getStateLabel(),
+      getHappyInfo: () => stateMachine.getHappyInfo(),
+      getLastFeedHappyActionId: () => stateMachine.getLastFeedHappyActionId(),
+      getAnimationState: () => stateMachine.getAnimationState(),
+      getIdleActionCooldownMs: () => stateMachine.getIdleActionCooldownMs(),
+      getIdleActionsConfig: () => stateMachine.getIdleActionsConfig(),
+    };
 
     return {
       destroy,
