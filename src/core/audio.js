@@ -389,7 +389,7 @@
       }
     }
 
-    _playDecodedBuffer(name) {
+    _playDecodedBuffer(name, volumeScale = 1) {
       const buffer = this._decodedBuffers.get(name);
       const ctx = this._audioCtx;
       if (!buffer || !ctx || typeof ctx.createBufferSource !== 'function') return false;
@@ -402,7 +402,18 @@
         const source = ctx.createBufferSource();
         source.buffer = buffer;
         const target = this._masterGain || ctx.destination;
-        if (target && typeof source.connect === 'function') {
+        const safeScale =
+          typeof volumeScale === 'number' && Number.isFinite(volumeScale)
+            ? Math.min(1, Math.max(0, volumeScale))
+            : 1;
+        if (safeScale < 1 && target && typeof ctx.createGain === 'function' && typeof source.connect === 'function') {
+          const localGain = ctx.createGain();
+          if (localGain && localGain.gain) {
+            localGain.gain.value = safeScale;
+          }
+          source.connect(localGain);
+          localGain.connect(target);
+        } else if (target && typeof source.connect === 'function') {
           source.connect(target);
         }
         this._activeSources.add(source);
@@ -420,15 +431,21 @@
      * 播放音效。加载 / 播放路径的任何同步失败都静默返回 false，绝不抛出异常。
      * 成功调用实例的 play() 即返回 true；其返回的 rejected Promise 会在内部吞掉。
      * @param {string} name
+     * @param {{ volumeScale?: number }} [options]
      * @returns {boolean} 是否成功发起播放
      */
-    play(name) {
+    play(name, options = null) {
       const gain = this.getGain();
-      if (this._muted || gain <= 0) return false;
+      const volumeScale =
+        options && typeof options === 'object' && typeof options.volumeScale === 'number' && Number.isFinite(options.volumeScale)
+          ? Math.min(1, Math.max(0, options.volumeScale))
+          : 1;
+      const effectiveGain = Math.min(1, Math.max(0, gain * volumeScale));
+      if (this._muted || effectiveGain <= 0) return false;
 
       // 1. 优先走预解码 Web Audio Buffer（并发叠音零延迟）
       if (this._decodedBuffers.has(name)) {
-        if (this._playDecodedBuffer(name)) return true;
+        if (this._playDecodedBuffer(name, volumeScale)) return true;
       }
 
       if (!this._files.has(name)) return false;
@@ -443,7 +460,7 @@
         if (!instance || typeof instance.play !== 'function') return false;
 
         try {
-          if ('volume' in instance) instance.volume = gain;
+          if ('volume' in instance) instance.volume = effectiveGain;
         } catch (_volErr) {
           /* 忽略只读 volume */
         }

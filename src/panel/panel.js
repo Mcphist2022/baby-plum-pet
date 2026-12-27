@@ -110,6 +110,44 @@
     };
   }
 
+  const IMPORT_STAGE_LABELS = Object.freeze({
+    detecting: '探测中...',
+    extracting: '解包中...',
+    copying: '提取素材...',
+    rebuilding: '生成图集...',
+    cleaning: '清理临时文件...',
+    done: '导入完成，正在重启...',
+  });
+
+  function resolveImportActionUi(importState) {
+    const imp = importState && typeof importState === 'object' ? importState : {};
+    const status = typeof imp.status === 'string' ? imp.status : 'idle';
+    const running = Boolean(imp.running);
+    const assetsMissing = Boolean(imp.assetsMissing);
+
+    if (running || IMPORT_STAGE_LABELS[status]) {
+      const label =
+        typeof imp.message === 'string' && imp.message.trim().length > 0
+          ? imp.message.trim()
+          : IMPORT_STAGE_LABELS[status] || '导入中...';
+      return {
+        label,
+        color: status === 'done' ? PANEL_INK.updateRed : PANEL_INK.accent,
+        disabled: true,
+        showMissingDot: false,
+        ariaLabel: label,
+      };
+    }
+
+    return {
+      label: '导入素材',
+      color: assetsMissing ? PANEL_INK.accent : PANEL_INK.primary,
+      disabled: false,
+      showMissingDot: assetsMissing,
+      ariaLabel: assetsMissing ? '导入正版《以撒的结合》素材（当前缺少外置素材）' : '导入正版《以撒的结合》素材',
+    };
+  }
+
   const STATE_BADGE_MAP = Object.freeze({
     IDLE: '待机中',
     DRAGGING: '拖拽中',
@@ -555,17 +593,28 @@
     // 系统设置
     const muteSwitchBtn = document.getElementById('toggle-mute');
     const bmToggleMute = document.getElementById('bm-toggle-mute');
+    const autoStartSwitchBtn = document.getElementById('toggle-autostart');
+    const bmToggleAutoStart = document.getElementById('bm-toggle-autostart');
     const adjustorCanvas = document.getElementById('sfx-volume-adjustor');
     const bmSfxVolume = document.getElementById('bm-sfx-volume');
     const tearsSwitchBtn = document.getElementById('toggle-tears');
     const bmToggleTears = document.getElementById('bm-toggle-tears');
     const coinDropSwitchBtn = document.getElementById('toggle-coin-drop');
     const bmToggleCoinDrop = document.getElementById('bm-toggle-coin-drop');
+    const startupFluteSwitchBtn = document.getElementById('toggle-startup-flute');
+    const bmToggleStartupFlute = document.getElementById('bm-toggle-startup-flute');
+    const hourlyChimeSwitchBtn = document.getElementById('toggle-hourly-chime');
+    const bmToggleHourlyChime = document.getElementById('bm-toggle-hourly-chime');
+    const sedentarySwitchBtn = document.getElementById('toggle-sedentary-reminder');
+    const bmToggleSedentary = document.getElementById('bm-toggle-sedentary-reminder');
     const hudSwitchBtn = document.getElementById('toggle-hud');
     const bmToggleHud = document.getElementById('bm-toggle-hud');
     const settingsUpdateDotEl = document.getElementById('settings-update-dot');
     const updateActionBtn = document.getElementById('btn-update-action');
     const bmUpdateAction = document.getElementById('bm-update-action');
+    const importAssetsBtn = document.getElementById('btn-import-assets');
+    const bmImportAssets = document.getElementById('bm-import-assets');
+    const importAssetsDotEl = document.getElementById('import-assets-dot');
     const bmAppVersion = document.getElementById('bm-app-version');
     const safeQuitBtn = document.getElementById('btn-safe-quit');
 
@@ -661,6 +710,10 @@
       sfxVolume: 3,
       tearsEnabled: true,
       coinDropEnabled: true,
+      autoStart: true,
+      startupFluteEnabled: true,
+      hourlyChimeEnabled: true,
+      sedentaryReminderEnabled: true,
       disabled_interactive_ids: [],
       economy: {
         coins: 0,
@@ -709,16 +762,23 @@
       isSpared: false,
       fluteVisible: false,
       petInteractive: true,
-      version: '1.0.0',
+      version: '1.0.1',
       updateState: {
         status: 'idle',
-        currentVersion: '1.0.0',
+        currentVersion: '1.0.1',
         latestVersion: null,
         hasUpdate: false,
         percent: 0,
         releaseUrl: 'https://github.com/Mcphist2022/baby-plum-pet/releases/latest',
         canAutoInstall: false,
         errorCode: null,
+      },
+      importState: {
+        status: 'idle',
+        running: false,
+        message: '',
+        error: '',
+        assetsMissing: false,
       },
       pomodoro: {
         running: false,
@@ -1176,13 +1236,13 @@
       });
     }
 
-    function applyBareToggleUi(btn, canvasEl, isOn, seedKey) {
+    function applyBareToggleUi(btn, canvasEl, isOn, seedKey, scale = 0.78) {
       if (!btn) return;
       const on = Boolean(isOn);
       btn.classList.toggle('on', on);
       btn.setAttribute('aria-checked', String(on));
       paintBmText(canvasEl, on ? '开' : '关', {
-        scale: 0.9,
+        scale,
         color: on ? PANEL_INK.primary : PANEL_INK.mutedOff,
         jitter: 'handwritten',
         seed: `${seedKey}:${on ? 'on' : 'off'}`,
@@ -1253,10 +1313,34 @@
         updateActionBtn.title = ui.ariaLabel;
       }
       paintBmText(bmUpdateAction, ui.label, {
-        scale: 0.72,
+        scale: 0.64,
         color: ui.color,
         jitter: 'handwritten',
         seed: `update-action:${curStatus}:${ui.label}`,
+      });
+    }
+
+    let lastImportBtnText = '导入素材';
+
+    function renderImportUi() {
+      const imp = state.importState && typeof state.importState === 'object' ? state.importState : {};
+      const ui = resolveImportActionUi(imp);
+      lastImportBtnText = ui.label;
+
+      if (importAssetsDotEl) {
+        importAssetsDotEl.classList.toggle('hidden', !ui.showMissingDot);
+      }
+      if (importAssetsBtn) {
+        importAssetsBtn.disabled = Boolean(ui.disabled);
+        importAssetsBtn.setAttribute('aria-label', ui.ariaLabel);
+        importAssetsBtn.title = ui.ariaLabel;
+      }
+      const scale = ui.label.length > 6 ? 0.54 : 0.64;
+      paintBmText(bmImportAssets, ui.label, {
+        scale,
+        color: ui.color,
+        jitter: 'handwritten',
+        seed: `import-action:${imp.status || 'idle'}:${ui.label}`,
       });
     }
 
@@ -1526,11 +1610,31 @@
 
       // 系统设置
       applyBareToggleUi(muteSwitchBtn, bmToggleMute, Boolean(state.muted), 'mute');
+      applyBareToggleUi(autoStartSwitchBtn, bmToggleAutoStart, state.autoStart !== false, 'autostart');
       renderVolumeAdjustor(normalizedVol);
       applyBareToggleUi(tearsSwitchBtn, bmToggleTears, state.tearsEnabled !== false, 'tears');
       applyBareToggleUi(coinDropSwitchBtn, bmToggleCoinDrop, state.coinDropEnabled !== false, 'coin-drop');
+      applyBareToggleUi(
+        startupFluteSwitchBtn,
+        bmToggleStartupFlute,
+        state.startupFluteEnabled !== false,
+        'startup-flute'
+      );
+      applyBareToggleUi(
+        hourlyChimeSwitchBtn,
+        bmToggleHourlyChime,
+        state.hourlyChimeEnabled !== false,
+        'hourly-chime'
+      );
+      applyBareToggleUi(
+        sedentarySwitchBtn,
+        bmToggleSedentary,
+        state.sedentaryReminderEnabled !== false,
+        'sedentary-reminder'
+      );
       applyBareToggleUi(hudSwitchBtn, bmToggleHud, Boolean(state.hudVisible), 'hud');
       renderUpdateUi();
+      renderImportUi();
 
       paintBmText(bmAppVersion, `版本 v${state.version || '0.1.0'}`, {
         scale: 0.58,
@@ -3575,6 +3679,52 @@
       });
     }
 
+    if (autoStartSwitchBtn) {
+      autoStartSwitchBtn.addEventListener('click', () => {
+        playUiSfx('beep');
+        const nextAutoStart = !(state.autoStart !== false);
+        state.autoStart = nextAutoStart;
+        applyBareToggleUi(autoStartSwitchBtn, bmToggleAutoStart, nextAutoStart, 'autostart');
+        if (bridge) {
+          if (typeof bridge.setAutoStart === 'function') {
+            bridge.setAutoStart(nextAutoStart).catch(() => {});
+          } else {
+            bridge.sendCommand('autostart:set', nextAutoStart);
+          }
+        }
+      });
+    }
+
+    if (startupFluteSwitchBtn) {
+      startupFluteSwitchBtn.addEventListener('click', () => {
+        playUiSfx('beep');
+        const nextVal = !(state.startupFluteEnabled !== false);
+        state.startupFluteEnabled = nextVal;
+        applyBareToggleUi(startupFluteSwitchBtn, bmToggleStartupFlute, nextVal, 'startup-flute');
+        if (bridge) bridge.sendCommand('startup-flute:set', nextVal);
+      });
+    }
+
+    if (hourlyChimeSwitchBtn) {
+      hourlyChimeSwitchBtn.addEventListener('click', () => {
+        playUiSfx('beep');
+        const nextVal = !(state.hourlyChimeEnabled !== false);
+        state.hourlyChimeEnabled = nextVal;
+        applyBareToggleUi(hourlyChimeSwitchBtn, bmToggleHourlyChime, nextVal, 'hourly-chime');
+        if (bridge) bridge.sendCommand('hourly-chime:set', nextVal);
+      });
+    }
+
+    if (sedentarySwitchBtn) {
+      sedentarySwitchBtn.addEventListener('click', () => {
+        playUiSfx('beep');
+        const nextVal = !(state.sedentaryReminderEnabled !== false);
+        state.sedentaryReminderEnabled = nextVal;
+        applyBareToggleUi(sedentarySwitchBtn, bmToggleSedentary, nextVal, 'sedentary-reminder');
+        if (bridge) bridge.sendCommand('sedentary-reminder:set', nextVal);
+      });
+    }
+
     // 原版 11 帧 Adjustor1 点击/拖拽/键盘调节 0–10 档
     if (adjustorCanvas) {
       let draggingAdjustor = false;
@@ -3708,6 +3858,38 @@
       });
     }
 
+    if (importAssetsBtn) {
+      importAssetsBtn.addEventListener('click', () => {
+        if (importAssetsBtn.disabled || !bridge || typeof bridge.startAssetImport !== 'function') return;
+        const imp = state.importState && typeof state.importState === 'object' ? state.importState : {};
+        if (imp.running) return;
+        playUiSfx('beep');
+        state.importState = Object.assign({}, imp, {
+          status: 'detecting',
+          running: true,
+          message: IMPORT_STAGE_LABELS.detecting,
+          error: '',
+        });
+        renderImportUi();
+        bridge
+          .startAssetImport()
+          .then((res) => {
+            if (res && res.state && typeof res.state === 'object') {
+              state.importState = Object.assign({}, state.importState, res.state);
+              renderImportUi();
+            }
+          })
+          .catch(() => {
+            state.importState = Object.assign({}, state.importState, {
+              status: 'idle',
+              running: false,
+              message: '',
+            });
+            renderImportUi();
+          });
+      });
+    }
+
     if (safeQuitBtn) {
       safeQuitBtn.addEventListener('click', () => {
         playUiSfx('beep');
@@ -3732,11 +3914,32 @@
       getBmFontStatus: () => (bmfont ? bmfont.getStatus() : null),
       getActiveTab: () => activeTabId,
       switchTab,
+      getSettingsState: () => ({
+        muted: Boolean(state.muted),
+        sfxVolume: state.sfxVolume,
+        tearsEnabled: state.tearsEnabled !== false,
+        coinDropEnabled: state.coinDropEnabled !== false,
+        autoStart: state.autoStart !== false,
+        startupFluteEnabled: state.startupFluteEnabled !== false,
+        hourlyChimeEnabled: state.hourlyChimeEnabled !== false,
+        sedentaryReminderEnabled: state.sedentaryReminderEnabled !== false,
+        hudVisible: Boolean(state.hudVisible),
+      }),
+      setAutoStart: (enabled) =>
+        bridge && typeof bridge.setAutoStart === 'function'
+          ? bridge.setAutoStart(Boolean(enabled))
+          : Promise.resolve(null),
       getUpdateState: () => Object.assign({}, state.updateState),
       getUpdateUi: () => ({
         dotVisible: settingsUpdateDotEl ? !settingsUpdateDotEl.classList.contains('hidden') : false,
         buttonText: lastUpdateBtnText,
         buttonDisabled: updateActionBtn ? Boolean(updateActionBtn.disabled) : false,
+      }),
+      getImportState: () => Object.assign({}, state.importState),
+      getImportUi: () => ({
+        dotVisible: importAssetsDotEl ? !importAssetsDotEl.classList.contains('hidden') : false,
+        buttonText: lastImportBtnText,
+        buttonDisabled: importAssetsBtn ? Boolean(importAssetsBtn.disabled) : false,
       }),
       checkForUpdates: () =>
         bridge && typeof bridge.checkForUpdates === 'function' ? bridge.checkForUpdates() : Promise.resolve(null),
@@ -3819,6 +4022,7 @@
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       resolveUpdateActionUi,
+      resolveImportActionUi,
     };
   }
 

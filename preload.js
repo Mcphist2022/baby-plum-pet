@@ -63,6 +63,12 @@ const CHANNELS = Object.freeze({
   BASEMENT_TRIGGER_DICE: 'baby-plum:basement-trigger-dice',
   BASEMENT_CLOSE_DICE: 'baby-plum:basement-close-dice',
   BASEMENT_QUERY_COLLECTION: 'baby-plum:basement-query-collection',
+  SET_AUTO_START: 'baby-plum:set-auto-start',
+  GET_STARTUP_STATE: 'baby-plum:get-startup-state',
+  MAIN_WINDOW_SHOWN: 'baby-plum:main-window-shown',
+  CONSUME_STARTUP_FLUTE: 'baby-plum:consume-startup-flute',
+  REMINDER_HOURLY: 'baby-plum:reminder-hourly',
+  REMINDER_SEDENTARY: 'baby-plum:reminder-sedentary',
 });
 
 /**
@@ -173,6 +179,18 @@ const babyPlumApi = Object.freeze({
     }
     if (typeof patch.coin_drop_enabled === 'boolean') {
       safePatch.coin_drop_enabled = patch.coin_drop_enabled;
+    }
+    if (typeof patch.autoStart === 'boolean') {
+      safePatch.autoStart = patch.autoStart;
+    }
+    if (typeof patch.startupFluteEnabled === 'boolean') {
+      safePatch.startupFluteEnabled = patch.startupFluteEnabled;
+    }
+    if (typeof patch.hourlyChimeEnabled === 'boolean') {
+      safePatch.hourlyChimeEnabled = patch.hourlyChimeEnabled;
+    }
+    if (typeof patch.sedentaryReminderEnabled === 'boolean') {
+      safePatch.sedentaryReminderEnabled = patch.sedentaryReminderEnabled;
     }
     if (typeof patch.skin === 'string' && VALID_SKINS.includes(patch.skin)) {
       safePatch.skin = patch.skin;
@@ -477,6 +495,41 @@ const babyPlumApi = Object.freeze({
    */
   onParchmentClose(callback) {
     return subscribe(CHANNELS.PARCHMENT_CLOSE, callback);
+  },
+
+  /**
+   * 获取主进程启动窗口显示状态与启动音效一次性消费状态。
+   */
+  getStartupState() {
+    return ipcRenderer.invoke(CHANNELS.GET_STARTUP_STATE);
+  },
+
+  /**
+   * 原子申请本进程唯一的启动溜溜笛播放权（每进程最多允许 1 次）。
+   */
+  consumeStartupFlute() {
+    return ipcRenderer.invoke(CHANNELS.CONSUME_STARTUP_FLUTE);
+  },
+
+  /**
+   * 监听主窗口首次现身桌面通知（用于 --autostart 2500ms 错峰后触发启动音效）。
+   */
+  onMainWindowShown(callback) {
+    return subscribe(CHANNELS.MAIN_WINDOW_SHOWN, callback);
+  },
+
+  /**
+   * 监听主进程派发的整点报时轻提醒。
+   */
+  onReminderHourly(callback) {
+    return subscribe(CHANNELS.REMINDER_HOURLY, callback);
+  },
+
+  /**
+   * 监听主进程派发的 2~3 小时随机久坐轻提醒。
+   */
+  onReminderSedentary(callback) {
+    return subscribe(CHANNELS.REMINDER_SEDENTARY, callback);
   },
 
   /**

@@ -41,6 +41,9 @@ const PANEL_CHANNELS = Object.freeze({
   UPDATE_GET_STATE: 'baby-plum:update-get-state',
   UPDATE_CHECK: 'baby-plum:update-check',
   UPDATE_ACTION: 'baby-plum:update-action',
+  IMPORT_GET_STATE: 'baby-plum:import-get-state',
+  IMPORT_START: 'baby-plum:import-start',
+  SET_AUTO_START: 'baby-plum:set-auto-start',
 });
 
 const ALLOWED_COMMANDS = new Set([
@@ -51,6 +54,10 @@ const ALLOWED_COMMANDS = new Set([
   'volume:set',
   'tears:set',
   'coin-drop:set',
+  'autostart:set',
+  'startup-flute:set',
+  'hourly-chime:set',
+  'sedentary-reminder:set',
   'care:checkin',
   'care:supply',
   'pomodoro:start',
@@ -215,6 +222,18 @@ const babyPlumPanelApi = Object.freeze({
 
   triggerUpdateAction() {
     return ipcRenderer.invoke(PANEL_CHANNELS.UPDATE_ACTION);
+  },
+
+  getImportState() {
+    return ipcRenderer.invoke(PANEL_CHANNELS.IMPORT_GET_STATE);
+  },
+
+  startAssetImport() {
+    return ipcRenderer.invoke(PANEL_CHANNELS.IMPORT_START);
+  },
+
+  setAutoStart(enabled) {
+    return ipcRenderer.invoke(PANEL_CHANNELS.SET_AUTO_START, Boolean(enabled));
   },
 });
 

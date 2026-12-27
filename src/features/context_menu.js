@@ -151,6 +151,33 @@
           return true;
         }
 
+        case 'reminder:startupFluteEnabled': {
+          this._eventBus.emit('reminder:config_sync', {
+            key: 'startupFluteEnabled',
+            value: Boolean(value),
+            timestamp: ts,
+          });
+          return true;
+        }
+
+        case 'reminder:hourlyChimeEnabled': {
+          this._eventBus.emit('reminder:config_sync', {
+            key: 'hourlyChimeEnabled',
+            value: Boolean(value),
+            timestamp: ts,
+          });
+          return true;
+        }
+
+        case 'reminder:sedentaryReminderEnabled': {
+          this._eventBus.emit('reminder:config_sync', {
+            key: 'sedentaryReminderEnabled',
+            value: Boolean(value),
+            timestamp: ts,
+          });
+          return true;
+        }
+
         case 'pomodoro:start': {
           if (typeof value !== 'string' || !VALID_POMODORO_MODES.has(value)) return false;
           this._eventBus.emit('pomodoro:start', { mode: value, timestamp: ts });

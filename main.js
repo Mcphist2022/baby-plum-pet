@@ -28,6 +28,7 @@ const {
   BrowserWindow,
   Menu,
   Tray,
+  dialog,
   globalShortcut,
   ipcMain,
   nativeImage,
@@ -45,6 +46,7 @@ if (app && app.commandLine && typeof app.commandLine.appendSwitch === 'function'
   app.commandLine.appendSwitch('disable-renderer-backgrounding');
   app.commandLine.appendSwitch('disable-background-timer-throttling');
   app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+  app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 }
 
 /**
@@ -69,7 +71,10 @@ function configureIsolatedUserDataPath(appApi = app, env = process.env) {
 
 const { Storage, DEFAULT_CONFIG, createFileAdapter } = require('./src/core/storage.js');
 const assetPaths = require('./src/core/asset_paths.js');
+const isaacManifest = require('./src/core/isaac_asset_manifest.js');
+const isaacImporter = require('./src/core/isaac_importer.js');
 const { DEFAULT_SFX_VOLUME, normalizeSfxVolume } = require('./src/core/audio.js');
+const remindersCore = require('./src/core/reminders.js');
 const economyCore = require('./src/core/economy.js');
 const itemCatalogCore = require('./src/core/item_catalog.js');
 const basementCore = require('./src/core/basement.js');
@@ -132,6 +137,14 @@ const CHANNELS = Object.freeze({
   UPDATE_GET_STATE: 'baby-plum:update-get-state',
   UPDATE_CHECK: 'baby-plum:update-check',
   UPDATE_ACTION: 'baby-plum:update-action',
+  IMPORT_GET_STATE: 'baby-plum:import-get-state',
+  IMPORT_START: 'baby-plum:import-start',
+  SET_AUTO_START: 'baby-plum:set-auto-start',
+  GET_STARTUP_STATE: 'baby-plum:get-startup-state',
+  MAIN_WINDOW_SHOWN: 'baby-plum:main-window-shown',
+  CONSUME_STARTUP_FLUTE: 'baby-plum:consume-startup-flute',
+  REMINDER_HOURLY: 'baby-plum:reminder-hourly',
+  REMINDER_SEDENTARY: 'baby-plum:reminder-sedentary',
 });
 
 const PANEL_WIDTH = 496;
@@ -240,13 +253,21 @@ let win32GetAsyncKeyState = undefined;
 let win32AsyncKeyLastFailAt = 0;
 let win32WindowStyleApi = undefined;
 let win32UipiApi = undefined;
+let win32Shell32 = undefined;
+let win32QueryUserNotificationState = undefined;
 let isContextMenuOpen = false;
 let isPanelOpen = false;
 let panelShownAt = 0;
 let isTraySpared = false;
 let isTrayMuted = false;
+let isTrayAutoStart = true;
 let currentTraySkin = 'classic';
 let isQuitting = false;
+let isMainWindowShown = false;
+let startupFluteConsumed = false;
+let autoStartDelayTimer = null;
+let reminderTimer = null;
+let reminderScheduler = null;
 let displayListenerAttached = false;
 let powerListenersAttached = false;
 let rendererRecoveryTimestamps = [];
@@ -264,6 +285,14 @@ let latestPanelState = null;
 let latestCareNotice = null;
 let updateService = null;
 let unsubscribeUpdateService = null;
+let cachedAssetsStatus = null;
+let importState = {
+  status: 'idle',
+  running: false,
+  message: '',
+  error: '',
+  assetsMissing: false,
+};
 
 function readPackageVersion() {
   try {
@@ -293,13 +322,22 @@ function resolveExternalRawBaseDir(deps = null) {
 }
 
 function getRawAssetResolveOptions(deps = null) {
-  const resourcesPath =
-    deps && 'resourcesPath' in deps
-      ? deps.resourcesPath
-      : typeof process.resourcesPath === 'string' && process.resourcesPath.length > 0
-      ? process.resourcesPath
-      : null;
-  const appRootDir = deps && typeof deps.appRootDir === 'string' ? deps.appRootDir : __dirname;
+  const env = deps && deps.env ? deps.env : process.env;
+  const disableRepoFallback = Boolean(
+    env && String(env.BABY_PLUM_DISABLE_REPO_RAW_FALLBACK || '').trim() === '1'
+  );
+  const resourcesPath = disableRepoFallback
+    ? null
+    : deps && 'resourcesPath' in deps
+    ? deps.resourcesPath
+    : typeof process.resourcesPath === 'string' && process.resourcesPath.length > 0
+    ? process.resourcesPath
+    : null;
+  const appRootDir = disableRepoFallback
+    ? null
+    : deps && typeof deps.appRootDir === 'string'
+    ? deps.appRootDir
+    : __dirname;
   return {
     userDataDir: resolveExternalRawBaseDir(deps),
     resourcesPath,
@@ -726,6 +764,13 @@ function sanitizeBusinessConfig(cfg) {
   const safeSfxVolume = normalizeSfxVolume(cfg && cfg.sfx_volume, DEFAULT_SFX_VOLUME);
   const safeTearsEnabled = cfg && typeof cfg.tears_enabled === 'boolean' ? cfg.tears_enabled : true;
   const safeCoinDropEnabled = cfg && typeof cfg.coin_drop_enabled === 'boolean' ? cfg.coin_drop_enabled : true;
+  const safeAutoStart = cfg && typeof cfg.autoStart === 'boolean' ? cfg.autoStart : true;
+  const safeStartupFluteEnabled =
+    cfg && typeof cfg.startupFluteEnabled === 'boolean' ? cfg.startupFluteEnabled : true;
+  const safeHourlyChimeEnabled =
+    cfg && typeof cfg.hourlyChimeEnabled === 'boolean' ? cfg.hourlyChimeEnabled : true;
+  const safeSedentaryReminderEnabled =
+    cfg && typeof cfg.sedentaryReminderEnabled === 'boolean' ? cfg.sedentaryReminderEnabled : true;
   const safeSkin = cfg && typeof cfg.skin === 'string' && VALID_SKINS.includes(cfg.skin) ? cfg.skin : 'classic';
   const safeDisabledInteractiveIds = sanitizeDisabledInteractiveIds(cfg && cfg.disabled_interactive_ids);
   const safeBasement = basementCore.sanitizeBasementState(cfg && cfg.basement);
@@ -756,6 +801,10 @@ function sanitizeBusinessConfig(cfg) {
     sfx_volume: safeSfxVolume,
     tears_enabled: safeTearsEnabled,
     coin_drop_enabled: safeCoinDropEnabled,
+    autoStart: safeAutoStart,
+    startupFluteEnabled: safeStartupFluteEnabled,
+    hourlyChimeEnabled: safeHourlyChimeEnabled,
+    sedentaryReminderEnabled: safeSedentaryReminderEnabled,
     position: safePosition,
     skin: safeSkin,
     disabled_interactive_ids: safeDisabledInteractiveIds,
@@ -779,8 +828,20 @@ function ensureConfigStorage() {
 function loadUserConfig() {
   const storage = ensureConfigStorage();
   let hadPersistedFile = true;
+  let missingAutoStartField = false;
   try {
-    hadPersistedFile = storage.adapter.read(storage.key) !== null;
+    const rawText = storage.adapter.read(storage.key);
+    hadPersistedFile = rawText !== null;
+    if (hadPersistedFile && typeof rawText === 'string') {
+      try {
+        const parsedRaw = JSON.parse(rawText.replace(/^\uFEFF/, ''));
+        if (parsedRaw && typeof parsedRaw === 'object' && !Array.isArray(parsedRaw)) {
+          missingAutoStartField = !Object.prototype.hasOwnProperty.call(parsedRaw, 'autoStart');
+        }
+      } catch (_parseErr) {
+        /* 损坏配置由 storage.load 统一回退默认 */
+      }
+    }
   } catch (_error) {
     hadPersistedFile = true;
   }
@@ -800,16 +861,20 @@ function loadUserConfig() {
     } catch (_error) {
       /* 忽略首次默认配置落盘失败，保留内存状态 */
     }
-  } else if (changed) {
+  } else if (changed || missingAutoStartField) {
     try {
-      storage.update({ economy: decayedEconomy });
+      const migratePatch = {};
+      if (changed) migratePatch.economy = decayedEconomy;
+      if (missingAutoStartField) migratePatch.autoStart = loaded.autoStart;
+      storage.update(migratePatch);
     } catch (_error) {
-      /* 忽略首次衰减落盘失败，保留内存最新状态 */
+      /* 忽略首次衰减或升级补齐落盘失败，保留内存最新状态 */
     }
   }
 
   latestConfigCache = loaded;
   isTrayMuted = loaded.muted;
+  isTrayAutoStart = loaded.autoStart;
   currentTraySkin = loaded.skin;
   return loaded;
 }
@@ -832,6 +897,18 @@ function saveUserConfigPatch(patch) {
     }
     if (typeof patch.coin_drop_enabled === 'boolean') {
       safePatch.coin_drop_enabled = patch.coin_drop_enabled;
+    }
+    if (typeof patch.autoStart === 'boolean') {
+      safePatch.autoStart = patch.autoStart;
+    }
+    if (typeof patch.startupFluteEnabled === 'boolean') {
+      safePatch.startupFluteEnabled = patch.startupFluteEnabled;
+    }
+    if (typeof patch.hourlyChimeEnabled === 'boolean') {
+      safePatch.hourlyChimeEnabled = patch.hourlyChimeEnabled;
+    }
+    if (typeof patch.sedentaryReminderEnabled === 'boolean') {
+      safePatch.sedentaryReminderEnabled = patch.sedentaryReminderEnabled;
     }
     if (typeof patch.skin === 'string' && VALID_SKINS.includes(patch.skin)) {
       safePatch.skin = patch.skin;
@@ -864,6 +941,10 @@ function saveUserConfigPatch(patch) {
       latestPanelState.sfxVolume = saved.sfx_volume;
       latestPanelState.tearsEnabled = saved.tears_enabled;
       latestPanelState.coinDropEnabled = saved.coin_drop_enabled;
+      latestPanelState.autoStart = saved.autoStart;
+      latestPanelState.startupFluteEnabled = saved.startupFluteEnabled;
+      latestPanelState.hourlyChimeEnabled = saved.hourlyChimeEnabled;
+      latestPanelState.sedentaryReminderEnabled = saved.sedentaryReminderEnabled;
       latestPanelState.scale = saved.scale;
       latestPanelState.skin = saved.skin;
       latestPanelState.disabled_interactive_ids = saved.disabled_interactive_ids.slice();
@@ -2656,6 +2737,9 @@ function handlePowerSuspend() {
 }
 
 function handleLockScreen() {
+  if (reminderScheduler) {
+    reminderScheduler.handleScreenLockOrUnlock('lock-screen', Date.now());
+  }
   handleSystemBeforeSleepOrLock('lock-screen');
 }
 
@@ -2674,11 +2758,197 @@ function handleSystemResumeOrRecover(reason = 'system-resume') {
 }
 
 function handleUnlockScreen() {
+  if (reminderScheduler) {
+    reminderScheduler.handleScreenLockOrUnlock('unlock-screen', Date.now());
+  }
   handleSystemResumeOrRecover('system-resume');
 }
 
 function handlePowerResume() {
+  if (reminderScheduler) {
+    reminderScheduler.handleSystemResume(Date.now());
+  }
   handleSystemResumeOrRecover('system-resume');
+}
+
+// ======================== 开机自启动隔离策略 + 整点/久坐轻提醒调度 ========================
+
+/**
+ * 仅当打包态且 Windows 平台时才写入开机启动项（args: ['--autostart']）；
+ * 开发态严禁调用 app.setLoginItemSettings 污染注册表。
+ */
+function applyAutoStartSetting(enabled, deps = null) {
+  const normalized = Boolean(enabled);
+  const appApi = deps && 'app' in deps ? deps.app : app;
+  const platform = deps && typeof deps.platform === 'string' ? deps.platform : process.platform;
+  const execPath = deps && typeof deps.execPath === 'string' ? deps.execPath : process.execPath;
+
+  if (!appApi || appApi.isPackaged !== true) {
+    return { ok: true, enabled: normalized, appliedToOs: false, reason: 'dev_mode' };
+  }
+  if (platform !== 'win32') {
+    return { ok: true, enabled: normalized, appliedToOs: false, reason: 'non_windows' };
+  }
+  if (typeof appApi.setLoginItemSettings !== 'function') {
+    return { ok: false, enabled: normalized, appliedToOs: false, reason: 'api_unavailable' };
+  }
+  try {
+    appApi.setLoginItemSettings({
+      openAtLogin: normalized,
+      path: execPath,
+      args: ['--autostart'],
+    });
+    return { ok: true, enabled: normalized, appliedToOs: true, reason: 'applied' };
+  } catch (error) {
+    console.warn('[main] 设置开机自启动失败，已安全降级:', error);
+    return { ok: false, enabled: normalized, appliedToOs: false, reason: 'os_error' };
+  }
+}
+
+function setAutoStartInMain(enabled, deps = null) {
+  const normalized = Boolean(enabled);
+  const saveFn = deps && typeof deps.saveConfigPatch === 'function' ? deps.saveConfigPatch : saveUserConfigPatch;
+  const applyFn = deps && typeof deps.applyAutoStart === 'function' ? deps.applyAutoStart : applyAutoStartSetting;
+  const rebuildTrayFn = deps && typeof deps.rebuildTray === 'function' ? deps.rebuildTray : rebuildTrayMenu;
+  const pushPanelFn = deps && typeof deps.pushPanel === 'function' ? deps.pushPanel : pushPanelStateToWindow;
+
+  saveFn({ autoStart: normalized });
+  const result = applyFn(normalized, deps);
+  isTrayAutoStart = normalized;
+  rebuildTrayFn(isTraySpared, isTrayMuted, isTrayAutoStart);
+  if (latestPanelState) {
+    latestPanelState.autoStart = normalized;
+  }
+  pushPanelFn();
+  return result;
+}
+
+function handleSetReminderToggleInMain(key, enabled) {
+  const allowedKeys = ['startupFluteEnabled', 'hourlyChimeEnabled', 'sedentaryReminderEnabled'];
+  if (!allowedKeys.includes(key)) return null;
+  const normalized = Boolean(enabled);
+  const saved = saveUserConfigPatch({ [key]: normalized });
+  if (key === 'sedentaryReminderEnabled' && !normalized && reminderScheduler) {
+    reminderScheduler.resetSedentary('disabled');
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    sendContextAction(`reminder:${key}`, normalized);
+  }
+  return saved;
+}
+
+function consumeStartupFluteOnce(deps = null) {
+  const env = deps && deps.env ? deps.env : process.env;
+  const stateObj = deps && deps.state ? deps.state : null;
+  const disabledByEnv = Boolean(env && String(env.BABY_PLUM_DISABLE_STARTUP_SFX || '').trim() === '1');
+  if (disabledByEnv) {
+    return { allowed: false, reason: 'env_disabled' };
+  }
+  if (stateObj) {
+    if (stateObj.consumed) return { allowed: false, reason: 'already_consumed' };
+    stateObj.consumed = true;
+    return { allowed: true, reason: 'ok' };
+  }
+  if (startupFluteConsumed) {
+    return { allowed: false, reason: 'already_consumed' };
+  }
+  startupFluteConsumed = true;
+  return { allowed: true, reason: 'ok' };
+}
+
+function getWin32QueryUserNotificationState() {
+  if (win32QueryUserNotificationState !== undefined) return win32QueryUserNotificationState;
+  if (process.platform !== 'win32') {
+    win32QueryUserNotificationState = null;
+    return null;
+  }
+  try {
+    const koffi = require('koffi');
+    win32Shell32 = koffi.load('shell32.dll');
+    win32QueryUserNotificationState = win32Shell32.func(
+      'long __stdcall SHQueryUserNotificationState(_Out_ int *pquns)'
+    );
+  } catch (_error) {
+    win32QueryUserNotificationState = null;
+  }
+  return win32QueryUserNotificationState;
+}
+
+/**
+ * 纯只读检测当前 Windows 是否处于全屏独占/演示模式（QUNS_BUSY=2, QUNS_RUNNING_D3D_FULL_SCREEN=3, QUNS_PRESENTATION_MODE=4）。
+ */
+function isFullscreenAppActive(deps = null) {
+  const platform = deps && typeof deps.platform === 'string' ? deps.platform : process.platform;
+  if (platform !== 'win32') return false;
+  const fn = deps && 'queryFn' in deps ? deps.queryFn : getWin32QueryUserNotificationState();
+  if (typeof fn !== 'function') return false;
+  try {
+    const out = [0];
+    const hr = fn(out);
+    if (hr !== 0) return false;
+    const state = Number(out[0]);
+    return state === 2 || state === 3 || state === 4;
+  } catch (_error) {
+    return false;
+  }
+}
+
+function stopReminderScheduler() {
+  if (reminderTimer !== null) {
+    clearInterval(reminderTimer);
+    reminderTimer = null;
+  }
+  reminderScheduler = null;
+}
+
+function startReminderScheduler() {
+  if (reminderTimer !== null || isQuitting) return;
+  reminderScheduler = new remindersCore.ReminderScheduler({
+    processStartedAtMs: Date.now(),
+    getSystemIdleTime: () => {
+      try {
+        if (powerMonitor && typeof powerMonitor.getSystemIdleTime === 'function') {
+          return powerMonitor.getSystemIdleTime();
+        }
+      } catch (_error) {
+        /* 静默降级 */
+      }
+      return 0;
+    },
+    getConfig: () => {
+      const cfg = latestConfigCache || loadUserConfig();
+      return {
+        hourlyChimeEnabled: cfg.hourlyChimeEnabled !== false,
+        sedentaryReminderEnabled: cfg.sedentaryReminderEnabled !== false,
+      };
+    },
+    onHourly: (payload) => {
+      if (isQuitting || !mainWindow || mainWindow.isDestroyed()) return;
+      mainWindow.webContents.send(CHANNELS.REMINDER_HOURLY, {
+        ...payload,
+        fullscreenPaused: isFullscreenAppActive(),
+      });
+    },
+    onSedentary: (payload) => {
+      if (isQuitting || !mainWindow || mainWindow.isDestroyed()) return;
+      mainWindow.webContents.send(CHANNELS.REMINDER_SEDENTARY, {
+        ...payload,
+        fullscreenPaused: isFullscreenAppActive(),
+      });
+    },
+  });
+
+  reminderTimer = setInterval(() => {
+    if (isQuitting || !reminderScheduler) {
+      stopReminderScheduler();
+      return;
+    }
+    try {
+      reminderScheduler.tick(Date.now());
+    } catch (_error) {
+      /* 单次调度异常静默隔离 */
+    }
+  }, remindersCore.HOURLY_CHECK_INTERVAL_MS);
 }
 
 // ======================== 独立多标签暗色控制面板（方案 A） ========================
@@ -2723,6 +2993,198 @@ function getUpdateStateSnapshot() {
   return getDefaultUpdateState();
 }
 
+function resolveImportUserDataDir(deps = null) {
+  const ext = resolveExternalRawBaseDir(deps);
+  if (ext) return ext;
+  const appApi = deps && 'app' in deps ? deps.app : app;
+  if (appApi && typeof appApi.getPath === 'function') {
+    try {
+      const userData = appApi.getPath('userData');
+      if (typeof userData === 'string' && userData.trim().length > 0) {
+        return path.resolve(userData.trim());
+      }
+    } catch (_err) {
+      /* 忽略 */
+    }
+  }
+  return resolveConfigDirectory(deps);
+}
+
+function getActiveAssetsStatusOnce(forceRefresh = false) {
+  if (!cachedAssetsStatus || forceRefresh) {
+    const resolveOpts = getRawAssetResolveOptions();
+    cachedAssetsStatus = isaacManifest.inspectActiveAssetsStatus((rel) =>
+      assetPaths.resolveRawAssetPath(rel, resolveOpts)
+    );
+  }
+  return cachedAssetsStatus;
+}
+
+function getImportStateSnapshot() {
+  const assetsStatus = getActiveAssetsStatusOnce(false);
+  return Object.assign({}, importState, {
+    assetsMissing: !assetsStatus.complete,
+    missingCount: assetsStatus.missing.length,
+    totalAssets: assetsStatus.total,
+  });
+}
+
+function setImportState(patch) {
+  importState = Object.assign({}, importState, patch);
+  if (!isQuitting) {
+    pushPanelStateToWindow();
+  }
+}
+
+async function triggerIsaacAssetImport(options = {}) {
+  if (isQuitting) return { ok: false, reason: 'quitting' };
+  if (importState.running) {
+    return { ok: false, reason: 'already_running', state: getImportStateSnapshot() };
+  }
+
+  const dialogApi = options.dialog || dialog;
+  const appApi = options.app || app;
+  const importerApi = options.importer || isaacImporter;
+  const fromTray = options.source === 'tray';
+  const parentWin =
+    !fromTray && panelWindow && !panelWindow.isDestroyed() && panelWindow.isVisible() ? panelWindow : null;
+
+  setImportState({
+    status: 'detecting',
+    running: true,
+    message: importerApi.STAGE_LABELS.detecting,
+    error: '',
+  });
+
+  const showNotice = async (type, title, message) => {
+    if (dialogApi && typeof dialogApi.showMessageBox === 'function') {
+      try {
+        await dialogApi.showMessageBox(parentWin || undefined, {
+          type,
+          title,
+          message,
+          buttons: ['确定'],
+          noLink: true,
+        });
+        return;
+      } catch (_err) {
+        /* 降级托盘气泡 */
+      }
+    }
+    showTrayBalloonSafe(tray, type === 'info', message);
+  };
+
+  try {
+    // 护栏 1：进程互斥提前拦截
+    const procCheck = importerApi.checkRunningIsaacProcesses();
+    if (procCheck.blocked) {
+      setImportState({ status: 'idle', running: false, message: '', error: procCheck.message });
+      await showNotice('warning', '导入以撒素材', procCheck.message);
+      return { ok: false, reason: procCheck.code, message: procCheck.message };
+    }
+
+    // 自动探测 Steam 目录；未命中则弹出原生目录选择框
+    let gameDir = typeof options.gameDir === 'string' && options.gameDir.trim().length > 0 ? options.gameDir.trim() : null;
+    if (!gameDir) {
+      const detected = importerApi.detectIsaacGameDir();
+      if (detected && detected.found && detected.gameDir) {
+        gameDir = detected.gameDir;
+      } else if (dialogApi && typeof dialogApi.showOpenDialog === 'function') {
+        const picked = await dialogApi.showOpenDialog(parentWin || undefined, {
+          title: '选择《以撒的结合》游戏安装根目录',
+          buttonLabel: '选择目录',
+          properties: ['openDirectory'],
+        });
+        if (!picked || picked.canceled || !Array.isArray(picked.filePaths) || picked.filePaths.length === 0) {
+          setImportState({ status: 'idle', running: false, message: '', error: '' });
+          return { ok: false, cancelled: true, reason: 'folder_cancelled' };
+        }
+        gameDir = picked.filePaths[0];
+      }
+    }
+
+    // 护栏 2：正版《忏悔》校验
+    const repCheck = importerApi.validateRepentanceGameDir(gameDir);
+    if (!repCheck.ok) {
+      setImportState({ status: 'idle', running: false, message: '', error: repCheck.message });
+      await showNotice('warning', '导入以撒素材', repCheck.message);
+      return { ok: false, reason: repCheck.code, message: repCheck.message };
+    }
+    gameDir = repCheck.gameDir;
+
+    // 护栏 5：风险告知确认弹窗
+    if (!options.skipConfirm && dialogApi && typeof dialogApi.showMessageBox === 'function') {
+      const confirmRes = await dialogApi.showMessageBox(parentWin || undefined, {
+        type: 'info',
+        title: '一键导入正版《以撒的结合》素材',
+        message: `已定位游戏目录：\n${gameDir}`,
+        detail: importerApi.RISK_CONFIRM_BODY,
+        buttons: ['开始导入', '取消'],
+        defaultId: 0,
+        cancelId: 1,
+        noLink: true,
+      });
+      if (!confirmRes || confirmRes.response !== 0) {
+        setImportState({ status: 'idle', running: false, message: '', error: '' });
+        return { ok: false, cancelled: true, reason: 'user_cancelled' };
+      }
+    }
+
+    const userDataDir = resolveImportUserDataDir(options);
+    const result = await importerApi.runIsaacImport({
+      gameDir,
+      userDataDir,
+      onProgress: (ev) => {
+        if (!ev || typeof ev !== 'object') return;
+        setImportState({
+          status: ev.stage || 'extracting',
+          running: true,
+          message: ev.message || '',
+          error: '',
+        });
+      },
+    });
+
+    setImportState({
+      status: 'done',
+      running: true,
+      message: importerApi.STAGE_LABELS.done,
+      error: '',
+      assetsMissing: false,
+    });
+
+    // 短暂展示「导入完成，正在重启...」后安全重启生效
+    if (!options.skipRelaunch) {
+      setTimeout(() => {
+        try {
+          prepareForUpdateQuitAndInstall();
+          if (appApi && typeof appApi.relaunch === 'function') {
+            appApi.relaunch();
+          }
+          if (appApi && typeof appApi.exit === 'function') {
+            appApi.exit(0);
+          }
+        } catch (relaunchErr) {
+          console.error('[main] 导入完成后自动重启失败:', relaunchErr);
+          quitCleanly();
+        }
+      }, 600);
+    }
+
+    return { ok: true, result };
+  } catch (err) {
+    const errMsg = err && err.message ? err.message : '导入过程发生未知错误';
+    setImportState({
+      status: 'error',
+      running: false,
+      message: '',
+      error: errMsg,
+    });
+    await showNotice('warning', '导入以撒素材失败', errMsg);
+    return { ok: false, reason: (err && err.code) || 'import_failed', message: errMsg };
+  }
+}
+
 function buildDefaultPanelState() {
   const cfg = latestConfigCache || loadUserConfig();
   const nowMs = Date.now();
@@ -2734,6 +3196,10 @@ function buildDefaultPanelState() {
     sfxVolume: cfg.sfx_volume,
     tearsEnabled: cfg.tears_enabled !== false,
     coinDropEnabled: cfg.coin_drop_enabled !== false,
+    autoStart: cfg.autoStart !== false,
+    startupFluteEnabled: cfg.startupFluteEnabled !== false,
+    hourlyChimeEnabled: cfg.hourlyChimeEnabled !== false,
+    sedentaryReminderEnabled: cfg.sedentaryReminderEnabled !== false,
     disabled_interactive_ids: Array.isArray(cfg.disabled_interactive_ids)
       ? cfg.disabled_interactive_ids.slice()
       : [],
@@ -2741,6 +3207,7 @@ function buildDefaultPanelState() {
     basement: getBasementViewSnapshot(nowMs),
     careNotice: latestCareNotice,
     updateState: getUpdateStateSnapshot(),
+    importState: getImportStateSnapshot(),
     hudVisible: false,
     petState: 'idle',
     stateLabel: 'IDLE',
@@ -2780,6 +3247,10 @@ function getPanelStateSnapshot() {
       typeof latestPanelState.coinDropEnabled === 'boolean'
         ? latestPanelState.coinDropEnabled
         : cfg.coin_drop_enabled !== false,
+    autoStart: cfg.autoStart !== false,
+    startupFluteEnabled: cfg.startupFluteEnabled !== false,
+    hourlyChimeEnabled: cfg.hourlyChimeEnabled !== false,
+    sedentaryReminderEnabled: cfg.sedentaryReminderEnabled !== false,
     disabled_interactive_ids: Array.isArray(cfg.disabled_interactive_ids)
       ? cfg.disabled_interactive_ids.slice()
       : [],
@@ -2787,6 +3258,7 @@ function getPanelStateSnapshot() {
     basement: getBasementViewSnapshot(nowMs),
     careNotice: latestCareNotice,
     updateState: getUpdateStateSnapshot(),
+    importState: getImportStateSnapshot(),
     version: APP_VERSION,
   });
 }
@@ -3366,6 +3838,7 @@ function createDesktopShortcut(deps = null) {
 function buildTrayMenuTemplate(options = {}) {
   const spared = Boolean(options.spared);
   const muted = Boolean(options.muted);
+  const autoStart = options.autoStart !== undefined ? Boolean(options.autoStart) : true;
   const platform = typeof options.platform === 'string' ? options.platform : process.platform;
   const onOpenPanel = typeof options.onOpenPanel === 'function' ? options.onOpenPanel : () => openPanelWindow(null);
   const onSummon = typeof options.onSummon === 'function' ? options.onSummon : () => sendContextAction('flute:summon', null);
@@ -3381,8 +3854,16 @@ function buildTrayMenuTemplate(options = {}) {
     typeof options.onMuteToggle === 'function'
       ? options.onMuteToggle
       : (checked) => sendContextAction('mute:set', Boolean(checked));
+  const onAutoStartToggle =
+    typeof options.onAutoStartToggle === 'function'
+      ? options.onAutoStartToggle
+      : (checked) => setAutoStartInMain(Boolean(checked));
   const onOpenRawDir =
     typeof options.onOpenRawDir === 'function' ? options.onOpenRawDir : () => openExternalRawAssetsDir();
+  const onImportAssets =
+    typeof options.onImportAssets === 'function'
+      ? options.onImportAssets
+      : () => triggerIsaacAssetImport({ source: 'tray' });
   const onCreateShortcut =
     typeof options.onCreateShortcut === 'function' ? options.onCreateShortcut : () => createDesktopShortcut();
   const onQuit = typeof options.onQuit === 'function' ? options.onQuit : () => quitCleanly();
@@ -3412,10 +3893,20 @@ function buildTrayMenuTemplate(options = {}) {
       checked: muted,
       click: (item) => onMuteToggle(Boolean(item && item.checked)),
     },
+    {
+      label: '开机自启动',
+      type: 'checkbox',
+      checked: autoStart,
+      click: (item) => onAutoStartToggle(Boolean(item && item.checked)),
+    },
     { type: 'separator' },
     {
       label: '打开素材目录',
       click: () => onOpenRawDir(),
+    },
+    {
+      label: '导入以撒素材',
+      click: () => onImportAssets(),
     }
   );
 
@@ -3437,14 +3928,16 @@ function buildTrayMenuTemplate(options = {}) {
   return items;
 }
 
-function rebuildTrayMenu(spared = isTraySpared, muted = isTrayMuted) {
+function rebuildTrayMenu(spared = isTraySpared, muted = isTrayMuted, autoStart = isTrayAutoStart) {
   isTraySpared = Boolean(spared);
   isTrayMuted = Boolean(muted);
+  isTrayAutoStart = Boolean(autoStart);
   if (!tray || tray.isDestroyed()) return;
 
   const items = buildTrayMenuTemplate({
     spared: isTraySpared,
     muted: isTrayMuted,
+    autoStart: isTrayAutoStart,
   });
   tray.setContextMenu(Menu.buildFromTemplate(items));
 }
@@ -3572,15 +4065,7 @@ function createMainWindow() {
   ensureMainWindowToolWindowStyle(win);
 
   win.once('ready-to-show', () => {
-    if (isQuitting || win.isDestroyed()) return;
-    syncWindowToPrimaryDisplay();
-    if (!currentIgnoreMouse) {
-      applyIgnoreMouseEvents(true, true, { dragging: false });
-    }
-    ensureMainWindowToolWindowStyle(win);
-    win.showInactive();
-    ensureMainWindowToolWindowStyle(win);
-    startThroughCursorPoll();
+    presentMainWindowOnReady(win);
   });
 
   win.on('show', () => {
@@ -3618,11 +4103,56 @@ function createMainWindow() {
   mainWindow = win;
 }
 
+function showMainWindowNow(win) {
+  if (isQuitting || !win || win.isDestroyed()) return false;
+  syncWindowToPrimaryDisplay();
+  if (!currentIgnoreMouse) {
+    applyIgnoreMouseEvents(true, true, { dragging: false });
+  }
+  ensureMainWindowToolWindowStyle(win);
+  win.showInactive();
+  ensureMainWindowToolWindowStyle(win);
+  startThroughCursorPoll();
+  isMainWindowShown = true;
+  try {
+    win.webContents.send(CHANNELS.MAIN_WINDOW_SHOWN, { timestamp: Date.now() });
+  } catch (_error) {
+    /* 忽略发送异常 */
+  }
+  return true;
+}
+
+function presentMainWindowOnReady(win, deps = null) {
+  const isPackaged = deps && 'isPackaged' in deps ? Boolean(deps.isPackaged) : Boolean(app && app.isPackaged);
+  const argv = deps && Array.isArray(deps.argv) ? deps.argv : process.argv;
+  const showFn = deps && typeof deps.showNow === 'function' ? deps.showNow : () => showMainWindowNow(win);
+  const scheduleFn =
+    deps && typeof deps.setTimeout === 'function'
+      ? deps.setTimeout
+      : (cb, ms) => {
+          if (autoStartDelayTimer !== null) clearTimeout(autoStartDelayTimer);
+          autoStartDelayTimer = setTimeout(() => {
+            autoStartDelayTimer = null;
+            cb();
+          }, ms);
+          return autoStartDelayTimer;
+        };
+
+  if (remindersCore.shouldDelayAutoStartShow({ isPackaged, argv })) {
+    scheduleFn(() => {
+      if (!isQuitting) showFn();
+    }, remindersCore.AUTOSTART_SHOW_DELAY_MS);
+    return { delayed: true, delayMs: remindersCore.AUTOSTART_SHOW_DELAY_MS };
+  }
+  showFn();
+  return { delayed: false, delayMs: 0 };
+}
+
 function createTray() {
   const icon = getSkinTrayIcon(currentTraySkin);
   tray = new Tray(icon);
   tray.setToolTip('糖梅宝宝桌宠');
-  rebuildTrayMenu(false, isTrayMuted);
+  rebuildTrayMenu(false, isTrayMuted, isTrayAutoStart);
 }
 
 function registerGlobalHotkeys() {
@@ -3808,10 +4338,29 @@ function registerIpcHandlers() {
   ipcMain.handle(CHANNELS.UPDATE_CHECK, () => ensureUpdateService().checkForUpdates({ silent: false }));
   ipcMain.handle(CHANNELS.UPDATE_ACTION, () => ensureUpdateService().triggerUpdateAction());
 
+  // 一键正版《以撒》素材导入 IPC 通道
+  ipcMain.handle(CHANNELS.IMPORT_GET_STATE, () => getImportStateSnapshot());
+  ipcMain.handle(CHANNELS.IMPORT_START, () => triggerIsaacAssetImport({ source: 'panel' }));
+
+  // 开机自启动与启动溜溜笛 IPC 通道
+  ipcMain.handle(CHANNELS.SET_AUTO_START, (_event, enabled) => setAutoStartInMain(Boolean(enabled)));
+  ipcMain.handle(CHANNELS.GET_STARTUP_STATE, () => ({
+    shown: isMainWindowShown,
+    consumed: startupFluteConsumed,
+    disableStartupSfx: String(process.env.BABY_PLUM_DISABLE_STARTUP_SFX || '').trim() === '1',
+    isAutoStartLaunch: remindersCore.shouldDelayAutoStartShow({
+      isPackaged: Boolean(app && app.isPackaged),
+      argv: process.argv,
+    }),
+  }));
+  ipcMain.handle(CHANNELS.CONSUME_STARTUP_FLUTE, () => consumeStartupFluteOnce());
+
   ipcMain.on(CHANNELS.PANEL_COMMAND, (_event, payload) => {
     handlePanelCommandPayload(payload, {
       handleCareCheckin: handleCareCheckinInMain,
       handleCareSupply: handleCareSupplyInMain,
+      handleSetAutoStart: setAutoStartInMain,
+      handleSetReminderToggle: handleSetReminderToggleInMain,
       hidePanel: hidePanelWindow,
       sendContextAction,
     });
@@ -3883,7 +4432,12 @@ function cleanupResources() {
   stopThroughCursorPoll();
   stopParchmentOutsideClickMonitor();
   clearPanelBlurRecheckTimer();
+  stopReminderScheduler();
   stopDshLoopbackServer();
+  if (autoStartDelayTimer !== null) {
+    clearTimeout(autoStartDelayTimer);
+    autoStartDelayTimer = null;
+  }
   if (unsubscribeUpdateService) {
     try {
       unsubscribeUpdateService();
@@ -3991,7 +4545,12 @@ function prepareForUpdateQuitAndInstall(deps = null) {
   stopThroughCursorPoll();
   stopParchmentOutsideClickMonitor();
   clearPanelBlurRecheckTimer();
+  stopReminderScheduler();
   stopDshLoopbackServer();
+  if (autoStartDelayTimer !== null) {
+    clearTimeout(autoStartDelayTimer);
+    autoStartDelayTimer = null;
+  }
 
   if (quitFallbackTimer !== null) {
     clearTimeout(quitFallbackTimer);
@@ -4150,7 +4709,8 @@ bootstrapSingleInstance({
   onSecondInstance: handleSecondInstance,
   onPrimary: () => {
     app.whenReady().then(() => {
-      loadUserConfig();
+      const initialCfg = loadUserConfig();
+      applyAutoStartSetting(initialCfg.autoStart);
       loadSkillsConfigOnce();
       loadSkinsConfigOnce();
       loadItemCatalogOnce();
@@ -4162,7 +4722,23 @@ bootstrapSingleInstance({
       createPanelWindow();
       createTray();
       registerGlobalHotkeys();
+      startReminderScheduler();
       ensureUpdateService().scheduleStartupCheck();
+
+      // 崩溃/断电恢复检查：若上次素材导入中途异常遗留恢复日志且游戏未运行，自动安全补清新增临时文件
+      try {
+        const recoveryBase = resolveImportUserDataDir();
+        if (recoveryBase) {
+          const rec = isaacImporter.recoverFromCrashLog({ userDataDir: recoveryBase });
+          if (rec && rec.recovered && (rec.removedFiles > 0 || rec.removedDirs > 0)) {
+            console.log(
+              `[main] 已自动补清上次异常中断遗留的临时解包文件（文件 ${rec.removedFiles}，目录 ${rec.removedDirs}）`
+            );
+          }
+        }
+      } catch (recErr) {
+        console.warn('[main] 导入器崩溃恢复检查异常，已安全忽略:', recErr);
+      }
 
       // 打包态启动后非阻塞异步沉淀随包素材至用户外置目录（不阻塞窗口与首帧）
       if (app && app.isPackaged && typeof process.resourcesPath === 'string' && process.resourcesPath.length > 0) {
@@ -4230,6 +4806,28 @@ function handlePanelCommandPayload(payload, deps) {
     if (typeof deps.handleCareSupply === 'function') deps.handleCareSupply(payload.value);
     return true;
   }
+  if (payload.action === 'autostart:set') {
+    if (typeof deps.handleSetAutoStart === 'function') deps.handleSetAutoStart(Boolean(payload.value));
+    return true;
+  }
+  if (payload.action === 'startup-flute:set') {
+    if (typeof deps.handleSetReminderToggle === 'function') {
+      deps.handleSetReminderToggle('startupFluteEnabled', Boolean(payload.value));
+    }
+    return true;
+  }
+  if (payload.action === 'hourly-chime:set') {
+    if (typeof deps.handleSetReminderToggle === 'function') {
+      deps.handleSetReminderToggle('hourlyChimeEnabled', Boolean(payload.value));
+    }
+    return true;
+  }
+  if (payload.action === 'sedentary-reminder:set') {
+    if (typeof deps.handleSetReminderToggle === 'function') {
+      deps.handleSetReminderToggle('sedentaryReminderEnabled', Boolean(payload.value));
+    }
+    return true;
+  }
   if (payload.action === 'flute:collapse') {
     if (typeof deps.hidePanel === 'function') deps.hidePanel('flute-collapse');
   } else if (payload.action === 'quit') {
@@ -4259,9 +4857,16 @@ module.exports = {
   RAW_ASSETS_README_FILENAME,
   dirHasVisibleFiles,
   openExternalRawAssetsDir,
+  triggerIsaacAssetImport,
+  getImportStateSnapshot,
   createDesktopShortcut,
   prepareForUpdateQuitAndInstall,
   buildTrayMenuTemplate,
+  applyAutoStartSetting,
+  setAutoStartInMain,
+  presentMainWindowOnReady,
+  consumeStartupFluteOnce,
+  isFullscreenAppActive,
   bootstrapSingleInstance,
   sanitizeDisabledInteractiveIds,
   sanitizeBusinessConfig,

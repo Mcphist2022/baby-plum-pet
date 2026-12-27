@@ -28,6 +28,7 @@
     root.BabyPlum = root.BabyPlum || {};
     root.BabyPlum.Renderer = api.Renderer;
     root.BabyPlum.computeParchmentRect = api.computeParchmentRect;
+    root.BabyPlum.computeReminderHintRect = api.computeReminderHintRect;
   }
 })(typeof globalThis !== 'undefined' ? globalThis : this, function (bmfontLib) {
   'use strict';
@@ -242,6 +243,38 @@
     const y = Math.min(maxY, Math.max(minY, desiredY));
 
     return { x, y, width: cardWidth, height: cardHeight };
+  }
+
+  /**
+   * 纯几何定位：把整点/久坐轻提醒羊皮纸短提示置于糖梅宝宝头顶并严格夹紧在 workArea 内，绝不越界。
+   */
+  function computeReminderHintRect(pet, boxWidth, boxHeight, viewport, workArea) {
+    const vw = viewport && Number.isFinite(viewport.width) && viewport.width > 0 ? viewport.width : 1280;
+    const vh = viewport && Number.isFinite(viewport.height) && viewport.height > 0 ? viewport.height : 720;
+    const ax = workArea && Number.isFinite(workArea.x) ? Math.max(0, workArea.x) : 0;
+    const ay = workArea && Number.isFinite(workArea.y) ? Math.max(0, workArea.y) : 0;
+    const aw = workArea && Number.isFinite(workArea.width) && workArea.width > 0 ? workArea.width : vw;
+    const ah = workArea && Number.isFinite(workArea.height) && workArea.height > 0 ? workArea.height : vh;
+
+    const margin = 8;
+    const minX = ax + margin;
+    const maxX = Math.max(minX, Math.min(vw, ax + aw) - boxWidth - margin);
+    const minY = ay + margin;
+    const maxY = Math.max(minY, Math.min(vh, ay + ah) - boxHeight - margin);
+
+    const petX = pet && Number.isFinite(pet.x) ? pet.x : ax + aw / 2;
+    const petY = pet && Number.isFinite(pet.y) ? pet.y : ay + ah / 2;
+    const lift = (pet && Number.isFinite(pet.hitRadius) ? pet.hitRadius : 40) + 12;
+
+    const desiredX = Math.round(petX - boxWidth / 2);
+    const desiredY = Math.round(petY - lift - boxHeight);
+
+    return {
+      x: Math.min(maxX, Math.max(minX, desiredX)),
+      y: Math.min(maxY, Math.max(minY, desiredY)),
+      width: boxWidth,
+      height: boxHeight,
+    };
   }
 
   function isDrawableImage(img) {
@@ -1449,7 +1482,83 @@
     }
 
     /**
-     * 逐帧渲染：清屏 → 地面红血泊 → 泪弹与宠物地面阴影 → 泪弹与水花 → 糖梅宝宝本体 → 穿透小羊皮纸 → 调试 HUD。
+     * 层 4C：头顶羊皮纸风像素短提示（整点如 HH:00、久坐如 动一动~，4000ms 自动平滑淡出，100% 鼠标穿透）。
+     */
+    _drawReminderHint(reminderHint, pet, viewport, workArea, assets) {
+      if (!reminderHint || !reminderHint.active || !reminderHint.text) return;
+      const alpha = Number.isFinite(reminderHint.alpha) ? Math.min(1, Math.max(0, reminderHint.alpha)) : 0;
+      if (alpha <= 0.01) return;
+
+      const ctx = this.ctx;
+      const text = String(reminderHint.text);
+      const bmfont = assets && assets.bmfont && typeof assets.bmfont.drawText === 'function' ? assets.bmfont : null;
+      const textScale = 0.78;
+      let textWidth = Math.max(36, text.length * 12);
+      if (bmfont && typeof bmfont.measureText === 'function') {
+        try {
+          const measured = bmfont.measureText(text, { scale: textScale });
+          if (measured && Number.isFinite(measured.width) && measured.width > 0) {
+            textWidth = measured.width;
+          }
+        } catch (_err) {
+          /* 回退估算宽度 */
+        }
+      }
+
+      const padX = 12;
+      const boxW = Math.max(64, Math.min(180, Math.round(textWidth + padX * 2)));
+      const boxH = 28;
+      const rect = computeReminderHintRect(pet, boxW, boxH, viewport, workArea);
+      const x = rect.x;
+      const y = rect.y;
+
+      ctx.save();
+      try {
+        ctx.globalAlpha = alpha * 0.96;
+        ctx.imageSmoothingEnabled = false;
+
+        // 像素风微倾羊皮纸标签（无弹窗、不抢焦点、不越界）
+        ctx.fillStyle = 'rgba(43, 36, 32, 0.28)';
+        ctx.fillRect(x + 2, y + 2, boxW, boxH);
+
+        ctx.fillStyle = '#e8dccb';
+        ctx.fillRect(x, y, boxW, boxH);
+
+        ctx.strokeStyle = INK_PRIMARY;
+        ctx.lineWidth = 2;
+        ctx.strokeRect(x + 1, y + 1, boxW - 2, boxH - 2);
+
+        // 底部小尖角像素指向糖梅宝宝
+        const tipX = Math.round(x + boxW / 2);
+        ctx.fillStyle = INK_PRIMARY;
+        ctx.fillRect(tipX - 3, y + boxH, 6, 2);
+        ctx.fillRect(tipX - 1, y + boxH + 2, 2, 2);
+        ctx.fillStyle = '#e8dccb';
+        ctx.fillRect(tipX - 2, y + boxH - 1, 4, 2);
+
+        const textY = Math.round(y + 6);
+        if (bmfont) {
+          bmfont.drawText(ctx, text, tipX, textY, {
+            scale: textScale,
+            color: INK_PRIMARY,
+            align: 'center',
+            jitter: 'handwritten',
+            seed: `reminder:${text}`,
+          });
+        } else {
+          ctx.font = '700 13px "IsaacPixelCJK", "Microsoft YaHei UI", sans-serif';
+          ctx.fillStyle = INK_PRIMARY;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'top';
+          ctx.fillText(text, tipX, textY + 1);
+        }
+      } finally {
+        ctx.restore();
+      }
+    }
+
+    /**
+     * 逐帧渲染：清屏 → 地面红血泊 → 泪弹与宠物地面阴影 → 泪弹与水花 → 糖梅宝宝本体 → 轻提醒提示 → 穿透小羊皮纸 → 调试 HUD。
      */
     render(frame, debugHud = null) {
       this.clear();
@@ -1485,7 +1594,7 @@
         }
       }
 
-      // 4. 实体交互层（桌面硬币 → 溜溜笛 → 糖梅宝宝 .anm2 本体 → 双击纯穿透小羊皮纸）
+      // 4. 实体交互层（桌面硬币 → 溜溜笛 → 糖梅宝宝 .anm2 本体 → 头顶轻提醒提示 → 双击纯穿透小羊皮纸）
       if (frame.coins && Array.isArray(frame.coins)) {
         this._drawCoins(frame.coins, assets);
       }
@@ -1494,6 +1603,9 @@
       }
       if (frame.pet) {
         this._drawPet(frame.pet, assets);
+      }
+      if (frame.reminderHint && frame.reminderHint.active) {
+        this._drawReminderHint(frame.reminderHint, frame.pet, frame.viewport, frame.workArea, assets);
       }
       if (frame.parchment && frame.parchment.visible) {
         this._drawAgentParchment(frame.parchment, frame.pet, frame.viewport, frame.workArea, assets);
@@ -1519,5 +1631,6 @@
     Renderer,
     PLACEHOLDER_GRID,
     computeParchmentRect,
+    computeReminderHintRect,
   };
 });

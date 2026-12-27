@@ -578,6 +578,8 @@
       this._microExpression = null;
       this._lastIdleActionId = null;
       this._lastFeedHappyActionId = null;
+      this._dragExpression = null;
+      this._lastDragActionId = null;
       this._microCooldownMs = this._resetIdleActionCooldown();
 
       // 占位回退动画辅参数
@@ -729,6 +731,22 @@
       this._resetIdleActionCooldown();
     }
 
+    _clearDragExpression() {
+      this._dragExpression = null;
+    }
+
+    _startDragExpression() {
+      const actionId = this._pickIdleActionId(this._lastDragActionId);
+      this._lastDragActionId = actionId;
+      this._dragExpression = {
+        id: actionId,
+        elapsedMs: 0,
+        durationMs: this._idleActions.feed_happy_duration_ms,
+        flipX: this._rand01() < 0.5,
+      };
+      return this._dragExpression;
+    }
+
     _clearSkillRuntime() {
       this._skillRuntime = null;
       this._introDescendActive = false;
@@ -737,6 +755,7 @@
       this._petVisible = true;
       this._extraLiftPx = 0;
       this._clearMicroExpression();
+      this._clearDragExpression();
       this._setAnimation('Idle', 0);
     }
 
@@ -777,11 +796,13 @@
           this._recordGesture('pet:drag_start', payload);
           this._clearSkillRuntime();
           this._transition('dragging', ts);
+          this._startDragExpression();
         }),
 
         bus.on('pet:drag_end', (payload) => {
           const ts = payload && Number.isFinite(payload.timestamp) ? payload.timestamp : this._now();
           this._recordGesture('pet:drag_end', payload);
+          this._clearDragExpression();
           if (this._state === 'dragging') {
             this._transition('idle', ts);
           }
@@ -961,6 +982,9 @@
       if (this._state === nextState) return false;
       if (nextState !== 'idle') {
         this._clearMicroExpression();
+      }
+      if (nextState !== 'dragging') {
+        this._clearDragExpression();
       }
       const from = this._state;
       this._state = nextState;
@@ -1642,6 +1666,22 @@
         this._animName = 'Idle';
         this._animTick = (this._animTick + tickDelta) % idleTicks;
 
+        // 拖拽期间保持随机喂食表情动作循环展示，不被静态待机帧覆盖
+        if (this._state === 'dragging' && !this._quitting) {
+          if (this._microExpression) {
+            this._clearMicroExpression();
+          }
+          if (this._dragExpression) {
+            const cycleMs = Math.max(1, this._dragExpression.durationMs || this._idleActions.feed_happy_duration_ms);
+            this._dragExpression.elapsedMs = (this._dragExpression.elapsedMs + safeDtMs) % cycleMs;
+          }
+          return;
+        }
+
+        if (this._dragExpression) {
+          this._clearDragExpression();
+        }
+
         // IDLE 随机微表情子层推进（仅纯粹 idle 态生效，0ms 可打断）
         if (this._state === 'idle' && !this._quitting) {
           if (this._microExpression) {
@@ -2106,6 +2146,22 @@
       return hadSkill || transitioned;
     }
 
+    /**
+     * 整点/久坐轻提醒触发的原地轻快微动作（仅在 idle 可交互态生效，0ms 可打断，无额外音效或弹幕/掉币副作用）。
+     */
+    triggerReminderAction() {
+      if (this._quitting || !this.isPetInteractive() || this._state !== 'idle') return false;
+      const joyfulPool = ['happy_giggle', 'squint_smile', 'happy_tilt'];
+      const idx = Math.min(joyfulPool.length - 1, Math.floor(this._rand01() * joyfulPool.length));
+      this._microExpression = {
+        id: joyfulPool[idx],
+        elapsedMs: 0,
+        durationMs: 1350,
+        flipX: this._rand01() < 0.5,
+      };
+      return true;
+    }
+
     // ======================== 只读查询 ========================
 
     getState() {
@@ -2154,6 +2210,20 @@
       return this._lastFeedHappyActionId;
     }
 
+    getDragExpression() {
+      if (this._state !== 'dragging' || !this._dragExpression) return null;
+      return {
+        id: this._dragExpression.id,
+        elapsedMs: this._dragExpression.elapsedMs,
+        durationMs: this._dragExpression.durationMs,
+        flipX: this._dragExpression.flipX,
+      };
+    }
+
+    getLastDragActionId() {
+      return this._lastDragActionId;
+    }
+
     getMicroExpression() {
       if (this._skillRuntime && this._skillRuntime.kind === 'happy') {
         return {
@@ -2173,6 +2243,8 @@
     }
 
     getAnimationState() {
+      // 拖拽喂食表情独立于 IDLE 静置微表情，仅在渲染态作为 microExpression 槽位驱动 Idle 裁切
+      const dragExpression = this.getDragExpression();
       return {
         name: this._animName,
         tick: this._animTick,
@@ -2182,7 +2254,7 @@
         extraLiftPx: this._extraLiftPx,
         wingPhase: this._wingPhase,
         limbPhase: this._limbPhase,
-        microExpression: this.getMicroExpression(),
+        microExpression: dragExpression || this.getMicroExpression(),
       };
     }
 

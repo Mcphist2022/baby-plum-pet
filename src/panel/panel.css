@@ -385,6 +385,7 @@ body {
 .tab-item.active .cursor-icon,
 .tab-item:hover .cursor-icon,
 .setting-row:hover .row-cursor,
+.setting-cell:hover .row-cursor,
 .paper-action:hover:not(:disabled) .mini-cursor,
 .paper-action.selected .mini-cursor,
 .skin-item.selected .mini-cursor,
@@ -405,7 +406,8 @@ body {
   visibility: visible;
 }
 
-.setting-row:hover .toggle-cursor {
+.setting-row:hover .toggle-cursor,
+.setting-cell:hover .toggle-cursor {
   visibility: hidden;
 }
 
@@ -848,24 +850,94 @@ html.no-paper-sprites .stage-sheet {
   padding-top: 1px;
 }
 
-/* ==================== 4. 系统设置（原版选项纸面：浓淡对比 开/关 + Adjustor1 竖杠） ==================== */
+/* ==================== 4. 系统设置（双列紧凑纸面：浓淡对比 开/关 + Adjustor1 竖杠 + 横向更新操作区） ==================== */
 .settings-list {
   gap: 2px;
-  padding: 2px 2px 2px 1px;
+  padding: 2px 2px 1px 1px;
 }
 
 .setting-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  min-height: 28px;
+  min-height: 25px;
   padding: 1px 2px;
+}
+
+.setting-volume-row {
+  min-height: 25px;
+}
+
+.settings-toggle-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 6px;
+  row-gap: 2px;
+  width: 100%;
+}
+
+.setting-cell {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+  min-height: 24px;
+  padding: 1px 2px;
+  gap: 2px;
+}
+
+.setting-cell .row-cursor {
+  width: 10px;
+  height: 13px;
+}
+
+.setting-cell .toggle-cursor {
+  width: 9px;
+  height: 12px;
 }
 
 .setting-label {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.settings-ops-row {
+  min-height: 25px;
+}
+
+.settings-ops-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.import-assets-btn {
+  position: relative;
+}
+
+.import-assets-btn:disabled {
+  opacity: 0.62;
+  cursor: default;
+  transform: none;
+}
+
+.import-assets-dot {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  margin-left: 2px;
+  align-self: center;
+  background-color: #d97706;
+  border: 1px solid #2b2420;
+  box-shadow: 1px 1px 0 rgba(43, 36, 32, 0.22);
+  display: inline-block;
+  pointer-events: none;
 }
 
 .bare-toggle {
@@ -878,6 +950,13 @@ html.no-paper-sprites .stage-sheet {
   gap: 2px;
   outline: none;
   transition: transform 70ms ease;
+}
+
+.compact-toggle {
+  padding: 2px 3px;
+  min-width: 24px;
+  justify-content: flex-end;
+  flex-shrink: 0;
 }
 
 .bare-toggle:hover {

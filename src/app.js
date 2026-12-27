@@ -855,6 +855,14 @@
       userConfig && typeof userConfig.tears_enabled === 'boolean' ? userConfig.tears_enabled : true;
     let coinDropEnabled =
       userConfig && typeof userConfig.coin_drop_enabled === 'boolean' ? userConfig.coin_drop_enabled : true;
+    let startupFluteEnabled =
+      userConfig && typeof userConfig.startupFluteEnabled === 'boolean' ? userConfig.startupFluteEnabled : true;
+    let hourlyChimeEnabled =
+      userConfig && typeof userConfig.hourlyChimeEnabled === 'boolean' ? userConfig.hourlyChimeEnabled : true;
+    let sedentaryReminderEnabled =
+      userConfig && typeof userConfig.sedentaryReminderEnabled === 'boolean'
+        ? userConfig.sedentaryReminderEnabled
+        : true;
     let configuredSkin = normalizeSkin(userConfig && userConfig.skin);
     let activeSkin =
       typeof spriteLoader.resolveSkinId === 'function'
@@ -1032,6 +1040,109 @@
     const fluteMode = new ns.FluteMode({ eventBus, config: fluteConfig });
     const pomodoro = new ns.Pomodoro({ eventBus, config: pomodoroConfig });
     const contextMenu = new ns.ContextMenu({ eventBus });
+
+    // v1.0.1-A：启动溜溜笛一次性状态 + 头顶 4000ms 轻提醒提示 + 拖拽叫声防抖器
+    const remindersApi = ns.reminders || null;
+    const dragSoundController =
+      remindersApi && typeof remindersApi.DragSoundController === 'function'
+        ? new remindersApi.DragSoundController({
+            cooldownMs: remindersApi.DRAG_SFX_COOLDOWN_MS,
+            volumeScale: remindersApi.DRAG_SFX_VOLUME_SCALE,
+            sfxName: 'flute',
+          })
+        : null;
+    let startupFluteAttempted = false;
+    let startupFlutePlayedCount = 0;
+    let startupDisableEnv = false;
+    const reminderHint = {
+      active: false,
+      type: '',
+      text: '',
+      startedAt: 0,
+      durationMs: remindersApi ? remindersApi.REMINDER_HINT_DURATION_MS : 4000,
+      alpha: 0,
+    };
+
+    async function tryPlayStartupFluteOnce() {
+      if (startupFluteAttempted) return { played: false, reason: 'already_attempted' };
+      const canPlay =
+        remindersApi && typeof remindersApi.shouldPlayStartupFlute === 'function'
+          ? remindersApi.shouldPlayStartupFlute({
+              startupFluteEnabled,
+              muted,
+              isSpared: fluteMode.isSpared(),
+              isPetVisible: stateMachine.isPetVisible(),
+              alreadyPlayed: startupFluteAttempted,
+              disableStartupSfx: startupDisableEnv,
+            })
+          : Boolean(startupFluteEnabled && !muted && !fluteMode.isSpared() && !startupDisableEnv);
+      startupFluteAttempted = true;
+      if (!canPlay) {
+        return { played: false, reason: 'skipped' };
+      }
+
+      if (bridge && typeof bridge.consumeStartupFlute === 'function') {
+        try {
+          const res = await bridge.consumeStartupFlute();
+          if (!res || !res.allowed) {
+            return { played: false, reason: (res && res.reason) || 'denied' };
+          }
+        } catch (_err) {
+          return { played: false, reason: 'ipc_error' };
+        }
+      }
+
+      if (muted || fluteMode.isSpared()) {
+        return { played: false, reason: 'state_changed' };
+      }
+      audioManager.unlock();
+      const ok = audioManager.play('flute');
+      if (ok) {
+        startupFlutePlayedCount += 1;
+      }
+      return { played: ok, reason: ok ? 'played' : 'audio_unavailable' };
+    }
+
+    function handleReminderNotification(type, payload = null, nowMs = performance.now()) {
+      const skip =
+        remindersApi && typeof remindersApi.shouldSkipReminderPresentation === 'function'
+          ? remindersApi.shouldSkipReminderPresentation({
+              muted,
+              isSpared: fluteMode.isSpared(),
+              isPetInteractive: stateMachine.isPetInteractive(),
+              isPetVisible: stateMachine.isPetVisible(),
+              fullscreenPaused: Boolean(payload && payload.fullscreenPaused),
+              documentHidden: typeof document !== 'undefined' ? Boolean(document.hidden) : false,
+            })
+          : Boolean(muted || fluteMode.isSpared() || !stateMachine.isPetInteractive() || document.hidden);
+      if (skip) {
+        return { skipped: true, type };
+      }
+
+      audioManager.unlock();
+      audioManager.play('flute');
+      if (typeof stateMachine.triggerReminderAction === 'function') {
+        stateMachine.triggerReminderAction();
+      }
+      const fallbackLabel =
+        type === 'hourly'
+          ? remindersApi && typeof remindersApi.formatHourLabel === 'function'
+            ? remindersApi.formatHourLabel(Date.now())
+            : '00:00'
+          : '动一动~';
+      const label =
+        payload && typeof payload.label === 'string' && payload.label.trim().length > 0
+          ? payload.label.trim()
+          : fallbackLabel;
+
+      reminderHint.active = true;
+      reminderHint.type = type;
+      reminderHint.text = label;
+      reminderHint.startedAt = nowMs;
+      reminderHint.durationMs = remindersApi ? remindersApi.REMINDER_HINT_DURATION_MS : 4000;
+      reminderHint.alpha = 0.05;
+      return { skipped: false, type, text: label };
+    }
 
     // 启动恢复保存的位置（按当前显示器可视区域夹紧，严防换分辨率/拆副屏丢屏）
     const initialRawPos =
@@ -1878,6 +1989,23 @@
 
       eventBus.on('pet:drag_start', () => {
         pressFeedback.release();
+        if (dragSoundController) {
+          dragSoundController.tryPlay({
+            muted,
+            nowMs: performance.now(),
+            playSfx: (name, opts) => {
+              audioManager.unlock();
+              return audioManager.play(name, opts);
+            },
+          });
+        }
+      }),
+
+      eventBus.on('reminder:config_sync', (payload) => {
+        if (!payload || typeof payload !== 'object') return;
+        if (payload.key === 'startupFluteEnabled') startupFluteEnabled = Boolean(payload.value);
+        else if (payload.key === 'hourlyChimeEnabled') hourlyChimeEnabled = Boolean(payload.value);
+        else if (payload.key === 'sedentaryReminderEnabled') sedentaryReminderEnabled = Boolean(payload.value);
       }),
 
       eventBus.on('pet:hide', (payload) => {
@@ -2056,6 +2184,32 @@
         );
       }
 
+      if (typeof bridge.onMainWindowShown === 'function') {
+        unsubscribers.push(
+          bridge.onMainWindowShown(() => {
+            tryPlayStartupFluteOnce();
+          })
+        );
+      }
+
+      if (typeof bridge.onReminderHourly === 'function') {
+        unsubscribers.push(
+          bridge.onReminderHourly((payload) => {
+            if (!hourlyChimeEnabled) return;
+            handleReminderNotification('hourly', payload, performance.now());
+          })
+        );
+      }
+
+      if (typeof bridge.onReminderSedentary === 'function') {
+        unsubscribers.push(
+          bridge.onReminderSedentary((payload) => {
+            if (!sedentaryReminderEnabled) return;
+            handleReminderNotification('sedentary', payload, performance.now());
+          })
+        );
+      }
+
       if (typeof bridge.onWatchdogCursor === 'function') {
         const handleWatchdogCursor = createWatchdogCursorHandler({
           passThrough,
@@ -2153,6 +2307,20 @@
         syncParchmentToMain(false);
       }
 
+      // 3.6 推进头顶 4000ms 羊皮纸轻提醒提示平滑淡出
+      if (reminderHint.active) {
+        const hintElapsed = now - reminderHint.startedAt;
+        if (hintElapsed >= reminderHint.durationMs) {
+          reminderHint.active = false;
+          reminderHint.alpha = 0;
+        } else {
+          reminderHint.alpha =
+            remindersApi && typeof remindersApi.computeReminderHintAlpha === 'function'
+              ? remindersApi.computeReminderHintAlpha(hintElapsed, reminderHint.durationMs)
+              : Math.max(0, 1 - hintElapsed / reminderHint.durationMs);
+        }
+      }
+
       // 4. 穿透命中复核（仅宠物/溜溜笛 + 存活硬币参与有限多目标捕获，弹幕/水花/烟雾/血泊/羊皮纸完全穿透）
       const activeTargets = getActiveHitTargets();
       if (mouse.inside || !passThrough.isIgnoring()) {
@@ -2233,6 +2401,14 @@
         coins: coinPool ? coinPool.getCoinSlots() : [],
         coinTargets: coinPool ? coinPool.getHitTargets() : [],
         walletCoins: Number.isFinite(economySnapshot.coins) ? economySnapshot.coins : 0,
+        reminderHint: reminderHint.active
+          ? {
+              active: true,
+              type: reminderHint.type,
+              text: reminderHint.text,
+              alpha: reminderHint.alpha,
+            }
+          : null,
         parchment: parchmentState.visible
           ? {
               visible: true,
@@ -2272,6 +2448,26 @@
     syncTrayStateNow();
     syncPanelStateNow();
     rafId = window.requestAnimationFrame(tick);
+
+    // 首次启动溜溜笛：若主窗口已现身则立即按规则触发 1 次；若处于 --autostart 2500ms 错峰延迟中，则等待 MAIN_WINDOW_SHOWN 通知
+    if (bridge && typeof bridge.getStartupState === 'function') {
+      bridge
+        .getStartupState()
+        .then((startupState) => {
+          if (!startupState || typeof startupState !== 'object') return;
+          startupDisableEnv = Boolean(startupState.disableStartupSfx);
+          if (startupState.consumed) {
+            startupFluteAttempted = true;
+            return;
+          }
+          if (startupState.shown) {
+            tryPlayStartupFluteOnce();
+          }
+        })
+        .catch(() => {});
+    } else {
+      tryPlayStartupFluteOnce();
+    }
 
     function destroy() {
       isDestroyed = true;
@@ -2317,15 +2513,43 @@
 
     window.addEventListener('beforeunload', destroy);
 
-    // 暴露轻量只读状态查询（便于端到端核验静置计时、喂食随机展示与 5 件泪弹联动闭环）
+    // 暴露轻量只读状态查询（便于端到端核验静置计时、喂食随机展示、拖拽表情与 5 件泪弹联动闭环）
     ns.petInspect = {
       getState: () => stateMachine.getState(),
       getStateLabel: () => stateMachine.getStateLabel(),
       getHappyInfo: () => stateMachine.getHappyInfo(),
       getLastFeedHappyActionId: () => stateMachine.getLastFeedHappyActionId(),
+      getDragExpression: () => stateMachine.getDragExpression(),
+      getLastDragActionId: () => stateMachine.getLastDragActionId(),
       getAnimationState: () => stateMachine.getAnimationState(),
       getIdleActionCooldownMs: () => stateMachine.getIdleActionCooldownMs(),
       getIdleActionsConfig: () => stateMachine.getIdleActionsConfig(),
+      getBmFontStatus: () => (bmfont ? bmfont.getStatus() : null),
+      getLoadedAssetsSummary: () => ({
+        images: Object.keys(spriteLoader.images || {}).reduce((acc, k) => {
+          acc[k] = Boolean(spriteLoader.images[k]);
+          return acc;
+        }, {}),
+        skins: VALID_SKINS.reduce((acc, s) => {
+          acc[s] = Boolean(typeof spriteLoader.getSkinImage === 'function' && spriteLoader.getSkinImage(s));
+          return acc;
+        }, {}),
+        sfxLoadedCount: assetBundle && assetBundle.sfx
+          ? Object.values(assetBundle.sfx).filter(Boolean).length
+          : 0,
+        sfxLoadedSlots: assetBundle && assetBundle.sfx
+          ? Object.keys(assetBundle.sfx).filter((k) => Boolean(assetBundle.sfx[k]))
+          : [],
+        anm2LoadedCount: assetBundle && assetBundle.anm2
+          ? Object.values(assetBundle.anm2).filter(Boolean).length
+          : 0,
+        anm2MissingSlots: assetBundle && assetBundle.anm2
+          ? Object.keys(assetBundle.anm2).filter((k) => !assetBundle.anm2[k])
+          : [],
+        imageMissingSlots: assetBundle && assetBundle.images
+          ? Object.keys(assetBundle.images).filter((k) => !assetBundle.images[k])
+          : [],
+      }),
       getCollectedItemIds: () => collectedItemIds.slice(),
       getDisabledInteractiveIds: () => disabledInteractiveIds.slice(),
       getActiveTearMods: () => Object.assign({}, activeTearMods),
@@ -2348,6 +2572,16 @@
         pressing: inputRouter.isPressing(),
         dragging: inputRouter.isDragging(),
       }),
+      getStartupFluteStatus: () => ({
+        attempted: startupFluteAttempted,
+        playedCount: startupFlutePlayedCount,
+        startupFluteEnabled,
+        disableStartupSfx: startupDisableEnv,
+      }),
+      getDragSoundStatus: () =>
+        dragSoundController ? dragSoundController.getStatus() : { playedCount: 0, lastPlayedAt: null },
+      getReminderHint: () => Object.assign({}, reminderHint),
+      simulateReminder: (type, payload = null) => handleReminderNotification(type, payload, performance.now()),
     };
 
     return {

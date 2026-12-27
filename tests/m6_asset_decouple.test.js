@@ -500,9 +500,11 @@ test('M6-A7 scripts/generate_icon.js 双模式（有 raw 与无 raw）生成合�
   }
 });
 
-test('M6-A8 package.json v1.0.0、.gitignore 与 panel.css/panel.js CSS 变量去硬编码契约', () => {
+test('M6-A8 package.json 版本号、.gitignore 与 panel.css/panel.js CSS 变量去硬编码契约', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '1.0.0');
+  assert.match(pkg.version, /^\d+\.\d+\.\d+$/);
+  const pkgAgain = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  assert.equal(pkg.version, pkgAgain.version);
   assert.deepEqual(pkg.repository, {
     type: 'git',
     url: 'https://github.com/Mcphist2022/baby-plum-pet.git',

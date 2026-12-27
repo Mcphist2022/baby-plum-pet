@@ -516,24 +516,13 @@
                 </div>
               </section>
 
-              <!-- 5. 系统设置（原版以撒选项页：裸纸手写 开/关 + Adjustor1 11帧手绘竖杠） -->
+              <!-- 5. 系统设置（原版以撒选项页：双列紧凑裸纸手写 开/关 + Adjustor1 11帧手绘竖杠 + 横向更新操作区） -->
               <section id="tab-settings" class="tab-pane" role="tabpanel" aria-label="系统设置">
                 <div class="paper-section settings-list">
-                  <div class="setting-row">
+                  <div class="setting-row setting-volume-row">
                     <span class="setting-label">
                       <span class="row-cursor" aria-hidden="true"></span>
-                      <canvas class="bm-canvas" data-bm-static="静音模式" data-bm-scale="0.78" data-bm-jitter="handwritten"></canvas>
-                    </span>
-                    <button id="toggle-mute" class="bare-toggle" type="button" role="switch" aria-checked="false" aria-label="静音模式">
-                      <span class="toggle-cursor" aria-hidden="true"></span>
-                      <canvas id="bm-toggle-mute" class="bm-canvas"></canvas>
-                    </button>
-                  </div>
-
-                  <div class="setting-row">
-                    <span class="setting-label">
-                      <span class="row-cursor" aria-hidden="true"></span>
-                      <canvas class="bm-canvas" data-bm-static="音效音量" data-bm-scale="0.78" data-bm-jitter="handwritten"></canvas>
+                      <canvas class="bm-canvas" data-bm-static="音效音量" data-bm-scale="0.72" data-bm-jitter="handwritten"></canvas>
                     </span>
                     <div class="adjustor-wrap">
                       <canvas
@@ -552,48 +541,112 @@
                     </div>
                   </div>
 
-                  <div class="setting-row">
-                    <span class="setting-label">
-                      <span class="row-cursor" aria-hidden="true"></span>
-                      <canvas class="bm-canvas" data-bm-static="泪弹特效" data-bm-scale="0.78" data-bm-jitter="handwritten"></canvas>
-                    </span>
-                    <button id="toggle-tears" class="bare-toggle on" type="button" role="switch" aria-checked="true" aria-label="泪弹特效">
-                      <span class="toggle-cursor" aria-hidden="true"></span>
-                      <canvas id="bm-toggle-tears" class="bm-canvas"></canvas>
-                    </button>
+                  <div class="settings-toggle-grid" role="group" aria-label="功能开关">
+                    <div class="setting-cell">
+                      <span class="setting-label">
+                        <span class="row-cursor" aria-hidden="true"></span>
+                        <canvas class="bm-canvas" data-bm-static="静音模式" data-bm-scale="0.64" data-bm-jitter="handwritten"></canvas>
+                      </span>
+                      <button id="toggle-mute" class="bare-toggle compact-toggle" type="button" role="switch" aria-checked="false" aria-label="静音模式">
+                        <span class="toggle-cursor" aria-hidden="true"></span>
+                        <canvas id="bm-toggle-mute" class="bm-canvas"></canvas>
+                      </button>
+                    </div>
+
+                    <div class="setting-cell">
+                      <span class="setting-label">
+                        <span class="row-cursor" aria-hidden="true"></span>
+                        <canvas class="bm-canvas" data-bm-static="开机自启动" data-bm-scale="0.64" data-bm-jitter="handwritten"></canvas>
+                      </span>
+                      <button id="toggle-autostart" class="bare-toggle compact-toggle on" type="button" role="switch" aria-checked="true" aria-label="开机自启动">
+                        <span class="toggle-cursor" aria-hidden="true"></span>
+                        <canvas id="bm-toggle-autostart" class="bm-canvas"></canvas>
+                      </button>
+                    </div>
+
+                    <div class="setting-cell">
+                      <span class="setting-label">
+                        <span class="row-cursor" aria-hidden="true"></span>
+                        <canvas class="bm-canvas" data-bm-static="泪弹特效" data-bm-scale="0.64" data-bm-jitter="handwritten"></canvas>
+                      </span>
+                      <button id="toggle-tears" class="bare-toggle compact-toggle on" type="button" role="switch" aria-checked="true" aria-label="泪弹特效">
+                        <span class="toggle-cursor" aria-hidden="true"></span>
+                        <canvas id="bm-toggle-tears" class="bm-canvas"></canvas>
+                      </button>
+                    </div>
+
+                    <div class="setting-cell">
+                      <span class="setting-label">
+                        <span class="row-cursor" aria-hidden="true"></span>
+                        <canvas class="bm-canvas" data-bm-static="桌面掉币" data-bm-scale="0.64" data-bm-jitter="handwritten"></canvas>
+                      </span>
+                      <button id="toggle-coin-drop" class="bare-toggle compact-toggle on" type="button" role="switch" aria-checked="true" aria-label="桌面掉币">
+                        <span class="toggle-cursor" aria-hidden="true"></span>
+                        <canvas id="bm-toggle-coin-drop" class="bm-canvas"></canvas>
+                      </button>
+                    </div>
+
+                    <div class="setting-cell">
+                      <span class="setting-label">
+                        <span class="row-cursor" aria-hidden="true"></span>
+                        <canvas class="bm-canvas" data-bm-static="启动溜溜笛" data-bm-scale="0.64" data-bm-jitter="handwritten"></canvas>
+                      </span>
+                      <button id="toggle-startup-flute" class="bare-toggle compact-toggle on" type="button" role="switch" aria-checked="true" aria-label="启动溜溜笛">
+                        <span class="toggle-cursor" aria-hidden="true"></span>
+                        <canvas id="bm-toggle-startup-flute" class="bm-canvas"></canvas>
+                      </button>
+                    </div>
+
+                    <div class="setting-cell">
+                      <span class="setting-label">
+                        <span class="row-cursor" aria-hidden="true"></span>
+                        <canvas class="bm-canvas" data-bm-static="整点报时" data-bm-scale="0.64" data-bm-jitter="handwritten"></canvas>
+                      </span>
+                      <button id="toggle-hourly-chime" class="bare-toggle compact-toggle on" type="button" role="switch" aria-checked="true" aria-label="整点报时">
+                        <span class="toggle-cursor" aria-hidden="true"></span>
+                        <canvas id="bm-toggle-hourly-chime" class="bm-canvas"></canvas>
+                      </button>
+                    </div>
+
+                    <div class="setting-cell">
+                      <span class="setting-label">
+                        <span class="row-cursor" aria-hidden="true"></span>
+                        <canvas class="bm-canvas" data-bm-static="久坐提醒" data-bm-scale="0.64" data-bm-jitter="handwritten"></canvas>
+                      </span>
+                      <button id="toggle-sedentary-reminder" class="bare-toggle compact-toggle on" type="button" role="switch" aria-checked="true" aria-label="久坐提醒">
+                        <span class="toggle-cursor" aria-hidden="true"></span>
+                        <canvas id="bm-toggle-sedentary-reminder" class="bm-canvas"></canvas>
+                      </button>
+                    </div>
+
+                    <div class="setting-cell">
+                      <span class="setting-label">
+                        <span class="row-cursor" aria-hidden="true"></span>
+                        <canvas class="bm-canvas" data-bm-static="调试 HUD" data-bm-scale="0.64" data-bm-jitter="handwritten"></canvas>
+                      </span>
+                      <button id="toggle-hud" class="bare-toggle compact-toggle" type="button" role="switch" aria-checked="false" aria-label="F9 调试 HUD">
+                        <span class="toggle-cursor" aria-hidden="true"></span>
+                        <canvas id="bm-toggle-hud" class="bm-canvas"></canvas>
+                      </button>
+                    </div>
                   </div>
 
-                  <div class="setting-row">
+                  <div class="setting-row settings-ops-row">
                     <span class="setting-label">
                       <span class="row-cursor" aria-hidden="true"></span>
-                      <canvas class="bm-canvas" data-bm-static="桌面掉币" data-bm-scale="0.78" data-bm-jitter="handwritten"></canvas>
+                      <canvas class="bm-canvas" data-bm-static="版本更新" data-bm-scale="0.72" data-bm-jitter="handwritten"></canvas>
                     </span>
-                    <button id="toggle-coin-drop" class="bare-toggle on" type="button" role="switch" aria-checked="true" aria-label="桌面掉币">
-                      <span class="toggle-cursor" aria-hidden="true"></span>
-                      <canvas id="bm-toggle-coin-drop" class="bm-canvas"></canvas>
-                    </button>
-                  </div>
-
-                  <div class="setting-row">
-                    <span class="setting-label">
-                      <span class="row-cursor" aria-hidden="true"></span>
-                      <canvas class="bm-canvas" data-bm-static="调试 HUD" data-bm-scale="0.78" data-bm-jitter="handwritten"></canvas>
-                    </span>
-                    <button id="toggle-hud" class="bare-toggle" type="button" role="switch" aria-checked="false" aria-label="F9 调试 HUD">
-                      <span class="toggle-cursor" aria-hidden="true"></span>
-                      <canvas id="bm-toggle-hud" class="bm-canvas"></canvas>
-                    </button>
-                  </div>
-
-                  <div class="setting-row">
-                    <span class="setting-label">
-                      <span class="row-cursor" aria-hidden="true"></span>
-                      <canvas class="bm-canvas" data-bm-static="版本更新" data-bm-scale="0.78" data-bm-jitter="handwritten"></canvas>
-                    </span>
-                    <button id="btn-update-action" class="bare-toggle update-action-btn" type="button" aria-label="检查更新">
-                      <span class="toggle-cursor" aria-hidden="true"></span>
-                      <canvas id="bm-update-action" class="bm-canvas"></canvas>
-                    </button>
+                    <div class="settings-ops-actions">
+                      <button id="btn-update-action" class="bare-toggle update-action-btn" type="button" aria-label="检查更新">
+                        <span class="toggle-cursor" aria-hidden="true"></span>
+                        <canvas id="bm-update-action" class="bm-canvas"></canvas>
+                      </button>
+                      <button id="btn-import-assets" class="bare-toggle import-assets-btn" type="button" aria-label="导入素材">
+                        <span class="toggle-cursor" aria-hidden="true"></span>
+                        <canvas id="bm-import-assets" class="bm-canvas"></canvas>
+                        <span id="import-assets-dot" class="import-assets-dot hidden" aria-hidden="true"></span>
+                      </button>
+                    </div>
                   </div>
                 </div>
 
