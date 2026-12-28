@@ -157,6 +157,7 @@
                       <div class="heart-head">
                         <canvas class="bm-canvas" data-bm-static="活力" data-bm-scale="0.56" data-bm-jitter="handwritten" data-bm-color="secondary"></canvas>
                         <canvas id="bm-val-vitality" class="bm-canvas"></canvas>
+                        <canvas id="bm-warn-vitality" class="bm-canvas stat-warn-mark hidden" aria-label="活力偏低"></canvas>
                       </div>
                       <canvas id="hearts-vitality" class="heart-canvas" width="70" height="13" aria-label="活力心形槽"></canvas>
                     </div>
@@ -164,6 +165,7 @@
                       <div class="heart-head">
                         <canvas class="bm-canvas" data-bm-static="饱腹" data-bm-scale="0.56" data-bm-jitter="handwritten" data-bm-color="secondary"></canvas>
                         <canvas id="bm-val-fullness" class="bm-canvas"></canvas>
+                        <canvas id="bm-warn-fullness" class="bm-canvas stat-warn-mark hidden" aria-label="饱腹偏低"></canvas>
                       </div>
                       <canvas id="hearts-fullness" class="heart-canvas" width="70" height="13" aria-label="饱腹心形槽"></canvas>
                     </div>
@@ -171,6 +173,7 @@
                       <div class="heart-head">
                         <canvas class="bm-canvas" data-bm-static="心情" data-bm-scale="0.56" data-bm-jitter="handwritten" data-bm-color="secondary"></canvas>
                         <canvas id="bm-val-mood" class="bm-canvas"></canvas>
+                        <canvas id="bm-warn-mood" class="bm-canvas stat-warn-mark hidden" aria-label="心情偏低"></canvas>
                       </div>
                       <canvas id="hearts-mood" class="heart-canvas" width="70" height="13" aria-label="心情心形槽"></canvas>
                     </div>
@@ -692,9 +695,9 @@
                     <div class="setting-cell">
                       <span class="setting-label">
                         <span class="row-cursor" aria-hidden="true"></span>
-                        <canvas class="bm-canvas" data-bm-static="桌面掉币" data-bm-scale="0.64" data-bm-jitter="handwritten"></canvas>
+                        <canvas class="bm-canvas" data-bm-static="桌面掉落" data-bm-scale="0.64" data-bm-jitter="handwritten"></canvas>
                       </span>
-                      <button id="toggle-coin-drop" class="bare-toggle compact-toggle on" type="button" role="switch" aria-checked="true" aria-label="桌面掉币">
+                      <button id="toggle-coin-drop" class="bare-toggle compact-toggle on" type="button" role="switch" aria-checked="true" aria-label="桌面掉落">
                         <span class="toggle-cursor" aria-hidden="true"></span>
                         <canvas id="bm-toggle-coin-drop" class="bm-canvas"></canvas>
                       </button>
@@ -768,14 +771,33 @@
 
                 <div class="settings-footer">
                   <div class="about-meta">
-                    <button
-                      id="btn-version-easter-egg"
-                      class="version-easter-btn"
-                      type="button"
-                      aria-label="版本号"
-                    >
-                      <canvas id="bm-app-version" class="bm-canvas"></canvas>
-                    </button>
+                    <div class="about-version-row">
+                      <button
+                        id="btn-version-easter-egg"
+                        class="version-easter-btn"
+                        type="button"
+                        aria-label="版本号"
+                      >
+                        <canvas id="bm-app-version" class="bm-canvas"></canvas>
+                      </button>
+                      <button
+                        id="btn-release-notice"
+                        class="release-notice-entry-btn"
+                        type="button"
+                        aria-label="查看更新公告"
+                        title="查看 v1.0.2 更新公告"
+                      >
+                        <span class="mini-cursor" aria-hidden="true"></span>
+                        <canvas
+                          id="bm-release-notice-entry"
+                          class="bm-canvas"
+                          data-bm-static="查看更新公告"
+                          data-bm-scale="0.54"
+                          data-bm-jitter="subtle"
+                          data-bm-color="accent"
+                        ></canvas>
+                      </button>
+                    </div>
                     <span id="debug-unlock-hint" class="debug-unlock-hint hidden" aria-live="polite">
                       <canvas id="bm-debug-unlock-hint" class="bm-canvas"></canvas>
                     </span>
@@ -791,6 +813,98 @@
           </div>
         </main>
       </div>
+
+      <!-- Batch 7C: v1.0.2 原版羊皮纸版本更新公告覆盖弹窗（全原版 BMFont 紧凑版，首次升级开面板弹出，点一下即关） -->
+      <section
+        id="release-notice-overlay"
+        class="release-notice-overlay hidden"
+        role="dialog"
+        aria-modal="true"
+        aria-label="糖梅宝宝 v1.0.2 更新公告"
+        aria-hidden="true"
+      >
+        <div id="release-notice-sheet" class="release-notice-sheet">
+          <div class="release-notice-shadow" aria-hidden="true"></div>
+          <div class="release-notice-sheet-bg" aria-hidden="true"></div>
+          <span class="paper-pin pin-left" aria-hidden="true"></span>
+          <span class="paper-pin pin-right" aria-hidden="true"></span>
+
+          <div class="release-notice-content">
+            <header class="release-notice-header">
+              <canvas
+                id="bm-release-notice-title"
+                class="bm-canvas"
+                data-bm-static="糖梅宝宝 v1.0.2 更新公告"
+                data-bm-scale="0.68"
+                data-bm-jitter="handwritten"
+                data-bm-color="primary"
+              ></canvas>
+              <canvas
+                id="bm-release-notice-close-hint"
+                class="bm-canvas"
+                data-bm-static="点击任意处关闭"
+                data-bm-scale="0.46"
+                data-bm-jitter="subtle"
+                data-bm-color="secondary"
+              ></canvas>
+            </header>
+
+            <div id="release-notice-alert" class="release-notice-alert" role="note" aria-label="老用户升级补全素材提醒">
+              <canvas
+                id="bm-release-notice-alert-1"
+                class="bm-canvas"
+                data-bm-static="! 老用户升级请先点 [设置 -> 补全素材]"
+                data-bm-scale="0.56"
+                data-bm-jitter="subtle"
+                data-bm-color="updateRed"
+              ></canvas>
+              <canvas
+                id="bm-release-notice-alert-2"
+                class="bm-canvas"
+                data-bm-static="补齐 77 项新素材 (68->145), 否则部分新道具/音效缺失"
+                data-bm-scale="0.52"
+                data-bm-jitter="subtle"
+                data-bm-color="updateRed"
+              ></canvas>
+            </div>
+
+            <div id="release-notice-hero" class="release-notice-hero">
+              <canvas
+                id="bm-release-notice-hero"
+                class="bm-canvas"
+                data-bm-static="“全新内容”已出现在桌面！"
+                data-bm-scale="1.08"
+                data-bm-jitter="handwritten"
+                data-bm-color="primary"
+              ></canvas>
+            </div>
+
+            <div class="pencil-rule release-notice-rule" aria-hidden="true"></div>
+
+            <div id="release-notice-summary" class="release-notice-summary" aria-label="本次更新摘要">
+              <canvas
+                id="bm-release-notice-summary"
+                class="bm-canvas"
+                data-bm-static="50 种药丸与大药丸、44 张塔罗/逆位塔罗、多种新增掉落物"
+                data-bm-scale="0.56"
+                data-bm-jitter="handwritten"
+                data-bm-color="primary"
+              ></canvas>
+            </div>
+
+            <div id="release-notice-easter" class="release-notice-easter">
+              <canvas
+                id="bm-release-notice-easter"
+                class="bm-canvas"
+                data-bm-static="点击7下版本号有神秘小彩蛋~"
+                data-bm-scale="0.52"
+                data-bm-jitter="subtle"
+                data-bm-color="accent"
+              ></canvas>
+            </div>
+          </div>
+        </div>
+      </section>
 
       <!-- Batch 7B-UI: 隐藏彩蛋「糖梅调试台 · Debug Console」（深红恶魔房底板 + 原版浅色撕边羊皮纸 + 顶部双图钉 + 4行紧凑大字号） -->
       <section

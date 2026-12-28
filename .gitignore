@@ -3,3 +3,4 @@ dist/
 build/icon.ico
 config.json
 assets/raw/
+promo_out/

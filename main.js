@@ -87,10 +87,11 @@ const {
   DSH_DEFAULT_PORT,
   createDshLoopbackServer,
 } = require('./src/services/agent_quota.js');
-const { UpdateService, DEFAULT_RELEASE_URL } = require('./src/services/updater.js');
+const { UpdateService, DEFAULT_RELEASE_URL, parseSemver, compareSemver } = require('./src/services/updater.js');
 
 const VALID_SCALES = Object.freeze([1, 1.5, 2, 3]);
 const VALID_SKINS = Object.freeze(['classic', 'delirium', 'fruity', 'delirium_fruity']);
+const RELEASE_NOTICE_VERSION = '1.0.2';
 
 const CHANNELS = Object.freeze({
   SET_IGNORE_MOUSE: 'baby-plum:set-ignore-mouse',
@@ -148,6 +149,7 @@ const CHANNELS = Object.freeze({
   IMPORT_GET_STATE: 'baby-plum:import-get-state',
   IMPORT_START: 'baby-plum:import-start',
   SET_AUTO_START: 'baby-plum:set-auto-start',
+  RELEASE_NOTICE_MARK_SEEN: 'baby-plum:release-notice-mark-seen',
   GET_STARTUP_STATE: 'baby-plum:get-startup-state',
   MAIN_WINDOW_SHOWN: 'baby-plum:main-window-shown',
   CONSUME_STARTUP_FLUTE: 'baby-plum:consume-startup-flute',
@@ -329,6 +331,7 @@ let win32Shell32 = undefined;
 let win32QueryUserNotificationState = undefined;
 let isContextMenuOpen = false;
 let isPanelOpen = false;
+let hasPanelBeenShown = false;
 let panelShownAt = 0;
 let isTraySpared = false;
 let isTrayMuted = false;
@@ -343,6 +346,7 @@ let reminderScheduler = null;
 let onlineCareDecayTimer = null;
 let onlineCareDecayCarry = { fullness: 0, vitality: 0, mood: 0 };
 let lastOnlineCareDecayTs = 0;
+let careDecayPausedAt = 0;
 let displayListenerAttached = false;
 let powerListenersAttached = false;
 let rendererRecoveryTimestamps = [];
@@ -357,6 +361,7 @@ let cachedBmFontBytes = undefined;
 let cachedAppIcon = null;
 const cachedSkinIcons = new Map();
 let configStorage = null;
+let configStorageBaseDir = null;
 let latestConfigCache = null;
 let latestPanelState = null;
 let latestCareNotice = null;
@@ -377,7 +382,8 @@ let importState = {
 
 function readPackageVersion() {
   try {
-    const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
+    const raw = fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8').replace(/^\uFEFF/, '');
+    const pkg = JSON.parse(raw);
     return pkg && typeof pkg.version === 'string' ? pkg.version : '1.0.0';
   } catch (_error) {
     return '1.0.0';
@@ -894,6 +900,120 @@ function sanitizeDisabledInteractiveIds(rawIds) {
   return out;
 }
 
+function sanitizeReleaseNoticeVersion(value) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  const parsed = parseSemver(trimmed);
+  if (parsed && parsed.normalized) return parsed.normalized;
+  return trimmed.replace(/^v/i, '').slice(0, 32);
+}
+
+function shouldAutoShowReleaseNotice(options = null) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const appVersion =
+    typeof opts.appVersion === 'string' && opts.appVersion.trim().length > 0
+      ? opts.appVersion.trim()
+      : APP_VERSION;
+  const targetVersion =
+    typeof opts.targetVersion === 'string' && opts.targetVersion.trim().length > 0
+      ? opts.targetVersion.trim()
+      : RELEASE_NOTICE_VERSION;
+  const lastSeenVersion = sanitizeReleaseNoticeVersion(opts.lastSeenVersion);
+
+  const cmpCurrent = compareSemver(appVersion, targetVersion);
+  if (cmpCurrent === null || cmpCurrent < 0) return false;
+  if (!lastSeenVersion) return true;
+
+  const cmpSeen = compareSemver(lastSeenVersion, targetVersion);
+  if (cmpSeen === null) {
+    return lastSeenVersion !== sanitizeReleaseNoticeVersion(targetVersion);
+  }
+  return cmpSeen < 0;
+}
+
+function buildReleaseNoticeSnapshot(cfg, options = null) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const currentVersion =
+    typeof opts.appVersion === 'string' && opts.appVersion.trim().length > 0
+      ? opts.appVersion.trim()
+      : APP_VERSION;
+  const targetVersion =
+    typeof opts.targetVersion === 'string' && opts.targetVersion.trim().length > 0
+      ? opts.targetVersion.trim()
+      : RELEASE_NOTICE_VERSION;
+  const lastSeenVersion = sanitizeReleaseNoticeVersion(cfg && cfg.lastSeenReleaseNoticeVersion);
+  const panelOpened = typeof opts.panelOpened === 'boolean' ? opts.panelOpened : hasPanelBeenShown;
+  const shouldAutoShow = shouldAutoShowReleaseNotice({
+    appVersion: currentVersion,
+    lastSeenVersion,
+    targetVersion,
+  });
+  return {
+    version: targetVersion,
+    appVersion: currentVersion,
+    lastSeenVersion,
+    shouldAutoShow,
+    panelOpened,
+  };
+}
+
+function handleMarkReleaseNoticeSeenInMain(payload = null, deps = null) {
+  const opts = deps && typeof deps === 'object' ? deps : {};
+  const requestedRaw =
+    payload && typeof payload === 'object' && typeof payload.version === 'string'
+      ? payload.version
+      : typeof payload === 'string'
+      ? payload
+      : RELEASE_NOTICE_VERSION;
+  const targetVersion = sanitizeReleaseNoticeVersion(requestedRaw) || RELEASE_NOTICE_VERSION;
+  if (!parseSemver(targetVersion)) {
+    return { ok: false, reason: 'invalid_version', lastSeenReleaseNoticeVersion: '' };
+  }
+
+  if (opts.storage && typeof opts.storage.update === 'function') {
+    const saved = sanitizeBusinessConfig(opts.storage.update({ lastSeenReleaseNoticeVersion: targetVersion }));
+    return {
+      ok: true,
+      lastSeenReleaseNoticeVersion: saved.lastSeenReleaseNoticeVersion,
+      releaseNotice: buildReleaseNoticeSnapshot(saved, {
+        appVersion: opts.appVersion,
+        targetVersion: opts.targetVersion || RELEASE_NOTICE_VERSION,
+        panelOpened: typeof opts.panelOpened === 'boolean' ? opts.panelOpened : true,
+      }),
+    };
+  }
+
+  if (typeof opts.configDir === 'string' && opts.configDir.trim().length > 0) {
+    const isolatedStorage = new Storage({
+      adapter: createFileAdapter(fs, path, path.resolve(opts.configDir.trim())),
+      defaults: loadDefaultConfigSchema(),
+      key: 'config.json',
+    });
+    const saved = sanitizeBusinessConfig(isolatedStorage.update({ lastSeenReleaseNoticeVersion: targetVersion }));
+    return {
+      ok: true,
+      lastSeenReleaseNoticeVersion: saved.lastSeenReleaseNoticeVersion,
+      releaseNotice: buildReleaseNoticeSnapshot(saved, {
+        appVersion: opts.appVersion,
+        targetVersion: opts.targetVersion || RELEASE_NOTICE_VERSION,
+        panelOpened: typeof opts.panelOpened === 'boolean' ? opts.panelOpened : true,
+      }),
+    };
+  }
+
+  const saved = saveUserConfigPatch({ lastSeenReleaseNoticeVersion: targetVersion });
+  return {
+    ok: true,
+    lastSeenReleaseNoticeVersion: saved.lastSeenReleaseNoticeVersion,
+    releaseNotice: buildReleaseNoticeSnapshot(saved, {
+      appVersion: opts.appVersion,
+      targetVersion: opts.targetVersion || RELEASE_NOTICE_VERSION,
+      panelOpened: typeof opts.panelOpened === 'boolean' ? opts.panelOpened : hasPanelBeenShown,
+    }),
+  };
+}
+
 function sanitizeBusinessConfig(cfg) {
   const safeScale = cfg && VALID_SCALES.includes(cfg.scale) ? cfg.scale : 2;
   const safeMuted = cfg && typeof cfg.muted === 'boolean' ? cfg.muted : false;
@@ -908,6 +1028,9 @@ function sanitizeBusinessConfig(cfg) {
   const safeSedentaryReminderEnabled =
     cfg && typeof cfg.sedentaryReminderEnabled === 'boolean' ? cfg.sedentaryReminderEnabled : true;
   const safeSkin = cfg && typeof cfg.skin === 'string' && VALID_SKINS.includes(cfg.skin) ? cfg.skin : 'classic';
+  const safeLastSeenReleaseNoticeVersion = sanitizeReleaseNoticeVersion(
+    cfg && cfg.lastSeenReleaseNoticeVersion
+  );
   const safeDisabledInteractiveIds = sanitizeDisabledInteractiveIds(cfg && cfg.disabled_interactive_ids);
   const safeBasement = basementCore.sanitizeBasementState(cfg && cfg.basement);
   const safePocketCodex = pocketCatalogCore.sanitizePocketCodex(cfg && cfg.pocket_codex);
@@ -944,6 +1067,7 @@ function sanitizeBusinessConfig(cfg) {
     sedentaryReminderEnabled: safeSedentaryReminderEnabled,
     position: safePosition,
     skin: safeSkin,
+    lastSeenReleaseNoticeVersion: safeLastSeenReleaseNoticeVersion,
     disabled_interactive_ids: safeDisabledInteractiveIds,
     economy: safeEconomy,
     basement: safeBasement,
@@ -952,14 +1076,15 @@ function sanitizeBusinessConfig(cfg) {
 }
 
 function ensureConfigStorage() {
-  if (configStorage) return configStorage;
   const baseDir = resolveConfigDirectory();
+  if (configStorage && configStorageBaseDir === baseDir) return configStorage;
   const defaults = loadDefaultConfigSchema();
   configStorage = new Storage({
     adapter: createFileAdapter(fs, path, baseDir),
     defaults,
     key: 'config.json',
   });
+  configStorageBaseDir = baseDir;
   return configStorage;
 }
 
@@ -1053,6 +1178,9 @@ function saveUserConfigPatch(patch) {
     if (typeof patch.skin === 'string' && VALID_SKINS.includes(patch.skin)) {
       safePatch.skin = patch.skin;
     }
+    if (typeof patch.lastSeenReleaseNoticeVersion === 'string') {
+      safePatch.lastSeenReleaseNoticeVersion = sanitizeReleaseNoticeVersion(patch.lastSeenReleaseNoticeVersion);
+    }
     if (Array.isArray(patch.disabled_interactive_ids)) {
       safePatch.disabled_interactive_ids = sanitizeDisabledInteractiveIds(patch.disabled_interactive_ids);
     }
@@ -1090,6 +1218,8 @@ function saveUserConfigPatch(patch) {
       latestPanelState.sedentaryReminderEnabled = saved.sedentaryReminderEnabled;
       latestPanelState.scale = saved.scale;
       latestPanelState.skin = saved.skin;
+      latestPanelState.lastSeenReleaseNoticeVersion = saved.lastSeenReleaseNoticeVersion;
+      latestPanelState.releaseNotice = buildReleaseNoticeSnapshot(saved);
       latestPanelState.disabled_interactive_ids = saved.disabled_interactive_ids.slice();
       pushPanelStateToWindow();
     }
@@ -3490,10 +3620,12 @@ function handleSystemBeforeSleepOrLock(reason = 'system-suspend') {
 }
 
 function handlePowerSuspend() {
+  pauseOnlineCareDecayForSleepOrLock(Date.now());
   handleSystemBeforeSleepOrLock('system-suspend');
 }
 
 function handleLockScreen() {
+  pauseOnlineCareDecayForSleepOrLock(Date.now());
   if (reminderScheduler) {
     reminderScheduler.handleScreenLockOrUnlock('lock-screen', Date.now());
   }
@@ -3515,6 +3647,7 @@ function handleSystemResumeOrRecover(reason = 'system-resume') {
 }
 
 function handleUnlockScreen() {
+  resumeOnlineCareDecayAfterSleepOrLock(Date.now());
   if (reminderScheduler) {
     reminderScheduler.handleScreenLockOrUnlock('unlock-screen', Date.now());
   }
@@ -3522,6 +3655,7 @@ function handleUnlockScreen() {
 }
 
 function handlePowerResume() {
+  resumeOnlineCareDecayAfterSleepOrLock(Date.now());
   if (reminderScheduler) {
     reminderScheduler.handleSystemResume(Date.now());
   }
@@ -4059,14 +4193,76 @@ function startReminderScheduler() {
   }, remindersCore.HOURLY_CHECK_INTERVAL_MS);
 }
 
+function pauseOnlineCareDecayForSleepOrLock(nowMs = Date.now()) {
+  if (careDecayPausedAt <= 0) {
+    careDecayPausedAt = Number.isFinite(nowMs) ? nowMs : Date.now();
+  }
+}
+
+function resumeOnlineCareDecayAfterSleepOrLock(nowMs = Date.now(), deps = null) {
+  const opts = deps && typeof deps === 'object' ? deps : {};
+  const ts = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const pausedSince = Number.isFinite(opts.pausedSince) ? opts.pausedSince : careDecayPausedAt;
+  if (!opts.dryRun) {
+    careDecayPausedAt = 0;
+    onlineCareDecayCarry = { fullness: 0, vitality: 0, mood: 0 };
+    lastOnlineCareDecayTs = ts;
+  }
+  if (!Number.isFinite(pausedSince) || pausedSince <= 0 || ts <= pausedSince) {
+    return { ok: true, appliedOffline: false, changed: false };
+  }
+  const ecoCfg = getEconomyConfig();
+  const cfg = opts.config ? sanitizeBusinessConfig(opts.config) : latestConfigCache || loadUserConfig();
+  const baseEco = Object.assign({}, cfg.economy, { last_care_ts: pausedSince });
+  const nextEconomy = economyCore.applyOfflineDecay(baseEco, ts, ecoCfg);
+  const changed =
+    nextEconomy.vitality !== cfg.economy.vitality ||
+    nextEconomy.fullness !== cfg.economy.fullness ||
+    nextEconomy.mood !== cfg.economy.mood;
+
+  if (opts.dryRun) {
+    return {
+      ok: true,
+      appliedOffline: true,
+      changed,
+      economy: economyCore.buildEconomyView(nextEconomy, ts, ecoCfg),
+    };
+  }
+  if (changed) {
+    persistEconomyLedger(nextEconomy);
+    broadcastEconomyAndPanel({
+      ok: true,
+      reason: 'sleep_offline_care_decay',
+      skipCareNotice: true,
+    });
+  }
+  return {
+    ok: true,
+    appliedOffline: true,
+    changed,
+    economy: economyCore.buildEconomyView(nextEconomy, ts, ecoCfg),
+  };
+}
+
 /**
  * 执行一次在线状态时间衰减结算（每 5 分钟一次，-12 饱腹 / -10 活力 / -8 心情 每小时，最低至 0，同步双窗）。
+ * 休眠/锁屏或溜溜笛收起态下暂停在线衰减，避免唤醒时误按在线速率把三维扣穿 15 保底。
  */
 function runOnlineCareDecayTickInMain(deps = null) {
   const opts = deps && typeof deps === 'object' ? deps : {};
   const ecoCfg = getEconomyConfig();
   const normalizedCfg = economyCore.normalizeEconomyConfig(ecoCfg);
   const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+  const isPaused =
+    typeof opts.isPaused === 'boolean'
+      ? opts.isPaused
+      : !opts.dryRun && (careDecayPausedAt > 0 || isTraySpared);
+  if (isPaused) {
+    if (!opts.dryRun) {
+      lastOnlineCareDecayTs = nowMs;
+    }
+    return { ok: true, skipped: true, changed: false, elapsedMs: 0 };
+  }
   const elapsedMs =
     Number.isFinite(opts.elapsedMs) && opts.elapsedMs > 0
       ? opts.elapsedMs
@@ -4122,6 +4318,7 @@ function stopOnlineCareDecayScheduler() {
   }
   onlineCareDecayCarry = { fullness: 0, vitality: 0, mood: 0 };
   lastOnlineCareDecayTs = 0;
+  careDecayPausedAt = 0;
 }
 
 function startOnlineCareDecayScheduler() {
@@ -4544,6 +4741,8 @@ function buildDefaultPanelState() {
     careNotice: latestCareNotice,
     updateState: getUpdateStateSnapshot(),
     importState: getImportStateSnapshot(),
+    lastSeenReleaseNoticeVersion: sanitizeReleaseNoticeVersion(cfg.lastSeenReleaseNoticeVersion),
+    releaseNotice: buildReleaseNoticeSnapshot(cfg),
     hudVisible: false,
     petState: 'idle',
     stateLabel: 'IDLE',
@@ -4598,6 +4797,8 @@ function getPanelStateSnapshot() {
     careNotice: latestCareNotice,
     updateState: getUpdateStateSnapshot(),
     importState: getImportStateSnapshot(),
+    lastSeenReleaseNoticeVersion: sanitizeReleaseNoticeVersion(cfg.lastSeenReleaseNoticeVersion),
+    releaseNotice: buildReleaseNoticeSnapshot(cfg),
     version: APP_VERSION,
   });
 }
@@ -4738,6 +4939,7 @@ function showPanelWindow(anchorInDisplay = null) {
 
   clearPanelBlurRecheckTimer();
   isPanelOpen = true;
+  hasPanelBeenShown = true;
   panelShownAt = Date.now();
 
   // 面板打开期间强制主画布保持 THROUGH，严防抢焦点或锁死穿透，且绝不中断自主招式
@@ -8284,6 +8486,9 @@ function registerIpcHandlers() {
 
   // 开机自启动与启动溜溜笛 IPC 通道
   ipcMain.handle(CHANNELS.SET_AUTO_START, (_event, enabled) => setAutoStartInMain(Boolean(enabled)));
+  ipcMain.handle(CHANNELS.RELEASE_NOTICE_MARK_SEEN, (_event, payload) =>
+    handleMarkReleaseNoticeSeenInMain(payload)
+  );
   ipcMain.handle(CHANNELS.GET_STARTUP_STATE, () => ({
     shown: isMainWindowShown,
     consumed: startupFluteConsumed,
@@ -8869,9 +9074,16 @@ module.exports = {
   handleCareFeedDropInMain,
   handleConsumePetStatusInMain,
   runOnlineCareDecayTickInMain,
+  pauseOnlineCareDecayForSleepOrLock,
+  resumeOnlineCareDecayAfterSleepOrLock,
   startOnlineCareDecayScheduler,
   stopOnlineCareDecayScheduler,
   bootstrapSingleInstance,
+  RELEASE_NOTICE_VERSION,
+  sanitizeReleaseNoticeVersion,
+  shouldAutoShowReleaseNotice,
+  buildReleaseNoticeSnapshot,
+  handleMarkReleaseNoticeSeenInMain,
   sanitizeDisabledInteractiveIds,
   sanitizeBusinessConfig,
   toggleInteractiveItemEnabled,

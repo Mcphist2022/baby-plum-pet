@@ -345,7 +345,7 @@
       const tearsVal = typeof snapshot.tearsEnabled === 'boolean' ? snapshot.tearsEnabled : true;
       const tearsText = tearsVal ? 'ON' : 'OFF';
       const coinDropVal = typeof snapshot.coinDropEnabled === 'boolean' ? snapshot.coinDropEnabled : true;
-      const coinDropText = coinDropVal ? 'DROP' : 'AUTO';
+      const coinDropText = coinDropVal ? 'ON' : 'OFF';
 
       const headerLines = [
         { text: 'BABY PLUM DEBUG HUD [F9]', color: '#f8fafc', bold: true },
@@ -369,8 +369,8 @@
           color: '#fde047',
         },
         {
-          text: `COINS: ${coinDropText}`,
-          color: coinDropVal ? '#fde047' : '#38bdf8',
+          text: `DROPS: ${coinDropText}`,
+          color: coinDropVal ? '#fde047' : '#94a3b8',
         },
         { text: `FPS     : ${fps.toFixed(1)}`, color: '#e2e8f0' },
         { text: `DPR     : ${dpr.toFixed(2)} (${Math.round(dpr * 100)}%)`, color: '#e2e8f0' },

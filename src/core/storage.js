@@ -87,6 +87,7 @@
     sedentaryReminderEnabled: true,
     position: null,
     skin: 'classic',
+    lastSeenReleaseNoticeVersion: '',
     disabled_interactive_ids: Object.freeze([]),
     economy: DEFAULT_ECONOMY,
     basement: DEFAULT_BASEMENT,

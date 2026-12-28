@@ -1657,18 +1657,8 @@
       onSpawnCoin: (spec) => {
         if (!spec || fluteMode.isSpared()) return;
         if (suppressNormalCoinForCurrentAction) return;
-        if (!coinDropEnabled) {
-          const resolved = coinPool
-            ? coinPool.resolveCoinSpec(Object.assign({}, spec, { luck: getEffectiveLuck() }))
-            : { kind: spec.kind === 'dime' || spec.kind === 'nickel' ? spec.kind : 'penny', value: 1 };
-          if (bridge && typeof bridge.earnCoins === 'function') {
-            bridge.earnCoins({
-              source: 'auto',
-              kind: resolved.kind,
-            });
-          }
-          return;
-        }
+        // 方案 B：关闭「桌面掉落」后彻底不掉桌面、也不自动入账
+        if (!coinDropEnabled) return;
         if (!coinPool) return;
         coinPool.spawnCoin(
           Object.assign({}, spec, {
@@ -2218,7 +2208,7 @@
     }
 
     function emitCardTears(spec) {
-      if (!spec || typeof spec !== 'object' || !bulletPool) return;
+      if (!tearsEnabled || !spec || typeof spec !== 'object' || !bulletPool) return;
       const ox = currentPet.x;
       const oy = currentPet.y;
       const hasCursor = Number.isFinite(mouse.x) && Number.isFinite(mouse.y);
@@ -2518,7 +2508,7 @@
           });
         },
         spawnBloodStain(offset = null) {
-          if (!bulletPool) return;
+          if (!tearsEnabled || !bulletPool) return;
           const ox =
             offset && Number.isFinite(offset.x)
               ? offset.x
@@ -2930,7 +2920,7 @@
           });
         },
         spawnBloodStain(opts = null) {
-          if (!bulletPool) return;
+          if (!tearsEnabled || !bulletPool) return;
           const o = opts && typeof opts === 'object' ? opts : {};
           const ox = currentPet.x + (Number.isFinite(o.offsetX) ? o.offsetX : 0);
           const oy = currentPet.y + metrics.groundOffsetY + (Number.isFinite(o.offsetY) ? o.offsetY : 0);
@@ -3456,26 +3446,16 @@
         emitDev({ ok: false, reason: fluteMode.isSpared() ? 'spared' : 'pet_hidden' });
         return false;
       }
+      // 方案 B：关闭「桌面掉落」时，所有自然掉落（硬币/炸弹/塔罗/药丸/箱子/特殊掉落）彻底停止且零自动入账
+      if (!isDev && !coinDropEnabled) {
+        return false;
+      }
       const assetsAvail = getAvailableV102Assets();
 
       if (kind === 'golden_penny') {
         if (!assetsAvail.golden_penny) {
           emitDev({ ok: false, reason: 'missing_golden_penny_assets' });
           return false;
-        }
-        if (!coinDropEnabled) {
-          const burst =
-            v102DropsApi && typeof v102DropsApi.simulateGoldenPennyBurst === 'function'
-              ? v102DropsApi.simulateGoldenPennyBurst()
-              : { coins: 1 };
-          if (bridge && typeof bridge.earnCoins === 'function') {
-            bridge.earnCoins({ source: 'golden_burst', count: burst.coins });
-          }
-          audioManager.unlock();
-          audioManager.play('penny_pickup');
-          showPetToast(`+${burst.coins}¢ 金硬币`, 2600, timestamp);
-          emitDev({ ok: true, reason: `coin_drop_disabled_burst_${burst.coins}`, x: currentPet.x, y: currentPet.y });
-          return true;
         }
         if (!coinPool || coinPool.getActiveCountByKind('golden') >= 1) {
           emitDev({ ok: false, reason: !coinPool ? 'no_coin_pool' : 'golden_penny_already_active' });
@@ -3502,18 +3482,6 @@
         if (!assetsAvail.lucky_penny) {
           emitDev({ ok: false, reason: 'missing_lucky_penny_assets' });
           return false;
-        }
-        if (!coinDropEnabled) {
-          const curDailyLuck = getEffectiveDailyLuck();
-          const maxed = curDailyLuck >= 10;
-          if (bridge && typeof bridge.earnCoins === 'function') {
-            bridge.earnCoins({ source: 'auto', kind: 'lucky' });
-          }
-          audioManager.unlock();
-          audioManager.play('pickup_lucky');
-          showPetToast(maxed ? '幸运已满' : '幸运 +1', 2600, timestamp);
-          emitDev({ ok: true, reason: 'coin_drop_disabled_auto', x: currentPet.x, y: currentPet.y });
-          return true;
         }
         if (!coinPool) {
           emitDev({ ok: false, reason: 'no_coin_pool' });
@@ -3812,7 +3780,7 @@
     }
 
     function triggerV102ActionRoll(action, options = {}) {
-      if (!v102DropEngine || fluteMode.isSpared() || !stateMachine.isPetVisible()) {
+      if (!coinDropEnabled || !v102DropEngine || fluteMode.isSpared() || !stateMachine.isPetVisible()) {
         return { drop: null, suppressNormalCoin: false };
       }
       const nowMs =
@@ -4587,25 +4555,16 @@
         if (typeof patch.coin_drop_enabled === 'boolean') {
           const prevCoinDrop = coinDropEnabled;
           coinDropEnabled = patch.coin_drop_enabled;
-          if (prevCoinDrop && !coinDropEnabled && coinPool) {
-            const drained = coinPool.drainUncollectedCoins();
+          // 方案 B：热切关闭「桌面掉落」时直接清场全部桌面拾取物与炸弹（零自动入账），并重算穿透态
+          if (prevCoinDrop && !coinDropEnabled) {
+            if (coinPool) coinPool.clear();
+            if (cardPool) cardPool.clear();
+            if (pillPool) pillPool.clear();
+            if (specialDropPool) specialDropPool.clear();
+            if (companionPool) companionPool.clear();
+            if (bombPool) bombPool.clear();
+            clearActiveChestLootTimers();
             passThrough.evaluate(mouse, getActiveHitTargets());
-            if (drained.count > 0 && bridge && typeof bridge.earnCoins === 'function') {
-              bridge.earnCoins({
-                source: 'flush',
-                penny: drained.byKind.penny,
-                nickel: drained.byKind.nickel,
-                dime: drained.byKind.dime,
-                goldenBurstCoins: drained.goldenBurstCoins || 0,
-                lucky: drained.luckyCount || 0,
-              });
-            }
-            if (drained.goldenBurstCoins > 0) {
-              showPetToast(`+${drained.goldenBurstCoins}¢ 金硬币`, 2600, performance.now());
-            } else if (drained.luckyCount > 0) {
-              const curDailyLuck = getEffectiveDailyLuck();
-              showPetToast(curDailyLuck >= 10 ? '幸运已满' : `幸运 +${Math.min(drained.luckyCount, 10 - curDailyLuck)}`, 2600, performance.now());
-            }
           }
         }
         if (VALID_SCALES.includes(patch.scale) && patch.scale !== metrics.scale) {
@@ -4638,6 +4597,15 @@
       eventBus.on('egg:defeat', () => {
         inputRouter.cancel();
         clearAllPointerPresses();
+        clearActiveChestLootTimers();
+        resetTransientCardEffects({ cancelBombs: true, clearBanners: true, restoreFlightOrigin: false });
+        resetTransientPillEffects({
+          cancelBombs: true,
+          clearBanners: true,
+          clearCompanions: true,
+          clearSpecialDrops: false,
+          clearSpawnedPills: false,
+        });
         passThrough.forceThrough({ reason: 'egg-defeat', notifyMain: true });
         syncPanelStateNow();
       }),

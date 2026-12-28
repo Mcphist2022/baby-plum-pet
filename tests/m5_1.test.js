@@ -1107,7 +1107,7 @@ test('M5.2-1 coin_drop_enabled 关闭自动入账、热切清屏零吞币防重�
   assert.equal(pool.getFloatSlots().filter((f) => f.active).length, 0);
   assert.equal(sfxPlayed.length, sfxBeforeAuto, 'auto-credit must NOT play penny_drop SFX');
 
-  // 4. F9 调试 HUD 显示 COINS: DROP / COINS: AUTO
+  // 4. F9 调试 HUD 显示 DROPS: ON / DROPS: OFF（方案 B 桌面掉落总开关）
   const texts = [];
   const mockCtx = {
     imageSmoothingEnabled: true,
@@ -1133,10 +1133,10 @@ test('M5.2-1 coin_drop_enabled 关闭自动入账、热切清屏零吞币防重�
   };
   const hud = new DebugHud({ initialVisible: true });
   hud.render(mockCtx, { state: 'IDLE', passThroughMode: 'THROUGH', fps: 60, dpr: 1, coinDropEnabled: true });
-  assert.ok(texts.includes('COINS: DROP'), `expected COINS: DROP in ${JSON.stringify(texts)}`);
+  assert.ok(texts.includes('DROPS: ON'), `expected DROPS: ON in ${JSON.stringify(texts)}`);
   texts.length = 0;
   hud.render(mockCtx, { state: 'IDLE', passThroughMode: 'THROUGH', fps: 60, dpr: 1, coinDropEnabled: false });
-  assert.ok(texts.includes('COINS: AUTO'), `expected COINS: AUTO in ${JSON.stringify(texts)}`);
+  assert.ok(texts.includes('DROPS: OFF'), `expected DROPS: OFF in ${JSON.stringify(texts)}`);
 });
 
 test('M5.2-2 DeepSeek Harness 本地 127.0.0.1 回环推送服务：白名单校验、400 拒绝防污染、16KB 限流与羊皮纸动态显隐', async () => {

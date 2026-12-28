@@ -646,18 +646,18 @@ html.no-paper-sprites .stage-sheet {
   display: flex;
   flex-direction: column;
   gap: 1px;
-  border-radius: 3px;
   padding: 1px 2px;
-  transition: background-color 180ms ease, box-shadow 180ms ease;
 }
 
+/* 低状态 (<30) 不加橙色边框或底色，仅在数值右侧显示原版 BMFont 红色感叹号 */
 .heart-col.stat-warn {
-  background: rgba(234, 88, 12, 0.16);
-  box-shadow: inset 0 0 0 1px rgba(234, 88, 12, 0.72);
+  background: transparent;
+  box-shadow: none;
 }
 
-.heart-col.stat-warn .heart-canvas {
-  filter: drop-shadow(0 0 2px rgba(239, 68, 68, 0.7));
+.stat-warn-mark {
+  margin-left: 5px;
+  flex-shrink: 0;
 }
 
 .heart-head {
@@ -1057,6 +1057,39 @@ html.no-paper-sprites .stage-sheet {
   flex-direction: column;
   align-items: flex-start;
   gap: 0;
+}
+
+.about-version-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.release-notice-entry-btn {
+  border: none;
+  background: transparent;
+  padding: 0 2px 0 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  cursor: pointer;
+  line-height: 1;
+  transition: transform 80ms ease;
+}
+
+.release-notice-entry-btn:hover {
+  transform: translateX(2px);
+}
+
+.release-notice-entry-btn:hover .mini-cursor,
+.release-notice-entry-btn:focus-visible .mini-cursor {
+  visibility: visible;
+}
+
+.release-notice-entry-btn:focus-visible {
+  outline: 1px solid var(--ink-accent);
+  outline-offset: 1px;
 }
 
 .hidden {
@@ -2358,4 +2391,149 @@ html.no-paper-sprites .debug-sheet-bg {
   display: flex;
   align-items: center;
   overflow: hidden;
+}
+
+/* ==================== 7. Batch 7C: v1.0.2 原版羊皮纸版本更新公告覆盖弹窗（全原版 BMFont 紧凑版） ==================== */
+/* z-index: 23 严格低于顶部拖拽区(25)、关闭 ×(35)、暗角层(30)与调试台(24)，绝不抢占原窗口拖拽与关闭按钮 */
+.release-notice-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 23;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px 24px 12px 24px;
+  background: rgba(29, 21, 17, 0.56);
+  cursor: pointer;
+  overflow: hidden;
+  -webkit-app-region: no-drag;
+}
+
+.release-notice-sheet {
+  position: relative;
+  z-index: 2;
+  width: 392px;
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+
+.release-notice-shadow {
+  position: absolute;
+  inset: 4px -4px -5px 4px;
+  background-image: var(--raw-menushadow, none);
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+  transform: rotate(-0.55deg);
+  pointer-events: none;
+  opacity: 0.62;
+  z-index: 0;
+}
+
+.release-notice-sheet-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  transform: rotate(-0.3deg);
+  transform-origin: center center;
+  background-color: transparent;
+  border: 10px solid transparent;
+  border-image-source: var(--ui-paper-blank-url);
+  border-image-slice: 20 20 20 20 fill;
+  border-image-width: 10px;
+  border-image-repeat: stretch;
+  filter: drop-shadow(2px 3px 4px rgba(26, 18, 14, 0.42));
+}
+
+html.no-paper-sprites .release-notice-sheet-bg {
+  background-color: var(--paper-fallback);
+  border-color: #2b2420;
+}
+
+.release-notice-sheet .pin-left {
+  top: 4px;
+  left: 10px;
+  width: 13px;
+  height: 13px;
+  transform: rotate(-8deg);
+}
+
+.release-notice-sheet .pin-right {
+  top: 4px;
+  right: 12px;
+  width: 13px;
+  height: 13px;
+  transform: rotate(7deg);
+}
+
+.release-notice-content {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  padding: 13px 16px 12px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  overflow: hidden;
+  font-family: var(--font-pixel);
+  color: var(--ink-primary);
+}
+
+.release-notice-header {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* 最顶部强提醒：纯原版 BMFont 醒目红字 + 极轻暖红墨晕，零现代边框 */
+.release-notice-alert {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 6px;
+  background: rgba(200, 40, 40, 0.08);
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+/* 中央视觉焦点：原版大字成就标语（“全新内容”已出现在桌面！） */
+.release-notice-hero {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 11px 0 9px 0;
+  flex-shrink: 0;
+}
+
+.release-notice-rule {
+  width: 100%;
+  margin: 0;
+}
+
+/* 正文说明：单行居中原版 BMFont */
+.release-notice-summary {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+/* 文末彩蛋提示：原版 BMFont 克制一笔 */
+.release-notice-easter {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
 }

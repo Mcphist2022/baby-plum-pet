@@ -15,14 +15,15 @@ const { EventBus } = require('../src/core/event_bus.js');
 const { InputRouter } = require('../src/pet/input_router.js');
 const { PetStateMachine } = require('../src/pet/state_machine.js');
 const { computeReminderHintRect } = require('../src/engine/renderer.js');
+const { compareSemver } = require('../src/services/updater.js');
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-test('v1.0.1-A-1 package.json 版本号已升至 1.0.1，config.default.json 与 DEFAULT_CONFIG 包含 4 项新默认开关', () => {
+test('v1.0.1-A-1 package.json 版本号 >= 1.0.1，config.default.json 与 DEFAULT_CONFIG 包含 4 项新默认开关', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '1.0.1');
+  assert.ok(compareSemver(pkg.version, '1.0.1') >= 0, `expected package.json version >= 1.0.1, got ${pkg.version}`);
 
   const cfgDefault = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'config.default.json'), 'utf8'));
   for (const key of ['autoStart', 'startupFluteEnabled', 'hourlyChimeEnabled', 'sedentaryReminderEnabled']) {

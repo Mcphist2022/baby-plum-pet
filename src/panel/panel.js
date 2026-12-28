@@ -119,6 +119,74 @@
   const DEBUG_EASTER_EGG_THRESHOLD = 7;
   const DEBUG_EASTER_EGG_HINT_START = 4;
   const DEBUG_EASTER_EGG_WINDOW_MS = 1500;
+  const RELEASE_NOTICE_VERSION = '1.0.2';
+
+  /**
+   * Batch 7C: 版本更新公告弹窗状态机（升级重启后首次打开控制面板自动弹出，点击即关并持久化已读版本号，支持设置页手动复看）。
+   */
+  function createReleaseNoticeController(options = null) {
+    const opts = options && typeof options === 'object' ? options : {};
+    const targetVersion =
+      typeof opts.targetVersion === 'string' && opts.targetVersion.trim().length > 0
+        ? opts.targetVersion.trim()
+        : RELEASE_NOTICE_VERSION;
+
+    let visible = false;
+    let manualOpen = false;
+    let dismissedThisSession = false;
+    let lastSeenVersion = '';
+
+    return {
+      syncFromState(releaseNoticeState) {
+        const rn = releaseNoticeState && typeof releaseNoticeState === 'object' ? releaseNoticeState : null;
+        if (!rn) return { visible, justOpened: false };
+        if (typeof rn.lastSeenVersion === 'string') {
+          lastSeenVersion = rn.lastSeenVersion.trim();
+        }
+        if (dismissedThisSession) {
+          return { visible, justOpened: false };
+        }
+        if (rn.shouldAutoShow && rn.panelOpened && !visible) {
+          visible = true;
+          manualOpen = false;
+          return { visible: true, justOpened: true };
+        }
+        return { visible, justOpened: false };
+      },
+      openManual() {
+        const wasVisible = visible;
+        visible = true;
+        manualOpen = true;
+        return { visible: true, justOpened: !wasVisible };
+      },
+      dismiss() {
+        if (!visible) {
+          return { visible: false, justClosed: false, shouldPersist: false, version: targetVersion };
+        }
+        visible = false;
+        const shouldPersist = lastSeenVersion !== targetVersion;
+        dismissedThisSession = true;
+        lastSeenVersion = targetVersion;
+        manualOpen = false;
+        return { visible: false, justClosed: true, shouldPersist, version: targetVersion };
+      },
+      isVisible() {
+        return visible;
+      },
+      isManualOpen() {
+        return manualOpen;
+      },
+      getState() {
+        return {
+          visible,
+          manualOpen,
+          dismissedThisSession,
+          lastSeenVersion,
+          targetVersion,
+        };
+      },
+    };
+  }
 
   /**
    * 版本号 7 连击彩蛋唤醒状态机（纯会话内存态，绝不持久化；点击间隔 <= 1500ms）。
@@ -655,9 +723,9 @@
   }
 
   const STAT_LOW_WARNING_THRESHOLD = 30;
-  const STAT_WARNING_COLOR = '#ea580c';
+  const STAT_WARNING_COLOR = PANEL_INK.updateRed;
 
-  function drawHeartMeter(canvasEl, value, styleKey, uiHeartsImg, options = null) {
+  function drawHeartMeter(canvasEl, value, styleKey, uiHeartsImg) {
     if (!canvasEl) return;
     const ctx = canvasEl.getContext('2d');
     if (!ctx) return;
@@ -666,20 +734,9 @@
 
     const style = HEART_CROPS[styleKey] || HEART_CROPS.red;
     const safeVal = Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0));
-    const isWarn =
-      options && typeof options.warning === 'boolean'
-        ? options.warning
-        : safeVal < STAT_LOW_WARNING_THRESHOLD;
     const halfUnits = Math.round(safeVal / 10);
     const heartSize = Math.min(14, canvasEl.height);
     const stride = Math.max(14, Math.floor((canvasEl.width - heartSize) / 4));
-
-    if (isWarn) {
-      ctx.fillStyle = 'rgba(234, 88, 12, 0.22)';
-      ctx.fillRect(0, 0, canvasEl.width, canvasEl.height);
-      ctx.fillStyle = STAT_WARNING_COLOR;
-      ctx.fillRect(0, canvasEl.height - 2, canvasEl.width, 2);
-    }
 
     for (let i = 0; i < 5; i += 1) {
       const heartFill = Math.max(0, Math.min(2, halfUnits - i * 2));
@@ -689,7 +746,7 @@
         const crop = heartFill >= 2 ? style.full : heartFill === 1 ? style.half : style.empty;
         ctx.drawImage(uiHeartsImg, crop.x, crop.y, 16, 16, dx, dy, heartSize, heartSize);
       } else {
-        ctx.fillStyle = isWarn && heartFill > 0 ? STAT_WARNING_COLOR : heartFill > 0 ? style.fallbackFull : style.fallbackEmpty;
+        ctx.fillStyle = heartFill > 0 ? style.fallbackFull : style.fallbackEmpty;
         ctx.fillRect(dx + 2, dy + 2, heartFill === 1 ? 5 : 10, 9);
       }
     }
@@ -746,6 +803,9 @@
     const bmValVitality = document.getElementById('bm-val-vitality');
     const bmValFullness = document.getElementById('bm-val-fullness');
     const bmValMood = document.getElementById('bm-val-mood');
+    const bmWarnVitality = document.getElementById('bm-warn-vitality');
+    const bmWarnFullness = document.getElementById('bm-warn-fullness');
+    const bmWarnMood = document.getElementById('bm-warn-mood');
     const bmDailyLuckLabel = document.getElementById('bm-daily-luck-label');
     const bmDailyLuckMeta = document.getElementById('bm-daily-luck-meta');
     const bmCheckinStreak = document.getElementById('bm-checkin-streak');
@@ -813,6 +873,8 @@
     const importAssetsDotEl = document.getElementById('import-assets-dot');
     const bmAppVersion = document.getElementById('bm-app-version');
     const versionEasterBtn = document.getElementById('btn-version-easter-egg');
+    const releaseNoticeEntryBtn = document.getElementById('btn-release-notice');
+    const releaseNoticeOverlayEl = document.getElementById('release-notice-overlay');
     const debugUnlockHintEl = document.getElementById('debug-unlock-hint');
     const bmDebugUnlockHint = document.getElementById('bm-debug-unlock-hint');
     const safeQuitBtn = document.getElementById('btn-safe-quit');
@@ -1777,27 +1839,45 @@
       syncWarnCol(heartsFullnessCanvas, fulWarn);
       syncWarnCol(heartsMoodCanvas, moodWarn);
 
-      drawHeartMeter(heartsVitalityCanvas, vitality, 'red', uiHeartsImg, { warning: vitWarn });
-      drawHeartMeter(heartsFullnessCanvas, fullness, 'coin', uiHeartsImg, { warning: fulWarn });
-      drawHeartMeter(heartsMoodCanvas, mood, 'blue', uiHeartsImg, { warning: moodWarn });
+      drawHeartMeter(heartsVitalityCanvas, vitality, 'red', uiHeartsImg);
+      drawHeartMeter(heartsFullnessCanvas, fullness, 'coin', uiHeartsImg);
+      drawHeartMeter(heartsMoodCanvas, mood, 'blue', uiHeartsImg);
       paintBmText(bmValVitality, String(Math.round(vitality)), {
         scale: 0.58,
-        color: vitWarn ? STAT_WARNING_COLOR : PANEL_INK.primary,
+        color: PANEL_INK.primary,
         jitter: 'subtle',
         seed: 'val-vit',
       });
       paintBmText(bmValFullness, String(Math.round(fullness)), {
         scale: 0.58,
-        color: fulWarn ? STAT_WARNING_COLOR : PANEL_INK.primary,
+        color: PANEL_INK.primary,
         jitter: 'subtle',
         seed: 'val-ful',
       });
       paintBmText(bmValMood, String(Math.round(mood)), {
         scale: 0.58,
-        color: moodWarn ? STAT_WARNING_COLOR : PANEL_INK.primary,
+        color: PANEL_INK.primary,
         jitter: 'subtle',
         seed: 'val-mood',
       });
+
+      const syncWarnMark = (markCanvas, isWarn, seed) => {
+        if (!markCanvas) return;
+        markCanvas.classList.toggle('hidden', !isWarn);
+        if (isWarn) {
+          paintBmText(markCanvas, '!', {
+            scale: 0.62,
+            color: STAT_WARNING_COLOR,
+            jitter: 'subtle',
+            seed,
+          });
+        } else {
+          clearBmCanvas(markCanvas);
+        }
+      };
+      syncWarnMark(bmWarnVitality, vitWarn, 'warn-vit');
+      syncWarnMark(bmWarnFullness, fulWarn, 'warn-ful');
+      syncWarnMark(bmWarnMood, moodWarn, 'warn-mood');
       if (bmDailyLuckLabel) {
         paintBmText(bmDailyLuckLabel, `当日幸运 +${dailyLuck}`, {
           scale: 0.48,
@@ -2011,6 +2091,71 @@
       renderTimerDisplay();
       renderBasement();
       renderCodex();
+      syncReleaseNoticeFromState();
+    }
+
+    // ======================== Batch 7C: v1.0.2 原版羊皮纸版本更新公告覆盖层 ========================
+    const releaseNoticeCtrl = createReleaseNoticeController({ targetVersion: RELEASE_NOTICE_VERSION });
+
+    function applyReleaseNoticeVisibility(isVisible) {
+      if (!releaseNoticeOverlayEl) return;
+      if (isVisible) {
+        releaseNoticeOverlayEl.classList.remove('hidden');
+        releaseNoticeOverlayEl.setAttribute('aria-hidden', 'false');
+      } else {
+        releaseNoticeOverlayEl.classList.add('hidden');
+        releaseNoticeOverlayEl.setAttribute('aria-hidden', 'true');
+      }
+    }
+
+    function syncReleaseNoticeFromState() {
+      const rnState = state && state.releaseNotice && typeof state.releaseNotice === 'object'
+        ? state.releaseNotice
+        : null;
+      const step = releaseNoticeCtrl.syncFromState(rnState);
+      if (step.justOpened) {
+        applyReleaseNoticeVisibility(true);
+      }
+    }
+
+    function openReleaseNoticeManual() {
+      const step = releaseNoticeCtrl.openManual();
+      applyReleaseNoticeVisibility(true);
+      if (step.justOpened) {
+        playUiSfx('paper_in');
+      }
+    }
+
+    function dismissReleaseNotice(options = null) {
+      const silent = Boolean(options && options.silent);
+      const step = releaseNoticeCtrl.dismiss();
+      applyReleaseNoticeVisibility(false);
+      if (!step.justClosed) return false;
+      if (!silent) {
+        playUiSfx('paper_out');
+      }
+      if (state && state.releaseNotice && typeof state.releaseNotice === 'object') {
+        state.releaseNotice = Object.assign({}, state.releaseNotice, {
+          lastSeenVersion: step.version,
+          shouldAutoShow: false,
+        });
+      }
+      if (step.shouldPersist && bridge && typeof bridge.markReleaseNoticeSeen === 'function') {
+        Promise.resolve(bridge.markReleaseNoticeSeen(step.version)).catch(() => {});
+      }
+      return true;
+    }
+
+    if (releaseNoticeOverlayEl) {
+      releaseNoticeOverlayEl.addEventListener('click', () => {
+        dismissReleaseNotice();
+      });
+    }
+
+    if (releaseNoticeEntryBtn) {
+      releaseNoticeEntryBtn.addEventListener('click', () => {
+        openReleaseNoticeManual();
+      });
     }
 
     // ======================== 地下室极简纯羊皮纸三段式 UI 控制器 ========================
@@ -4785,6 +4930,9 @@
 
     if (closeBtn) {
       closeBtn.addEventListener('click', () => {
+        if (releaseNoticeCtrl.isVisible()) {
+          dismissReleaseNotice({ silent: true });
+        }
         if (bridge) bridge.hidePanel();
       });
     }
@@ -4792,6 +4940,10 @@
     window.addEventListener('keydown', (event) => {
       if (event.key === 'Escape') {
         event.preventDefault();
+        if (releaseNoticeCtrl.isVisible()) {
+          dismissReleaseNotice();
+          return;
+        }
         if (bridge) bridge.hidePanel();
       } else if (event.key === 'F9') {
         event.preventDefault();
@@ -5546,6 +5698,25 @@
           renderState();
         }
       });
+      // 防启动竞态：若用户在 initPanel 异步加载素材期间就已首次点开面板，补拉一次最新状态确保首开公告绝不漏弹
+      if (
+        typeof bridge.getState === 'function' &&
+        !releaseNoticeCtrl.isVisible() &&
+        state &&
+        state.releaseNotice &&
+        state.releaseNotice.shouldAutoShow &&
+        !state.releaseNotice.panelOpened
+      ) {
+        bridge
+          .getState()
+          .then((latest) => {
+            if (latest && typeof latest === 'object') {
+              state = Object.assign({}, state, latest);
+              renderState();
+            }
+          })
+          .catch(() => {});
+      }
     }
 
     if (bridge && typeof bridge.onAssetsReloaded === 'function') {
@@ -5595,6 +5766,12 @@
     root.BabyPlum.panelInspect = {
       getBmFontStatus: () => (bmfont ? bmfont.getStatus() : null),
       getActiveTab: () => activeTabId,
+      getReleaseNoticeState: () =>
+        Object.assign({}, releaseNoticeCtrl.getState(), {
+          domVisible: Boolean(releaseNoticeOverlayEl && !releaseNoticeOverlayEl.classList.contains('hidden')),
+        }),
+      openReleaseNoticeManual,
+      dismissReleaseNotice,
       getDebugConsoleState: () => ({
         unlocked: debugEasterEgg.isUnlocked(),
         visible: Boolean(debugDrawerEl && !debugDrawerEl.classList.contains('hidden')),
@@ -5770,6 +5947,8 @@
       resolveUpdateActionUi,
       resolveImportActionUi,
       createDebugConsoleEasterEggController,
+      createReleaseNoticeController,
+      RELEASE_NOTICE_VERSION,
       resolveDebugCardInput,
       resolveDebugPillInput,
       cycleDebugShowcaseInterval,

@@ -48,6 +48,7 @@ const PANEL_CHANNELS = Object.freeze({
   IMPORT_GET_STATE: 'baby-plum:import-get-state',
   IMPORT_START: 'baby-plum:import-start',
   SET_AUTO_START: 'baby-plum:set-auto-start',
+  RELEASE_NOTICE_MARK_SEEN: 'baby-plum:release-notice-mark-seen',
   DEBUG_CONSOLE_INVOKE: 'debug-console:invoke',
   DEBUG_CONSOLE_STATUS: 'debug-console:status',
   ASSETS_RELOADED: 'baby-plum:assets-reloaded',
@@ -323,6 +324,14 @@ const babyPlumPanelApi = Object.freeze({
 
   setAutoStart(enabled) {
     return ipcRenderer.invoke(PANEL_CHANNELS.SET_AUTO_START, Boolean(enabled));
+  },
+
+  markReleaseNoticeSeen(version = null) {
+    const safeVersion = typeof version === 'string' ? version.trim().slice(0, 32) : '';
+    return ipcRenderer.invoke(
+      PANEL_CHANNELS.RELEASE_NOTICE_MARK_SEEN,
+      safeVersion ? { version: safeVersion } : {}
+    );
   },
 
   invokeDebugConsole(payload) {
