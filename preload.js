@@ -80,8 +80,45 @@ const CHANNELS = Object.freeze({
   POCKET_UNLOCK_RANDOM_ITEM: 'baby-plum:pocket-unlock-random-item',
   DEV_TRIGGER: 'baby-plum:dev-trigger',
   DEV_TRIGGER_RESULT: 'baby-plum:dev-trigger-result',
+  DEBUG_CONSOLE_INVOKE: 'debug-console:invoke',
+  DEBUG_CONSOLE_STATUS: 'debug-console:status',
   ASSETS_RELOADED: 'baby-plum:assets-reloaded',
 });
+
+const DEBUG_CONSOLE_ALLOWED_ACTIONS = new Set([
+  'get_catalog',
+  'card_showcase',
+  'pill_showcase',
+  'showcase_stop',
+  'card_direct',
+  'card_drop',
+  'pill_direct',
+  'pill_drop',
+  'spawn_chest',
+  'spawn_bomb',
+  'spawn_coin',
+  'spawn_special_drop',
+  'spawn_random_card',
+  'spawn_random_pill',
+  'grant_coins',
+  'grant_keys',
+  'set_stats_preset',
+]);
+
+function sanitizeDebugConsolePayload(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  const action = typeof payload.action === 'string' ? payload.action.trim() : '';
+  if (!action || !DEBUG_CONSOLE_ALLOWED_ACTIONS.has(action)) return null;
+  const safe = { action };
+  const allowedKeys = ['intervalMs', 'startIndex', 'start', 'horse', 'cardId', 'pillId', 'kind', 'preset', 'amount'];
+  for (let i = 0; i < allowedKeys.length; i += 1) {
+    const k = allowedKeys[i];
+    if (Object.prototype.hasOwnProperty.call(payload, k)) {
+      safe[k] = payload[k];
+    }
+  }
+  return safe;
+}
 
 /**
  * 订阅主进程单向通知并返回幂等退订函数。
@@ -893,6 +930,27 @@ const babyPlumApi = Object.freeze({
       }
     }
     return ipcRenderer.invoke(CHANNELS.BASEMENT_QUERY_COLLECTION, safeFilters);
+  },
+
+  /**
+   * 内置彩蛋「糖梅调试台（Debug Console）」白名单 IPC 调用（纯 IPC，零网络端口）。
+   * @param {object} payload
+   */
+  invokeDebugConsole(payload) {
+    const safePayload = sanitizeDebugConsolePayload(payload);
+    if (!safePayload) {
+      return Promise.resolve({ ok: false, reason: 'invalid_payload' });
+    }
+    return ipcRenderer.invoke(CHANNELS.DEBUG_CONSOLE_INVOKE, safePayload);
+  },
+
+  /**
+   * 订阅「糖梅调试台」巡演进度实时推送事件（debug-console:status）。
+   * @param {(status: object) => void} callback
+   * @returns {() => void}
+   */
+  onDebugConsoleStatus(callback) {
+    return subscribe(CHANNELS.DEBUG_CONSOLE_STATUS, callback);
   },
 });
 

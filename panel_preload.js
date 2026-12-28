@@ -48,8 +48,45 @@ const PANEL_CHANNELS = Object.freeze({
   IMPORT_GET_STATE: 'baby-plum:import-get-state',
   IMPORT_START: 'baby-plum:import-start',
   SET_AUTO_START: 'baby-plum:set-auto-start',
+  DEBUG_CONSOLE_INVOKE: 'debug-console:invoke',
+  DEBUG_CONSOLE_STATUS: 'debug-console:status',
   ASSETS_RELOADED: 'baby-plum:assets-reloaded',
 });
+
+const DEBUG_CONSOLE_ALLOWED_ACTIONS = new Set([
+  'get_catalog',
+  'card_showcase',
+  'pill_showcase',
+  'showcase_stop',
+  'card_direct',
+  'card_drop',
+  'pill_direct',
+  'pill_drop',
+  'spawn_chest',
+  'spawn_bomb',
+  'spawn_coin',
+  'spawn_special_drop',
+  'spawn_random_card',
+  'spawn_random_pill',
+  'grant_coins',
+  'grant_keys',
+  'set_stats_preset',
+]);
+
+function sanitizeDebugConsolePayload(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  const action = typeof payload.action === 'string' ? payload.action.trim() : '';
+  if (!action || !DEBUG_CONSOLE_ALLOWED_ACTIONS.has(action)) return null;
+  const safe = { action };
+  const allowedKeys = ['intervalMs', 'startIndex', 'start', 'horse', 'cardId', 'pillId', 'kind', 'preset', 'amount'];
+  for (let i = 0; i < allowedKeys.length; i += 1) {
+    const k = allowedKeys[i];
+    if (Object.prototype.hasOwnProperty.call(payload, k)) {
+      safe[k] = payload[k];
+    }
+  }
+  return safe;
+}
 
 const ALLOWED_COMMANDS = new Set([
   'skill:trigger',
@@ -286,6 +323,18 @@ const babyPlumPanelApi = Object.freeze({
 
   setAutoStart(enabled) {
     return ipcRenderer.invoke(PANEL_CHANNELS.SET_AUTO_START, Boolean(enabled));
+  },
+
+  invokeDebugConsole(payload) {
+    const safePayload = sanitizeDebugConsolePayload(payload);
+    if (!safePayload) {
+      return Promise.resolve({ ok: false, reason: 'invalid_payload' });
+    }
+    return ipcRenderer.invoke(PANEL_CHANNELS.DEBUG_CONSOLE_INVOKE, safePayload);
+  },
+
+  onDebugConsoleStatus(callback) {
+    return subscribe(PANEL_CHANNELS.DEBUG_CONSOLE_STATUS, callback);
   },
 });
 

@@ -5,7 +5,7 @@
  *   - 预分配固定对象池（上限 24），统一驱动 7 类临时伴随物与箱子实体生命周期：
  *       · fly_orbital ：漂亮黑苍蝇（003.033_fly orbital.anm2，绕糖梅公转 12s，叠加上限 3）
  *       · attack_fly  ：友好蓝苍蝇（003.043_attack fly.anm2，欢快环绕飞舞 8s）
- *       · blue_spider ：友好蓝蜘蛛（003.073_blue spider.anm2，实时染蓝四散/打转 5s）
+ *       · blue_spider ：友好蓝蜘蛛（003.073_blue spider.anm2，实时亮蓝染色，主动小步追随鼠标并在光标附近散落待命 5s）
  *       · poop        ：标准棕色便便（grid_poop.anm2 + effect_poopspawn.png，Appear 20f -> State5 滞留淡出）
  *       · bomb_to_key ：炸弹变钥匙（004.000_bomb.anm2 虚晃脉冲 -> 化烟回调生成 1 把地面钥匙）
  *       · chest_normal：普通箱子（005.050_chest.anm2，点击直接开启，按 calcChestLoot 掉落并强制 fromChest:true）
@@ -105,8 +105,8 @@
       defaultDurationMs: 5000,
       fadeOutMs: 500,
       maxNaturalActive: 6,
-      speedPxPerSec: 115,
-      scale: 2,
+      speedPxPerSec: 155,
+      scale: 1.5,
       anm2Key: 'blue_spider',
       spriteSheet: 'spiderSheet',
       tintBlue: true,
@@ -260,7 +260,11 @@
       orbitAngle: 0,
       orbitRadius: 54,
       orbitSpeed: 3.0,
-      behavior: 'orbit', // 'orbit' | 'scatter' | 'static'
+      followOffsetX: 0,
+      followOffsetY: 0,
+      followSpeedPxPerSec: 155,
+      scurryPhase: 0,
+      behavior: 'orbit', // 'orbit' | 'follow_cursor' | 'static'
       scale: 2,
       alpha: 1,
       blinkVisible: true,
@@ -311,6 +315,10 @@
     slot.orbitAngle = 0;
     slot.orbitRadius = 54;
     slot.orbitSpeed = 3.0;
+    slot.followOffsetX = 0;
+    slot.followOffsetY = 0;
+    slot.followSpeedPxPerSec = 155;
+    slot.scurryPhase = 0;
     slot.behavior = 'orbit';
     slot.scale = 2;
     slot.alpha = 1;
@@ -609,15 +617,27 @@
         slot.phase = 'idle';
         slot.animName = 'Walk';
         slot.animTick = 0;
-        slot.behavior = spec.behavior === 'orbit' ? 'orbit' : 'scatter';
-        if (slot.behavior === 'scatter') {
-          const dir = Number.isFinite(spec.angle) ? spec.angle : this._rand01() * Math.PI * 2;
-          const speed = Number.isFinite(spec.speed) ? spec.speed : meta.speedPxPerSec || 115;
-          slot.vx = Math.cos(dir) * speed;
-          slot.vy = Math.sin(dir) * speed;
-        } else {
-          slot.x = originX + Math.cos(orbitAngle) * orbitRadius;
-          slot.y = originY + Math.sin(orbitAngle) * orbitRadius * 0.65;
+        slot.behavior = 'follow_cursor';
+        const seq = Number.isFinite(this._spiderSpawnSeq) ? this._spiderSpawnSeq : 0;
+        this._spiderSpawnSeq = seq + 1;
+        const spreadAngle = Number.isFinite(spec.orbitAngle)
+          ? spec.orbitAngle
+          : seq * 2.399963229728653 + this._rand01() * 0.35;
+        const followRadius = 24 + (seq % 4) * 9 + this._rand01() * 6;
+        slot.followOffsetX = Math.cos(spreadAngle) * followRadius;
+        slot.followOffsetY = Math.sin(spreadAngle) * followRadius * 0.72;
+        slot.followSpeedPxPerSec =
+          Number.isFinite(spec.speed) && spec.speed > 0 ? spec.speed : meta.speedPxPerSec || 155;
+        slot.scurryPhase = (seq * 1.37) % (Math.PI * 2);
+        slot.vx = 0;
+        slot.vy = 0;
+        if (!Number.isFinite(spec.targetX) || !Number.isFinite(spec.targetY)) {
+          slot.x = originX + Math.cos(spreadAngle) * 18;
+          slot.y = originY + Math.sin(spreadAngle) * 12;
+          if (bounds) {
+            slot.x = clamp(slot.x, bounds.left, bounds.right);
+            slot.y = clamp(slot.y, bounds.top, bounds.bottom);
+          }
         }
       } else {
         // fly_orbital / attack_fly
@@ -667,16 +687,24 @@
      * 推进全部伴随物与箱子的物理、动画与到期 100% 回收。
      * @param {number} dtMs
      * @param {number} [nowMs]
-     * @param {{ x?: number, y?: number }} [petPos]
+     * @param {{ x?: number, y?: number, cursorPos?: { x: number, y: number, inside?: boolean } }} [petPos]
      * @param {object} [workArea]
      * @param {object} [viewport]
+     * @param {{ x: number, y: number, inside?: boolean } | null} [cursorPos]
      */
-    update(dtMs, nowMs = Date.now(), petPos = null, workArea = null, viewport = null) {
+    update(dtMs, nowMs = Date.now(), petPos = null, workArea = null, viewport = null, cursorPos = null) {
       const safeDt = clamp(Number.isFinite(dtMs) ? dtMs : 0, 0, MAX_STEP_DT_MS);
       if (safeDt <= 0) return;
       const dtSec = safeDt / 1000;
       const tickDelta = (safeDt * ANM2_FPS) / 1000;
       const bounds = workArea || viewport ? resolveBounds(workArea, viewport) : null;
+      const rawCursor = cursorPos || (petPos && petPos.cursorPos ? petPos.cursorPos : null);
+      const hasValidCursor = Boolean(
+        rawCursor &&
+        rawCursor.inside !== false &&
+        Number.isFinite(rawCursor.x) &&
+        Number.isFinite(rawCursor.y)
+      );
 
       for (let i = 0; i < this._slots.length; i += 1) {
         const slot = this._slots[i];
@@ -836,25 +864,44 @@
           slot.x = centerX + Math.cos(slot.orbitAngle) * slot.orbitRadius;
           slot.y = centerY + Math.sin(slot.orbitAngle) * slot.orbitRadius * 0.65 + bob;
         } else if (slot.kind === 'blue_spider') {
-          slot.animTick = (slot.animTick + tickDelta) % 5;
-          if (slot.behavior === 'orbit') {
-            slot.orbitAngle += 4.6 * dtSec;
-            const wobble = Math.sin(slot.ageMs * 0.018) * 10;
-            slot.x = centerX + Math.cos(slot.orbitAngle) * (slot.orbitRadius + wobble);
-            slot.y = centerY + Math.sin(slot.orbitAngle) * (slot.orbitRadius * 0.6) + 18;
+          // 取消绕糖梅公转：主动朝鼠标光标小步追随并在光标附近错开散落待命；无有效鼠标坐标时安全回退到糖梅附近
+          const anchorX = hasValidCursor ? rawCursor.x : centerX;
+          const anchorY = hasValidCursor ? rawCursor.y : centerY;
+          let targetX = anchorX + (Number.isFinite(slot.followOffsetX) ? slot.followOffsetX : 0);
+          let targetY = anchorY + (Number.isFinite(slot.followOffsetY) ? slot.followOffsetY : 0);
+          if (bounds) {
+            targetX = clamp(targetX, bounds.left, bounds.right);
+            targetY = clamp(targetY, bounds.top, bounds.bottom);
+          }
+          const dx = targetX - slot.x;
+          const dy = targetY - slot.y;
+          const dist = Math.hypot(dx, dy);
+          if (dist > 4) {
+            slot.animTick = (slot.animTick + tickDelta * 1.15) % 5;
+            const pulse = 0.74 + 0.44 * Math.abs(Math.sin(slot.ageMs * 0.015 + slot.scurryPhase));
+            const baseSpeed = Number.isFinite(slot.followSpeedPxPerSec) && slot.followSpeedPxPerSec > 0
+              ? slot.followSpeedPxPerSec
+              : 155;
+            const speed = Math.min(baseSpeed * 1.7, Math.max(76, dist * 2.5)) * pulse;
+            const step = Math.min(dist, speed * dtSec);
+            const ux = dx / dist;
+            const uy = dy / dist;
+            const lateralWobble =
+              dist > 14 ? Math.sin(slot.ageMs * 0.022 + slot.scurryPhase) * 12 * dtSec : 0;
+            const nextX = slot.x + ux * step - uy * lateralWobble;
+            const nextY = slot.y + uy * step + ux * lateralWobble;
+            slot.vx = dtSec > 0 ? (nextX - slot.x) / dtSec : 0;
+            slot.vy = dtSec > 0 ? (nextY - slot.y) / dtSec : 0;
+            slot.x = nextX;
+            slot.y = nextY;
           } else {
-            slot.x += slot.vx * dtSec;
-            slot.y += slot.vy * dtSec;
-            if (bounds) {
-              if (slot.x < bounds.left || slot.x > bounds.right) {
-                slot.vx = -slot.vx;
-                slot.x = clamp(slot.x, bounds.left, bounds.right);
-              }
-              if (slot.y < bounds.top || slot.y > bounds.bottom) {
-                slot.vy = -slot.vy;
-                slot.y = clamp(slot.y, bounds.top, bounds.bottom);
-              }
-            }
+            slot.animTick = (slot.animTick + tickDelta * 0.22) % 5;
+            slot.vx = 0;
+            slot.vy = 0;
+          }
+          if (bounds) {
+            slot.x = clamp(slot.x, bounds.left, bounds.right);
+            slot.y = clamp(slot.y, bounds.top, bounds.bottom);
           }
         }
 

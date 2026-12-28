@@ -642,7 +642,7 @@
       sfx: 'thumbs_up',
       horseSfx: 'thumbs_up_amplified',
       feedbackText: '吓得原地蹦起，抖出 3 只原版蓝蜘蛛围着自己打转 5 秒！',
-      action: { type: 'spawn_companion', companionKind: 'blue_spider', behavior: 'orbit', count: 3, durationMs: 5000 },
+      action: { type: 'spawn_companion', companionKind: 'blue_spider', behavior: 'follow_cursor', count: 3, durationMs: 5000 },
       particlePreset: 'stars',
     }),
     36: defEffect({
@@ -2124,7 +2124,7 @@
       return { ok: true, id: 34, handlerId: resolved.handlerId, spawnedCompanions: companions, fromPill: true, isHorse: h, sfxPlayed: sfxLog };
     },
 
-    // #35 虫害？ (Infested?)：糖梅吓得原地蹦起，从身上抖出 3 只原版蓝蜘蛛围着自己打转 5 秒（大药丸 5 只 7 秒）
+    // #35 虫害？ (Infested?)：糖梅吓得原地蹦起，从身上抖出 3 只原版蓝蜘蛛朝鼠标光标小步追随并散落待命 5 秒（大药丸 5 只 7 秒）
     35(resolved, ctx, sfxLog) {
       const h = Boolean(resolved.isHorse);
       emitStandardSfx(resolved, ctx, sfxLog);
@@ -2134,10 +2134,9 @@
       const companions = [];
       for (let i = 0; i < count; i += 1) {
         callIf(ctx, 'spawnCompanion', 'blue_spider', {
-          behavior: 'orbit',
+          behavior: 'follow_cursor',
           durationMs: dur,
           orbitAngle: (Math.PI * 2 * i) / count,
-          orbitRadius: h ? 72 : 58,
           fromPill: true,
         });
         companions.push('blue_spider');

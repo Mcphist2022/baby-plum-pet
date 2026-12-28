@@ -3707,7 +3707,7 @@
         return true;
       }
 
-      if (kind === 'pill' || kind === 'pill_random' || kind === 'pill_cycle') {
+      if (kind === 'pill' || kind === 'pill_random' || kind === 'pill_cycle' || kind === 'pill_specific') {
         if (!assetsAvail.pill || !pillPool || !pocketCatalog || !pocketCatalog.ready) {
           emitDev({ ok: false, reason: 'missing_pill_assets' });
           return false;
@@ -3717,7 +3717,24 @@
           return false;
         }
         let targetColorId = null;
-        if (kind === 'pill_cycle') {
+        let explicitEffectId = null;
+        if (kind === 'pill_specific') {
+          const parsedPillId =
+            devMeta && devMeta.pillId !== undefined && devMeta.pillId !== null ? Number(devMeta.pillId) : NaN;
+          if (!Number.isSafeInteger(parsedPillId) || parsedPillId < 0 || parsedPillId > 49) {
+            emitDev({ ok: false, reason: 'invalid_pill_id' });
+            return false;
+          }
+          explicitEffectId = parsedPillId;
+          const isHorsePill = Boolean(devMeta && (devMeta.isHorse || devMeta.horse));
+          targetColorId = isHorsePill
+            ? (pillEffectsApi && pillEffectsApi.HORSE_PILL_COLOR_ID) || 15
+            : Number.isSafeInteger(Number(devMeta && devMeta.colorId)) &&
+                Number(devMeta.colorId) >= 1 &&
+                Number(devMeta.colorId) <= 13
+              ? Number(devMeta.colorId)
+              : (parsedPillId % 13) + 1;
+        } else if (kind === 'pill_cycle') {
           const cycleSlot = devPillCycleIndex % 3;
           devPillCycleIndex = (devPillCycleIndex + 1) % 3;
           if (cycleSlot === 0) {
@@ -3736,6 +3753,7 @@
 
         const spawnedPill = pillPool.spawnPill({
           colorId: targetColorId,
+          effectId: explicitEffectId,
           catalog: pocketCatalog,
           originX: currentPet.x,
           originY: currentPet.y,
@@ -5028,18 +5046,21 @@
               });
               return;
             }
-            if (payload.kind === 'card_showcase_step') {
+            if (payload.kind === 'card_direct' || payload.kind === 'card_showcase_step') {
               if (isDestroyed || fluteMode.isSpared()) return;
               const cardId = Number(payload.cardId);
               if (!Number.isSafeInteger(cardId)) return;
-              resetTransientCardEffects({ cancelBombs: true, clearBanners: false });
-              resetTransientPillEffects({
-                cancelBombs: true,
-                clearBanners: false,
-                clearCompanions: true,
-                clearSpecialDrops: true,
-                clearSpawnedPills: true,
-              });
+              const isShowcaseStep = payload.kind === 'card_showcase_step';
+              if (isShowcaseStep) {
+                resetTransientCardEffects({ cancelBombs: true, clearBanners: false });
+                resetTransientPillEffects({
+                  cancelBombs: true,
+                  clearBanners: false,
+                  clearCompanions: true,
+                  clearSpecialDrops: true,
+                  clearSpawnedPills: true,
+                });
+              }
               const allCards = pocketCatalog && pocketCatalog.ready
                 ? [
                     ...(Array.isArray(pocketCatalog.tarot_cards) ? pocketCatalog.tarot_cards : []),
@@ -5062,10 +5083,12 @@
               };
               const progressLabel =
                 typeof payload.progressLabel === 'string' ? payload.progressLabel.trim() : '';
-              console.log(`[dev-showcase] ${progressLabel} cardId=${cardId} ${pickedCard.nameZh}`);
+              if (isShowcaseStep) {
+                console.log(`[dev-showcase] ${progressLabel} cardId=${cardId} ${pickedCard.nameZh}`);
+              }
               handleDesktopCardCollected(pickedCard, performance.now(), {
                 progressLabel,
-                fromShowcase: true,
+                fromShowcase: isShowcaseStep,
               });
               return;
             }
@@ -5073,6 +5096,10 @@
               accelerator: typeof payload.accelerator === 'string' ? payload.accelerator : '',
               cardId: payload.cardId,
               reversed: payload.reversed,
+              pillId: payload.pillId,
+              colorId: payload.colorId,
+              isHorse: payload.isHorse,
+              horse: payload.horse,
               dropKind: payload.dropKind,
               fromCard: payload.fromCard,
               fromPill: payload.fromPill,
@@ -5196,7 +5223,15 @@
         specialDropPool.updateHover(mouse);
       }
       if (companionPool) {
-        companionPool.update(safeDtMs, now, currentPet, workArea, viewport);
+        const companionCursor =
+          cursorPos &&
+          cursorPos.x >= 0 &&
+          cursorPos.y >= 0 &&
+          cursorPos.x <= viewport.width &&
+          cursorPos.y <= viewport.height
+            ? cursorPos
+            : null;
+        companionPool.update(safeDtMs, now, currentPet, workArea, viewport, companionCursor);
         companionPool.updateHover(mouse);
       }
       if (petTempEffects) {

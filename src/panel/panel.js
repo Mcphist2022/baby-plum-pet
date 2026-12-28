@@ -26,6 +26,155 @@
     xpEmpty: '#c2b8ae',
   });
 
+  // 原版浅色撕边羊皮纸调试台高对比墨色表（复用同一套 BMFont 渲染器）
+  // 标题/分组名=暗褐 #3b2218，可操作选项=深墨 #241612，急停/低状态=醒目朱红 #b8291e，状态行=暖灰褐 #6e564a
+  const DEBUG_INK = Object.freeze({
+    primary: '#241612',
+    title: '#3b2218',
+    secondary: '#6e564a',
+    mutedOff: '#8c7a70',
+    accent: '#b8291e',
+    preview: '#4a231b',
+  });
+
+  const DEBUG_SHOWCASE_INTERVAL_CHOICES = Object.freeze([3000, 5000, 8000]);
+
+  function cycleDebugShowcaseInterval(currentMs) {
+    const idx = DEBUG_SHOWCASE_INTERVAL_CHOICES.indexOf(Number(currentMs));
+    if (idx < 0) return DEBUG_SHOWCASE_INTERVAL_CHOICES[1];
+    return DEBUG_SHOWCASE_INTERVAL_CHOICES[(idx + 1) % DEBUG_SHOWCASE_INTERVAL_CHOICES.length];
+  }
+
+  /**
+   * 定向卡牌数字框解析：同时支持顺序编号 1..44（1..22 正位 / 23..44 逆位）与逆位原始 cardId 56..77（互不重叠）。
+   */
+  function resolveDebugCardInput(rawValue, cards = null) {
+    const str = String(rawValue ?? '').trim();
+    if (!/^\d+$/.test(str)) {
+      return { valid: false, cardId: null, index1Based: null, nameZh: '', displayText: '输入 1~44', error: '请输入 1~44 或 56~77' };
+    }
+    const num = Number(str);
+    const list = Array.isArray(cards) ? cards : [];
+
+    if (num >= 1 && num <= 44) {
+      const cardId = num <= 22 ? num : num + 33;
+      const item = list[num - 1] || list.find((c) => c && c.id === cardId) || null;
+      const nameZh = item && typeof item.nameZh === 'string' && item.nameZh.length > 0 ? item.nameZh : `card#${cardId}`;
+      return {
+        valid: true,
+        cardId: item && Number.isSafeInteger(item.id) ? item.id : cardId,
+        index1Based: num,
+        nameZh,
+        displayText: nameZh,
+        error: '',
+      };
+    }
+
+    if (num >= 56 && num <= 77) {
+      const index1Based = num - 33;
+      const item = list.find((c) => c && c.id === num) || list[index1Based - 1] || null;
+      const nameZh = item && typeof item.nameZh === 'string' && item.nameZh.length > 0 ? item.nameZh : `card#${num}`;
+      return {
+        valid: true,
+        cardId: num,
+        index1Based,
+        nameZh,
+        displayText: nameZh,
+        error: '',
+      };
+    }
+
+    return { valid: false, cardId: null, index1Based: null, nameZh: '', displayText: '无效 (1~44)', error: '请输入 1~44 或 56~77' };
+  }
+
+  /**
+   * 定向药丸数字框解析：支持 0..49，回显格式如 `#35 虫害？`。
+   */
+  function resolveDebugPillInput(rawValue, pills = null, fallbackNameFn = null) {
+    const str = String(rawValue ?? '').trim();
+    if (!/^\d+$/.test(str)) {
+      return { valid: false, pillId: null, nameZh: '', displayText: '输入 0~49', error: '请输入 0~49' };
+    }
+    const num = Number(str);
+    if (!Number.isSafeInteger(num) || num < 0 || num > 49) {
+      return { valid: false, pillId: null, nameZh: '', displayText: '无效 (0~49)', error: '请输入 0~49' };
+    }
+    const list = Array.isArray(pills) ? pills : [];
+    const item = list.find((p) => p && p.id === num) || list[num] || null;
+    const fallbackName = typeof fallbackNameFn === 'function' ? fallbackNameFn(num) : '';
+    const nameZh =
+      (item && typeof item.nameZh === 'string' && item.nameZh.length > 0 && item.nameZh) ||
+      (typeof fallbackName === 'string' && fallbackName.length > 0 && fallbackName) ||
+      `pill#${num}`;
+    const idLabel = String(num).padStart(2, '0');
+    return {
+      valid: true,
+      pillId: num,
+      nameZh,
+      displayText: `#${idLabel} ${nameZh}`,
+      error: '',
+    };
+  }
+
+  const DEBUG_EASTER_EGG_THRESHOLD = 7;
+  const DEBUG_EASTER_EGG_HINT_START = 4;
+  const DEBUG_EASTER_EGG_WINDOW_MS = 1500;
+
+  /**
+   * 版本号 7 连击彩蛋唤醒状态机（纯会话内存态，绝不持久化；点击间隔 <= 1500ms）。
+   * 第 4–6 次返回「再点 N 次唤醒隐藏调试台…」，第 7 次解锁并展开，收起后立即重置锁定。
+   */
+  function createDebugConsoleEasterEggController(options = null) {
+    const opts = options && typeof options === 'object' ? options : {};
+    const threshold =
+      Number.isSafeInteger(opts.threshold) && opts.threshold >= 2 ? opts.threshold : DEBUG_EASTER_EGG_THRESHOLD;
+    const hintStart =
+      Number.isSafeInteger(opts.hintStart) && opts.hintStart >= 1 && opts.hintStart < threshold
+        ? opts.hintStart
+        : DEBUG_EASTER_EGG_HINT_START;
+    const windowMs =
+      Number.isFinite(opts.windowMs) && opts.windowMs > 0 ? opts.windowMs : DEBUG_EASTER_EGG_WINDOW_MS;
+
+    let unlocked = false;
+    let count = 0;
+    let lastClickAt = 0;
+
+    return {
+      click(nowMs = Date.now()) {
+        const ts = Number.isFinite(nowMs) ? nowMs : Date.now();
+        if (unlocked) {
+          return { unlocked: true, count: threshold, remaining: 0, hintText: '', justUnlocked: false };
+        }
+        if (lastClickAt > 0 && ts - lastClickAt > windowMs) {
+          count = 0;
+        }
+        count += 1;
+        lastClickAt = ts;
+        if (count >= threshold) {
+          unlocked = true;
+          count = 0;
+          lastClickAt = 0;
+          return { unlocked: true, count: threshold, remaining: 0, hintText: '', justUnlocked: true };
+        }
+        const remaining = threshold - count;
+        const hintText = count >= hintStart ? `再点 ${remaining} 次唤醒隐藏调试台…` : '';
+        return { unlocked: false, count, remaining, hintText, justUnlocked: false };
+      },
+      lock() {
+        unlocked = false;
+        count = 0;
+        lastClickAt = 0;
+        return { unlocked: false, count: 0, remaining: threshold, hintText: '' };
+      },
+      isUnlocked() {
+        return unlocked;
+      },
+      getState() {
+        return { unlocked, count, lastClickAt, threshold, hintStart, windowMs };
+      },
+    };
+  }
+
   function resolveUpdateActionUi(updateState, options = {}) {
     const upd = updateState && typeof updateState === 'object' ? updateState : {};
     const status = typeof upd.status === 'string' ? upd.status : 'idle';
@@ -663,7 +812,42 @@
     const bmImportAssets = document.getElementById('bm-import-assets');
     const importAssetsDotEl = document.getElementById('import-assets-dot');
     const bmAppVersion = document.getElementById('bm-app-version');
+    const versionEasterBtn = document.getElementById('btn-version-easter-egg');
+    const debugUnlockHintEl = document.getElementById('debug-unlock-hint');
+    const bmDebugUnlockHint = document.getElementById('bm-debug-unlock-hint');
     const safeQuitBtn = document.getElementById('btn-safe-quit');
+    const panelShellEl = document.querySelector('.panel-shell');
+
+    // Batch 7B-UI: 隐藏彩蛋「糖梅调试台 · Debug Console」DOM 控件（无 <select>，对齐定时数字框 + 设置无框选项）
+    const debugDrawerEl = document.getElementById('debug-console-drawer');
+    const debugCollapseBtn = document.getElementById('btn-debug-collapse');
+    const debugIntervalBtn = document.getElementById('btn-debug-showcase-interval');
+    const bmDebugInterval = document.getElementById('bm-debug-interval');
+    const debugStartInput = document.getElementById('debug-showcase-start');
+    const debugCardShowcaseBtn = document.getElementById('btn-debug-card-showcase');
+    const debugPillShowcaseBtn = document.getElementById('btn-debug-pill-showcase');
+    const debugHorseShowcaseBtn = document.getElementById('btn-debug-horse-showcase');
+    const debugShowcaseStopBtn = document.getElementById('btn-debug-showcase-stop');
+    const debugStatusBarEl = document.getElementById('debug-showcase-status');
+    const bmDebugStatus = document.getElementById('bm-debug-status');
+    const debugCardInput = document.getElementById('debug-card-input');
+    const debugCardPreviewEl = document.getElementById('debug-card-preview');
+    const bmDebugCardPreview = document.getElementById('bm-debug-card-preview');
+    const debugCardDirectBtn = document.getElementById('btn-debug-card-direct');
+    const debugCardDropBtn = document.getElementById('btn-debug-card-drop');
+    const debugPillInput = document.getElementById('debug-pill-input');
+    const debugPillPreviewEl = document.getElementById('debug-pill-preview');
+    const bmDebugPillPreview = document.getElementById('bm-debug-pill-preview');
+    const debugPillHorseCell = document.getElementById('debug-pill-horse-cell');
+    const debugPillHorseBtn = document.getElementById('toggle-debug-pill-horse');
+    const bmToggleDebugPillHorse = document.getElementById('bm-toggle-debug-pill-horse');
+    const debugPillDirectBtn = document.getElementById('btn-debug-pill-direct');
+    const debugPillDropBtn = document.getElementById('btn-debug-pill-drop');
+    const debugSpawnBtns = Array.from(document.querySelectorAll('.debug-spawn-btn'));
+    const debugGrantCoinsBtn = document.getElementById('btn-debug-grant-coins');
+    const debugGrantKeysBtn = document.getElementById('btn-debug-grant-keys');
+    const debugStatsFullBtn = document.getElementById('btn-debug-stats-full');
+    const debugStatsLowBtn = document.getElementById('btn-debug-stats-low');
 
     // 地下室极简纯羊皮纸三段式 UI 控件（100% BMFont 面板像素字体）
     const basementUi = ns.basementUi || null;
@@ -1016,7 +1200,9 @@
       const color = options.color || PANEL_INK.primary;
       const jitter = options.jitter || 'handwritten';
       const seed = options.seed !== undefined ? options.seed : str;
-      const key = `${str}|${scale}|${color}|${jitter}|${seed}`;
+      const bmMode =
+        typeof bmfont.getStatus === 'function' && bmfont.getStatus() && bmfont.getStatus().usingBmFont ? 'bm' : 'fb';
+      const key = `${bmMode}|${str}|${scale}|${color}|${jitter}|${seed}`;
       if (bmCache.get(canvasEl) === key) return;
       bmCache.set(canvasEl, key);
       bmfont.renderToCanvasElement(canvasEl, str, {
@@ -1027,6 +1213,18 @@
         padX: Number.isFinite(options.padX) ? options.padX : undefined,
         padY: Number.isFinite(options.padY) ? options.padY : undefined,
       });
+    }
+
+    function paintDebugStaticBmLabels() {
+      const debugStaticEls = document.querySelectorAll('[data-bm-debug]');
+      for (const el of debugStaticEls) {
+        const text = el.getAttribute('data-bm-debug') || '';
+        const scale = Number(el.getAttribute('data-bm-scale')) || 0.56;
+        const jitter = el.getAttribute('data-bm-jitter') || 'handwritten';
+        const colorKey = el.getAttribute('data-bm-color') || 'primary';
+        const color = DEBUG_INK[colorKey] || colorKey || DEBUG_INK.primary;
+        paintBmText(el, text, { scale, jitter, color, seed: `dbg:${text}`, padY: 1 });
+      }
     }
 
     function paintStaticBmLabels() {
@@ -1041,6 +1239,8 @@
         const color = PANEL_INK[colorKey] || colorKey || PANEL_INK.primary;
         paintBmText(el, text, { scale, jitter, color, seed: text });
       }
+
+      paintDebugStaticBmLabels();
     }
 
     let activeTabId = 'nurture';
@@ -4924,6 +5124,421 @@
       });
     }
 
+    // ======================== Batch 7B-UI: 隐藏彩蛋「糖梅调试台 · Debug Console」交互控制器 ========================
+    const debugBridge =
+      (bridge && typeof bridge.invokeDebugConsole === 'function' ? bridge : null) ||
+      (root.babyPlum && typeof root.babyPlum.invokeDebugConsole === 'function' ? root.babyPlum : null);
+    const debugEasterEgg = createDebugConsoleEasterEggController();
+    const pillEffectsHelper = ns.pillEffects || null;
+    let debugUnlockHintTimer = null;
+    let debugCatalogLoaded = false;
+    let debugCardsCatalog = [];
+    let debugPillsCatalog = [];
+    let debugIntervalMs = 5000;
+    let debugPillHorseEnabled = false;
+    let debugStatusText = '待命 · 彩蛋指令直接作用于当前存档';
+
+    function setDebugStatusText(text, isWarn = false) {
+      const clean =
+        typeof text === 'string' && text.trim().length > 0 ? text.trim() : '待命 · 彩蛋指令直接作用于当前存档';
+      debugStatusText = clean;
+      if (debugStatusBarEl) {
+        debugStatusBarEl.dataset.statusText = clean;
+        debugStatusBarEl.title = clean;
+      }
+      if (bmDebugStatus) {
+        paintBmText(bmDebugStatus, clean, {
+          scale: 0.54,
+          color: isWarn ? DEBUG_INK.accent : DEBUG_INK.secondary,
+          jitter: 'subtle',
+          seed: `dbg-status:${clean}`,
+          padY: 1,
+        });
+      }
+    }
+
+    function renderDebugIntervalUi() {
+      const sec = Math.round(debugIntervalMs / 1000);
+      if (debugIntervalBtn) {
+        debugIntervalBtn.dataset.intervalMs = String(debugIntervalMs);
+        debugIntervalBtn.setAttribute('aria-label', `巡演间隔 ${sec}秒（点击切换）`);
+      }
+      if (bmDebugInterval) {
+        paintBmText(bmDebugInterval, `${sec}s`, {
+          scale: 0.62,
+          color: DEBUG_INK.primary,
+          jitter: 'handwritten',
+          seed: `dbg-interval:${sec}`,
+          padY: 1,
+        });
+      }
+    }
+
+    function renderDebugHorseToggleUi() {
+      const on = Boolean(debugPillHorseEnabled);
+      if (debugPillHorseBtn) {
+        debugPillHorseBtn.classList.toggle('on', on);
+        debugPillHorseBtn.setAttribute('aria-checked', String(on));
+      }
+      if (bmToggleDebugPillHorse) {
+        paintBmText(bmToggleDebugPillHorse, on ? '开' : '关', {
+          scale: 0.64,
+          color: on ? DEBUG_INK.primary : DEBUG_INK.mutedOff,
+          jitter: 'handwritten',
+          seed: `dbg-horse:${on ? 'on' : 'off'}`,
+          padY: 1,
+        });
+      }
+    }
+
+    function renderDebugCardPreview() {
+      const resolved = resolveDebugCardInput(debugCardInput ? debugCardInput.value : '1', debugCardsCatalog);
+      if (debugCardPreviewEl) {
+        debugCardPreviewEl.dataset.previewText = resolved.displayText;
+        debugCardPreviewEl.title = resolved.displayText;
+      }
+      if (bmDebugCardPreview) {
+        paintBmText(bmDebugCardPreview, resolved.displayText, {
+          scale: 0.6,
+          color: resolved.valid ? DEBUG_INK.preview : DEBUG_INK.accent,
+          jitter: 'subtle',
+          seed: `dbg-card:${resolved.displayText}`,
+          padY: 1,
+        });
+      }
+      return resolved;
+    }
+
+    function renderDebugPillPreview() {
+      const fallbackFn =
+        pillEffectsHelper && typeof pillEffectsHelper.getPillDisplayName === 'function'
+          ? (id) => pillEffectsHelper.getPillDisplayName(id)
+          : null;
+      const resolved = resolveDebugPillInput(
+        debugPillInput ? debugPillInput.value : '0',
+        debugPillsCatalog,
+        fallbackFn
+      );
+      if (debugPillPreviewEl) {
+        debugPillPreviewEl.dataset.previewText = resolved.displayText;
+        debugPillPreviewEl.title = resolved.displayText;
+      }
+      if (bmDebugPillPreview) {
+        paintBmText(bmDebugPillPreview, resolved.displayText, {
+          scale: 0.58,
+          color: resolved.valid ? DEBUG_INK.preview : DEBUG_INK.accent,
+          jitter: 'subtle',
+          seed: `dbg-pill:${resolved.displayText}`,
+          padY: 1,
+        });
+      }
+      return resolved;
+    }
+
+    function renderDebugConsoleDynamicUi() {
+      paintDebugStaticBmLabels();
+      renderDebugIntervalUi();
+      renderDebugHorseToggleUi();
+      renderDebugCardPreview();
+      renderDebugPillPreview();
+      setDebugStatusText(debugStatusText);
+    }
+
+    function clearDebugUnlockHint() {
+      if (debugUnlockHintTimer) {
+        window.clearTimeout(debugUnlockHintTimer);
+        debugUnlockHintTimer = null;
+      }
+      if (bmDebugUnlockHint) {
+        clearBmCanvas(bmDebugUnlockHint);
+      }
+      if (debugUnlockHintEl) {
+        debugUnlockHintEl.classList.add('hidden');
+      }
+    }
+
+    function populateDebugCatalogLists(cards, pills) {
+      if (Array.isArray(cards) && cards.length > 0) {
+        debugCardsCatalog = cards.slice();
+      }
+      if (Array.isArray(pills) && pills.length > 0) {
+        debugPillsCatalog = pills.slice();
+      }
+      renderDebugCardPreview();
+      renderDebugPillPreview();
+    }
+
+    async function ensureDebugConsoleCatalogLoaded() {
+      if (!debugBridge || typeof debugBridge.invokeDebugConsole !== 'function') return;
+      if (debugCatalogLoaded) return;
+      try {
+        const res = await debugBridge.invokeDebugConsole({ action: 'get_catalog' });
+        if (res && res.ok) {
+          populateDebugCatalogLists(res.cards, res.pills);
+          debugCatalogLoaded = true;
+          if (res.status && res.status.progressText) {
+            setDebugStatusText(res.status.progressText);
+          }
+        }
+      } catch (_err) {
+        /* 保持安全静默 */
+      }
+    }
+
+    function showDebugConsoleDrawer() {
+      if (!debugDrawerEl) return;
+      if (panelShellEl) panelShellEl.classList.add('debug-open');
+      debugDrawerEl.classList.remove('hidden');
+      debugDrawerEl.setAttribute('aria-hidden', 'false');
+      renderDebugConsoleDynamicUi();
+      ensureDebugConsoleCatalogLoaded();
+    }
+
+    function collapseAndLockDebugConsole() {
+      debugEasterEgg.lock();
+      clearDebugUnlockHint();
+      if (panelShellEl) panelShellEl.classList.remove('debug-open');
+      if (debugDrawerEl) {
+        debugDrawerEl.classList.add('hidden');
+        debugDrawerEl.setAttribute('aria-hidden', 'true');
+      }
+    }
+
+    async function invokeDebugAction(payload, fallbackOkText = '') {
+      playUiSfx('beep');
+      if (!debugBridge || typeof debugBridge.invokeDebugConsole !== 'function') return null;
+      try {
+        const res = await debugBridge.invokeDebugConsole(payload);
+        if (!res || !res.ok) {
+          const reason = res && res.reason ? res.reason : 'failed';
+          setDebugStatusText(`指令未执行：${reason}`, true);
+          return res;
+        }
+        if (fallbackOkText) {
+          setDebugStatusText(fallbackOkText);
+        }
+        return res;
+      } catch (_err) {
+        setDebugStatusText('指令调用异常', true);
+        return null;
+      }
+    }
+
+    function readDebugIntervalMs() {
+      return Number.isSafeInteger(debugIntervalMs) && debugIntervalMs >= 1000 && debugIntervalMs <= 30000
+        ? debugIntervalMs
+        : 5000;
+    }
+
+    function readDebugStartNumber(maxVal) {
+      const raw = debugStartInput ? Number(debugStartInput.value) : 0;
+      if (!Number.isFinite(raw)) return 0;
+      return Math.min(maxVal, Math.max(0, Math.floor(raw)));
+    }
+
+    renderDebugConsoleDynamicUi();
+
+    if (versionEasterBtn) {
+      versionEasterBtn.addEventListener('click', () => {
+        const step = debugEasterEgg.click(Date.now());
+        if (step.justUnlocked) {
+          clearDebugUnlockHint();
+          playUiSfx('paper_in');
+          showDebugConsoleDrawer();
+          return;
+        }
+        if (step.hintText && debugUnlockHintEl) {
+          playUiSfx('beep');
+          if (bmDebugUnlockHint) {
+            paintBmText(bmDebugUnlockHint, step.hintText, {
+              scale: 0.48,
+              color: PANEL_INK.accent,
+              jitter: 'subtle',
+              seed: `dbg-hint:${step.hintText}`,
+              padY: 1,
+            });
+          } else {
+            debugUnlockHintEl.textContent = step.hintText;
+          }
+          debugUnlockHintEl.classList.remove('hidden');
+          if (debugUnlockHintTimer) window.clearTimeout(debugUnlockHintTimer);
+          debugUnlockHintTimer = window.setTimeout(() => {
+            clearDebugUnlockHint();
+          }, DEBUG_EASTER_EGG_WINDOW_MS + 80);
+        }
+      });
+    }
+
+    if (debugCollapseBtn) {
+      debugCollapseBtn.addEventListener('click', () => {
+        playUiSfx('paper_out');
+        collapseAndLockDebugConsole();
+      });
+    }
+
+    if (debugIntervalBtn) {
+      debugIntervalBtn.addEventListener('click', () => {
+        playUiSfx('beep');
+        debugIntervalMs = cycleDebugShowcaseInterval(debugIntervalMs);
+        renderDebugIntervalUi();
+      });
+    }
+
+    if (debugCardInput) {
+      debugCardInput.addEventListener('input', renderDebugCardPreview);
+      debugCardInput.addEventListener('change', renderDebugCardPreview);
+    }
+
+    if (debugPillInput) {
+      debugPillInput.addEventListener('input', renderDebugPillPreview);
+      debugPillInput.addEventListener('change', renderDebugPillPreview);
+    }
+
+    if (debugPillHorseBtn) {
+      debugPillHorseBtn.addEventListener('click', () => {
+        playUiSfx('beep');
+        debugPillHorseEnabled = !debugPillHorseEnabled;
+        renderDebugHorseToggleUi();
+      });
+    }
+
+    if (debugPillHorseCell && debugPillHorseBtn) {
+      debugPillHorseCell.addEventListener('click', (event) => {
+        if (event.target === debugPillHorseBtn || debugPillHorseBtn.contains(event.target)) return;
+        debugPillHorseBtn.click();
+      });
+    }
+
+    if (debugCardShowcaseBtn) {
+      debugCardShowcaseBtn.addEventListener('click', () => {
+        const intervalMs = readDebugIntervalMs();
+        const startIndex = readDebugStartNumber(43);
+        invokeDebugAction({ action: 'card_showcase', intervalMs, startIndex });
+      });
+    }
+
+    if (debugPillShowcaseBtn) {
+      debugPillShowcaseBtn.addEventListener('click', () => {
+        const intervalMs = readDebugIntervalMs();
+        const start = readDebugStartNumber(49);
+        invokeDebugAction({ action: 'pill_showcase', intervalMs, start, horse: 0 });
+      });
+    }
+
+    if (debugHorseShowcaseBtn) {
+      debugHorseShowcaseBtn.addEventListener('click', () => {
+        const intervalMs = readDebugIntervalMs();
+        const start = readDebugStartNumber(49);
+        invokeDebugAction({ action: 'pill_showcase', intervalMs, start, horse: 1 });
+      });
+    }
+
+    if (debugShowcaseStopBtn) {
+      debugShowcaseStopBtn.addEventListener('click', () => {
+        invokeDebugAction({ action: 'showcase_stop' }, '已停止并清场');
+      });
+    }
+
+    if (debugCardDirectBtn) {
+      debugCardDirectBtn.addEventListener('click', () => {
+        const resolved = renderDebugCardPreview();
+        if (!resolved.valid) {
+          playUiSfx('beep');
+          setDebugStatusText(resolved.error || '卡牌编号无效（1~44 或 56~77）', true);
+          return;
+        }
+        invokeDebugAction({ action: 'card_direct', cardId: resolved.cardId }, `发动卡牌：${resolved.displayText}`);
+      });
+    }
+
+    if (debugCardDropBtn) {
+      debugCardDropBtn.addEventListener('click', () => {
+        const resolved = renderDebugCardPreview();
+        if (!resolved.valid) {
+          playUiSfx('beep');
+          setDebugStatusText(resolved.error || '卡牌编号无效（1~44 或 56~77）', true);
+          return;
+        }
+        invokeDebugAction({ action: 'card_drop', cardId: resolved.cardId }, `掉落卡牌：${resolved.displayText}`);
+      });
+    }
+
+    if (debugPillDirectBtn) {
+      debugPillDirectBtn.addEventListener('click', () => {
+        const resolved = renderDebugPillPreview();
+        if (!resolved.valid) {
+          playUiSfx('beep');
+          setDebugStatusText(resolved.error || '药丸编号无效（0~49）', true);
+          return;
+        }
+        const horse = debugPillHorseEnabled ? 1 : 0;
+        invokeDebugAction(
+          { action: 'pill_direct', pillId: resolved.pillId, horse },
+          `发动${horse ? '大药丸' : '药丸'}：${resolved.displayText}`
+        );
+      });
+    }
+
+    if (debugPillDropBtn) {
+      debugPillDropBtn.addEventListener('click', () => {
+        const resolved = renderDebugPillPreview();
+        if (!resolved.valid) {
+          playUiSfx('beep');
+          setDebugStatusText(resolved.error || '药丸编号无效（0~49）', true);
+          return;
+        }
+        const horse = debugPillHorseEnabled ? 1 : 0;
+        invokeDebugAction(
+          { action: 'pill_drop', pillId: resolved.pillId, horse },
+          `掉落${horse ? '大药丸' : '药丸'}：${resolved.displayText}`
+        );
+      });
+    }
+
+    for (let i = 0; i < debugSpawnBtns.length; i += 1) {
+      const btn = debugSpawnBtns[i];
+      btn.addEventListener('click', () => {
+        const action = btn.dataset.debugAction || '';
+        const kind = btn.dataset.debugKind || '';
+        const label = btn.dataset.debugLabel || btn.getAttribute('aria-label') || action;
+        const payload = kind ? { action, kind } : { action };
+        invokeDebugAction(payload, `已刷出：${label}`);
+      });
+    }
+
+    if (debugGrantCoinsBtn) {
+      debugGrantCoinsBtn.addEventListener('click', () => {
+        invokeDebugAction({ action: 'grant_coins', amount: 50 }, '补给：+50 金币（已按上限夹紧）');
+      });
+    }
+
+    if (debugGrantKeysBtn) {
+      debugGrantKeysBtn.addEventListener('click', () => {
+        invokeDebugAction({ action: 'grant_keys', amount: 10 }, '补给：+10 钥匙（已按上限夹紧）');
+      });
+    }
+
+    if (debugStatsFullBtn) {
+      debugStatsFullBtn.addEventListener('click', () => {
+        invokeDebugAction({ action: 'set_stats_preset', preset: 'full' }, '状态预设：三项已拉满 (100)');
+      });
+    }
+
+    if (debugStatsLowBtn) {
+      debugStatsLowBtn.addEventListener('click', () => {
+        invokeDebugAction({ action: 'set_stats_preset', preset: 'low' }, '状态预设：三项已设为低状态 (20)');
+      });
+    }
+
+    if (debugBridge && typeof debugBridge.onDebugConsoleStatus === 'function') {
+      debugBridge.onDebugConsoleStatus((statusObj) => {
+        if (!statusObj || typeof statusObj !== 'object') return;
+        if (typeof statusObj.progressText === 'string' && statusObj.progressText.trim().length > 0) {
+          setDebugStatusText(statusObj.progressText);
+        }
+      });
+    }
+
     if (bridge && typeof bridge.onStateUpdate === 'function') {
       bridge.onStateUpdate((nextState) => {
         if (nextState && typeof nextState === 'object') {
@@ -4968,6 +5583,8 @@
               pocketCatalog = refreshedPocket && refreshedPocket.ready ? refreshedPocket : null;
             }
             renderState();
+            paintStaticBmLabels();
+            renderDebugConsoleDynamicUi();
           })
           .catch(() => {});
       });
@@ -4978,6 +5595,17 @@
     root.BabyPlum.panelInspect = {
       getBmFontStatus: () => (bmfont ? bmfont.getStatus() : null),
       getActiveTab: () => activeTabId,
+      getDebugConsoleState: () => ({
+        unlocked: debugEasterEgg.isUnlocked(),
+        visible: Boolean(debugDrawerEl && !debugDrawerEl.classList.contains('hidden')),
+        statusText: debugStatusText,
+        cardCount: debugCardsCatalog.length,
+        pillCount: debugPillsCatalog.length,
+        intervalMs: debugIntervalMs,
+        pillHorse: debugPillHorseEnabled,
+        cardPreview: debugCardPreviewEl ? debugCardPreviewEl.dataset.previewText || '' : '',
+        pillPreview: debugPillPreviewEl ? debugPillPreviewEl.dataset.previewText || '' : '',
+      }),
       switchTab,
       getSettingsState: () => ({
         muted: Boolean(state.muted),
@@ -5141,6 +5769,14 @@
     module.exports = {
       resolveUpdateActionUi,
       resolveImportActionUi,
+      createDebugConsoleEasterEggController,
+      resolveDebugCardInput,
+      resolveDebugPillInput,
+      cycleDebugShowcaseInterval,
+      DEBUG_SHOWCASE_INTERVAL_CHOICES,
+      DEBUG_EASTER_EGG_THRESHOLD,
+      DEBUG_EASTER_EGG_HINT_START,
+      DEBUG_EASTER_EGG_WINDOW_MS,
     };
   }
 

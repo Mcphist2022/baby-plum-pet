@@ -768,7 +768,17 @@
 
                 <div class="settings-footer">
                   <div class="about-meta">
-                    <canvas id="bm-app-version" class="bm-canvas"></canvas>
+                    <button
+                      id="btn-version-easter-egg"
+                      class="version-easter-btn"
+                      type="button"
+                      aria-label="版本号"
+                    >
+                      <canvas id="bm-app-version" class="bm-canvas"></canvas>
+                    </button>
+                    <span id="debug-unlock-hint" class="debug-unlock-hint hidden" aria-live="polite">
+                      <canvas id="bm-debug-unlock-hint" class="bm-canvas"></canvas>
+                    </span>
                     <canvas class="bm-canvas" data-bm-static="F9 调试 · Esc 关闭" data-bm-scale="0.52" data-bm-jitter="subtle" data-bm-color="secondary"></canvas>
                   </div>
                   <button id="btn-safe-quit" class="paper-action inline-action quit-action" type="button">
@@ -781,6 +791,271 @@
           </div>
         </main>
       </div>
+
+      <!-- Batch 7B-UI: 隐藏彩蛋「糖梅调试台 · Debug Console」（深红恶魔房底板 + 原版浅色撕边羊皮纸 + 顶部双图钉 + 4行紧凑大字号） -->
+      <section
+        id="debug-console-drawer"
+        class="debug-console-red-parchment hidden"
+        role="region"
+        aria-label="糖梅调试台 · Debug Console"
+        aria-hidden="true"
+      >
+        <div class="debug-stage-shadow" aria-hidden="true"></div>
+        <div class="debug-sheet">
+          <div class="debug-sheet-bg" aria-hidden="true"></div>
+          <span class="paper-pin pin-left" aria-hidden="true"></span>
+          <span class="paper-pin pin-right" aria-hidden="true"></span>
+
+          <div class="debug-sheet-content">
+            <header class="debug-console-header">
+              <div class="debug-title-wrap" aria-label="糖梅调试台 · Debug Console">
+                <canvas
+                  id="bm-debug-title"
+                  class="bm-canvas"
+                  data-bm-debug="糖梅调试台 · Debug Console"
+                  data-bm-scale="0.68"
+                  data-bm-color="title"
+                ></canvas>
+              </div>
+              <button id="btn-debug-collapse" class="debug-opt-btn debug-collapse-btn" type="button" aria-label="收起调试台">
+                <span class="mini-cursor" aria-hidden="true"></span>
+                <canvas
+                  id="bm-debug-collapse"
+                  class="bm-canvas"
+                  data-bm-debug="收起"
+                  data-bm-scale="0.62"
+                  data-bm-color="title"
+                ></canvas>
+              </button>
+            </header>
+
+            <div class="debug-pencil-rule" aria-hidden="true"></div>
+
+            <!-- 第 1 行：巡演（紧凑单行控件 + 精简状态/彩蛋说明行） -->
+            <div class="debug-section debug-grid-row debug-grid-row-top" data-debug-group="showcase">
+              <span class="debug-group-label-cell">
+                <canvas class="bm-canvas debug-group-label" data-bm-debug="巡演" data-bm-scale="0.68" data-bm-color="title"></canvas>
+              </span>
+              <div class="debug-showcase-col">
+                <div class="debug-showcase-controls">
+                  <button
+                    id="btn-debug-showcase-interval"
+                    class="debug-opt-btn debug-interval-btn"
+                    type="button"
+                    data-interval-ms="5000"
+                    aria-label="切换巡演间隔"
+                    title="点击循环切换 3s / 5s / 8s"
+                  >
+                    <span class="mini-cursor" aria-hidden="true"></span>
+                    <canvas id="bm-debug-interval" class="bm-canvas"></canvas>
+                  </button>
+                  <label class="debug-inline-field" for="debug-showcase-start">
+                    <canvas class="bm-canvas" data-bm-debug="起" data-bm-scale="0.58" data-bm-color="secondary"></canvas>
+                    <input
+                      id="debug-showcase-start"
+                      class="paper-input debug-paper-input"
+                      type="number"
+                      min="0"
+                      max="49"
+                      step="1"
+                      value="0"
+                      aria-label="起始序号"
+                    />
+                  </label>
+                  <button id="btn-debug-card-showcase" class="debug-opt-btn" type="button" aria-label="44卡牌巡演">
+                    <span class="mini-cursor" aria-hidden="true"></span>
+                    <canvas class="bm-canvas" data-bm-debug="卡牌" data-bm-scale="0.62" data-bm-color="primary"></canvas>
+                  </button>
+                  <button id="btn-debug-pill-showcase" class="debug-opt-btn" type="button" aria-label="50药丸巡演">
+                    <span class="mini-cursor" aria-hidden="true"></span>
+                    <canvas class="bm-canvas" data-bm-debug="药丸" data-bm-scale="0.62" data-bm-color="primary"></canvas>
+                  </button>
+                  <button id="btn-debug-horse-showcase" class="debug-opt-btn" type="button" aria-label="50大药丸巡演">
+                    <span class="mini-cursor" aria-hidden="true"></span>
+                    <canvas class="bm-canvas" data-bm-debug="大药丸" data-bm-scale="0.62" data-bm-color="primary"></canvas>
+                  </button>
+                  <button id="btn-debug-showcase-stop" class="debug-opt-btn debug-opt-accent" type="button" aria-label="停止清场">
+                    <span class="mini-cursor" aria-hidden="true"></span>
+                    <canvas class="bm-canvas" data-bm-debug="停止" data-bm-scale="0.62" data-bm-color="accent"></canvas>
+                  </button>
+                </div>
+                <div
+                  id="debug-showcase-status"
+                  class="debug-status-line"
+                  role="status"
+                  aria-live="polite"
+                  data-status-text="待命 · 彩蛋指令直接作用于当前存档"
+                >
+                  <canvas id="bm-debug-status" class="bm-canvas"></canvas>
+                </div>
+              </div>
+            </div>
+
+            <div class="debug-pencil-rule" aria-hidden="true"></div>
+
+            <!-- 第 2、3 行：卡牌 & 药丸定向单发 -->
+            <div class="debug-section debug-direct-section" data-debug-group="direct">
+              <div class="debug-grid-row debug-direct-row">
+                <span class="debug-group-label-cell">
+                  <canvas class="bm-canvas debug-group-label" data-bm-debug="卡牌" data-bm-scale="0.68" data-bm-color="title"></canvas>
+                </span>
+                <div class="debug-direct-controls">
+                  <input
+                    id="debug-card-input"
+                    class="paper-input debug-paper-input"
+                    type="number"
+                    min="1"
+                    max="77"
+                    step="1"
+                    value="1"
+                    aria-label="定向卡牌编号"
+                    title="输入 1~44（顺序编号）或 56~77（逆位 cardId）"
+                  />
+                  <span id="debug-card-preview" class="debug-preview-text" aria-live="polite">
+                    <canvas id="bm-debug-card-preview" class="bm-canvas"></canvas>
+                  </span>
+                  <div class="debug-direct-actions">
+                    <button id="btn-debug-card-direct" class="debug-opt-btn" type="button" aria-label="直接发动卡牌">
+                      <span class="mini-cursor" aria-hidden="true"></span>
+                      <canvas class="bm-canvas" data-bm-debug="发动" data-bm-scale="0.62" data-bm-color="primary"></canvas>
+                    </button>
+                    <button id="btn-debug-card-drop" class="debug-opt-btn" type="button" aria-label="卡牌落桌面">
+                      <span class="mini-cursor" aria-hidden="true"></span>
+                      <canvas class="bm-canvas" data-bm-debug="落桌" data-bm-scale="0.62" data-bm-color="primary"></canvas>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="debug-grid-row debug-direct-row">
+                <span class="debug-group-label-cell">
+                  <canvas class="bm-canvas debug-group-label" data-bm-debug="药丸" data-bm-scale="0.68" data-bm-color="title"></canvas>
+                </span>
+                <div class="debug-direct-controls">
+                  <input
+                    id="debug-pill-input"
+                    class="paper-input debug-paper-input"
+                    type="number"
+                    min="0"
+                    max="49"
+                    step="1"
+                    value="0"
+                    aria-label="定向药丸编号"
+                    title="输入 0~49 药丸编号"
+                  />
+                  <span id="debug-pill-preview" class="debug-preview-text" aria-live="polite">
+                    <canvas id="bm-debug-pill-preview" class="bm-canvas"></canvas>
+                  </span>
+                  <div id="debug-pill-horse-cell" class="setting-cell debug-horse-cell">
+                    <span class="setting-label">
+                      <span class="row-cursor" aria-hidden="true"></span>
+                      <canvas class="bm-canvas" data-bm-debug="大药丸" data-bm-scale="0.58" data-bm-color="primary"></canvas>
+                    </span>
+                    <button
+                      id="toggle-debug-pill-horse"
+                      class="bare-toggle compact-toggle debug-toggle-btn"
+                      type="button"
+                      role="switch"
+                      aria-checked="false"
+                      aria-label="大药丸"
+                    >
+                      <span class="toggle-cursor" aria-hidden="true"></span>
+                      <canvas id="bm-toggle-debug-pill-horse" class="bm-canvas"></canvas>
+                    </button>
+                  </div>
+                  <div class="debug-direct-actions">
+                    <button id="btn-debug-pill-direct" class="debug-opt-btn" type="button" aria-label="直接发动药丸">
+                      <span class="mini-cursor" aria-hidden="true"></span>
+                      <canvas class="bm-canvas" data-bm-debug="发动" data-bm-scale="0.62" data-bm-color="primary"></canvas>
+                    </button>
+                    <button id="btn-debug-pill-drop" class="debug-opt-btn" type="button" aria-label="药丸落桌面">
+                      <span class="mini-cursor" aria-hidden="true"></span>
+                      <canvas class="bm-canvas" data-bm-debug="落桌" data-bm-scale="0.62" data-bm-color="primary"></canvas>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="debug-pencil-rule" aria-hidden="true"></div>
+
+            <!-- 第 4 行：刷物（2×5 紧凑网格）与补给（紧贴其下，无多余横线） -->
+            <div class="debug-section debug-lower-block" data-debug-group="spawn">
+              <div class="debug-grid-row debug-grid-row-top debug-spawn-section">
+                <span class="debug-group-label-cell">
+                  <canvas class="bm-canvas debug-group-label" data-bm-debug="刷物" data-bm-scale="0.68" data-bm-color="title"></canvas>
+                </span>
+                <div class="debug-spawn-grid">
+                  <button class="debug-opt-btn debug-spawn-btn" type="button" data-debug-action="spawn_chest" data-debug-kind="normal" data-debug-label="木箱" aria-label="木箱">
+                    <span class="mini-cursor" aria-hidden="true"></span>
+                    <canvas class="bm-canvas" data-bm-debug="木箱" data-bm-scale="0.6" data-bm-color="primary"></canvas>
+                  </button>
+                  <button class="debug-opt-btn debug-spawn-btn" type="button" data-debug-action="spawn_chest" data-debug-kind="golden" data-debug-label="金箱" aria-label="金箱">
+                    <span class="mini-cursor" aria-hidden="true"></span>
+                    <canvas class="bm-canvas" data-bm-debug="金箱" data-bm-scale="0.6" data-bm-color="primary"></canvas>
+                  </button>
+                  <button class="debug-opt-btn debug-spawn-btn" type="button" data-debug-action="spawn_bomb" data-debug-label="炸弹" aria-label="炸弹">
+                    <span class="mini-cursor" aria-hidden="true"></span>
+                    <canvas class="bm-canvas" data-bm-debug="炸弹" data-bm-scale="0.6" data-bm-color="primary"></canvas>
+                  </button>
+                  <button class="debug-opt-btn debug-spawn-btn" type="button" data-debug-action="spawn_coin" data-debug-kind="golden" data-debug-label="金币" aria-label="金币">
+                    <span class="mini-cursor" aria-hidden="true"></span>
+                    <canvas class="bm-canvas" data-bm-debug="金币" data-bm-scale="0.6" data-bm-color="primary"></canvas>
+                  </button>
+                  <button class="debug-opt-btn debug-spawn-btn" type="button" data-debug-action="spawn_coin" data-debug-kind="lucky" data-debug-label="幸运币" aria-label="幸运币">
+                    <span class="mini-cursor" aria-hidden="true"></span>
+                    <canvas class="bm-canvas" data-bm-debug="幸运币" data-bm-scale="0.6" data-bm-color="primary"></canvas>
+                  </button>
+                  <button class="debug-opt-btn debug-spawn-btn" type="button" data-debug-action="spawn_special_drop" data-debug-kind="heart_red" data-debug-label="红心" aria-label="红心">
+                    <span class="mini-cursor" aria-hidden="true"></span>
+                    <canvas class="bm-canvas" data-bm-debug="红心" data-bm-scale="0.6" data-bm-color="primary"></canvas>
+                  </button>
+                  <button class="debug-opt-btn debug-spawn-btn" type="button" data-debug-action="spawn_special_drop" data-debug-kind="heart_soul" data-debug-label="魂心" aria-label="魂心">
+                    <span class="mini-cursor" aria-hidden="true"></span>
+                    <canvas class="bm-canvas" data-bm-debug="魂心" data-bm-scale="0.6" data-bm-color="primary"></canvas>
+                  </button>
+                  <button class="debug-opt-btn debug-spawn-btn" type="button" data-debug-action="spawn_special_drop" data-debug-kind="key" data-debug-label="钥匙" aria-label="钥匙">
+                    <span class="mini-cursor" aria-hidden="true"></span>
+                    <canvas class="bm-canvas" data-bm-debug="钥匙" data-bm-scale="0.6" data-bm-color="primary"></canvas>
+                  </button>
+                  <button class="debug-opt-btn debug-spawn-btn" type="button" data-debug-action="spawn_random_card" data-debug-label="随机卡" aria-label="随机卡">
+                    <span class="mini-cursor" aria-hidden="true"></span>
+                    <canvas class="bm-canvas" data-bm-debug="随机卡" data-bm-scale="0.6" data-bm-color="primary"></canvas>
+                  </button>
+                  <button class="debug-opt-btn debug-spawn-btn" type="button" data-debug-action="spawn_random_pill" data-debug-label="随机药丸" aria-label="随机药丸">
+                    <span class="mini-cursor" aria-hidden="true"></span>
+                    <canvas class="bm-canvas" data-bm-debug="随机药丸" data-bm-scale="0.6" data-bm-color="primary"></canvas>
+                  </button>
+                </div>
+              </div>
+
+              <div class="debug-grid-row debug-supply-row" data-debug-group="supply">
+                <span class="debug-group-label-cell">
+                  <canvas class="bm-canvas debug-group-label" data-bm-debug="补给" data-bm-scale="0.68" data-bm-color="title"></canvas>
+                </span>
+                <div class="debug-supply-grid">
+                  <button id="btn-debug-grant-coins" class="debug-opt-btn" type="button" aria-label="+50金币">
+                    <span class="mini-cursor" aria-hidden="true"></span>
+                    <canvas class="bm-canvas" data-bm-debug="+50币" data-bm-scale="0.62" data-bm-color="primary"></canvas>
+                  </button>
+                  <button id="btn-debug-grant-keys" class="debug-opt-btn" type="button" aria-label="+10钥匙">
+                    <span class="mini-cursor" aria-hidden="true"></span>
+                    <canvas class="bm-canvas" data-bm-debug="+10匙" data-bm-scale="0.62" data-bm-color="primary"></canvas>
+                  </button>
+                  <button id="btn-debug-stats-full" class="debug-opt-btn" type="button" aria-label="满状态">
+                    <span class="mini-cursor" aria-hidden="true"></span>
+                    <canvas class="bm-canvas" data-bm-debug="满状态" data-bm-scale="0.62" data-bm-color="primary"></canvas>
+                  </button>
+                  <button id="btn-debug-stats-low" class="debug-opt-btn debug-opt-accent" type="button" aria-label="低状态">
+                    <span class="mini-cursor" aria-hidden="true"></span>
+                    <canvas class="bm-canvas" data-bm-debug="低状态" data-bm-scale="0.62" data-bm-color="accent"></canvas>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
     </div>
 
     <script src="./src/core/isaac_bmfont.js"></script>

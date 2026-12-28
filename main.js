@@ -160,6 +160,8 @@ const CHANNELS = Object.freeze({
   POCKET_UNLOCK_RANDOM_ITEM: 'baby-plum:pocket-unlock-random-item',
   DEV_TRIGGER: 'baby-plum:dev-trigger',
   DEV_TRIGGER_RESULT: 'baby-plum:dev-trigger-result',
+  DEBUG_CONSOLE_INVOKE: 'debug-console:invoke',
+  DEBUG_CONSOLE_STATUS: 'debug-console:status',
   ASSETS_RELOADED: 'baby-plum:assets-reloaded',
 });
 
@@ -5760,7 +5762,7 @@ function dispatchDevCardTrigger(rawCardId, options = null) {
   const source = typeof opts.source === 'string' && opts.source ? opts.source : 'http';
   const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
 
-  if (!isDevTriggersAllowed(opts)) {
+  if (!opts.bypassDevGate && !isDevTriggersAllowed(opts)) {
     const res = {
       ok: false,
       dispatched: false,
@@ -5862,7 +5864,7 @@ function dispatchDevSpecialDropTrigger(rawKind, options = null) {
   const source = typeof opts.source === 'string' && opts.source ? opts.source : 'http';
   const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
 
-  if (!isDevTriggersAllowed(opts)) {
+  if (!opts.bypassDevGate && !isDevTriggersAllowed(opts)) {
     const res = {
       ok: false,
       dispatched: false,
@@ -5971,7 +5973,7 @@ function dispatchDevChestTrigger(rawKind, options = null) {
   const source = typeof opts.source === 'string' && opts.source ? opts.source : 'http';
   const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
 
-  if (!isDevTriggersAllowed(opts)) {
+  if (!opts.bypassDevGate && !isDevTriggersAllowed(opts)) {
     const res = {
       ok: false,
       dispatched: false,
@@ -6079,6 +6081,7 @@ function createDevCardShowcaseController() {
   let currentIntervalMs = DEV_CARD_SHOWCASE_DEFAULT_INTERVAL_MS;
   let clearTimerFn = clearTimeout;
   let activeTargetWindow = null;
+  let activeStatusEmitter = null;
 
   function clearScheduledTimer() {
     if (timer !== null) {
@@ -6110,7 +6113,7 @@ function createDevCardShowcaseController() {
     const source = typeof opts.source === 'string' && opts.source ? opts.source : 'http';
     const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
 
-    if (opts.checkGate && !isDevTriggersAllowed(opts)) {
+    if (opts.checkGate && !opts.bypassDevGate && !isDevTriggersAllowed(opts)) {
       const blockedRes = {
         ok: false,
         stopped: false,
@@ -6127,8 +6130,11 @@ function createDevCardShowcaseController() {
 
     const wasRunning = active;
     const stoppedAtStep = currentStep;
+    const statusEmitter =
+      typeof opts.onStatus === 'function' ? opts.onStatus : activeStatusEmitter || broadcastDebugConsoleStatus;
     runId += 1;
     active = false;
+    activeStatusEmitter = null;
     clearScheduledTimer();
 
     const targetWindow = 'mainWindow' in opts ? opts.mainWindow : activeTargetWindow || mainWindow;
@@ -6151,6 +6157,22 @@ function createDevCardShowcaseController() {
       } catch (_err) {
         /* 窗口关闭时静默忽略 */
       }
+    }
+
+    if (opts.emitStatus !== false && wasRunning && typeof statusEmitter === 'function') {
+      statusEmitter({
+        running: false,
+        mode: null,
+        horse: false,
+        stepIndex: 0,
+        totalSteps: 0,
+        currentId: null,
+        displayName: '',
+        progressText: reason === 'spared' ? '已停止（糖梅收起）' : '已停止并清场',
+        completed: false,
+        reason,
+        timestamp: nowMs,
+      });
     }
 
     const res = {
@@ -6177,7 +6199,7 @@ function createDevCardShowcaseController() {
     const setTimer = typeof opts.setTimeoutFn === 'function' ? opts.setTimeoutFn : setTimeout;
     const clearTimer = typeof opts.clearTimeoutFn === 'function' ? opts.clearTimeoutFn : clearTimeout;
 
-    if (!isDevTriggersAllowed(opts)) {
+    if (!opts.bypassDevGate && !isDevTriggersAllowed(opts)) {
       const blockedRes = {
         ok: false,
         started: false,
@@ -6283,14 +6305,17 @@ function createDevCardShowcaseController() {
     }
 
     if (active) {
-      stop('restarted', { notifyRenderer: false, log: () => {} });
+      stop('restarted', { notifyRenderer: false, emitStatus: false, log: () => {} });
     }
     if (typeof devPillShowcaseController !== 'undefined' && devPillShowcaseController && devPillShowcaseController.isRunning()) {
-      devPillShowcaseController.stop('switched_to_card_showcase', { notifyRenderer: false, log: () => {} });
+      devPillShowcaseController.stop('switched_to_card_showcase', { notifyRenderer: false, emitStatus: false, log: () => {} });
     }
 
+    const statusEmitter =
+      typeof opts.onStatus === 'function' ? opts.onStatus : broadcastDebugConsoleStatus;
     clearTimerFn = clearTimer;
     activeTargetWindow = initialWin;
+    activeStatusEmitter = statusEmitter;
     runId += 1;
     const myRunId = runId;
     active = true;
@@ -6306,18 +6331,20 @@ function createDevCardShowcaseController() {
         !win ||
         (typeof win.isDestroyed === 'function' && win.isDestroyed())
       ) {
-        stop('window_unavailable', { notifyRenderer: false, log: logFn });
+        stop('window_unavailable', { notifyRenderer: false, log: logFn, onStatus: statusEmitter });
         return null;
       }
       if (getIsSpared()) {
-        stop('spared', { notifyRenderer: false, log: logFn });
+        stop('spared', { notifyRenderer: false, log: logFn, onStatus: statusEmitter });
         return null;
       }
 
       const cardId = cardEffectsCore.ALL_TAROT_CARD_IDS[stepIndex - 1];
       const reversed = cardId >= pocketCatalogCore.TAROT_REVERSE_MIN_ID;
       const displayName = cardEffectsCore.getCardDisplayName(cardId) || `card#${cardId}`;
+      const stepStr = String(stepIndex).padStart(2, '0');
       const progressLabel = `[${stepIndex}/${DEV_CARD_SHOWCASE_TOTAL}]`;
+      const statusProgressText = `卡牌 [${stepStr}/${DEV_CARD_SHOWCASE_TOTAL}] ${displayName}`;
       const stepNow = Date.now();
       currentStep = stepIndex;
 
@@ -6335,8 +6362,26 @@ function createDevCardShowcaseController() {
       });
       logFn(`[dev-showcase] ${progressLabel} cardId=${cardId} ${displayName}`);
 
-      if (stepIndex >= DEV_CARD_SHOWCASE_TOTAL) {
+      const completed = stepIndex >= DEV_CARD_SHOWCASE_TOTAL;
+      if (typeof statusEmitter === 'function') {
+        statusEmitter({
+          running: !completed,
+          mode: 'card',
+          horse: false,
+          stepIndex,
+          totalSteps: DEV_CARD_SHOWCASE_TOTAL,
+          currentId: cardId,
+          displayName,
+          progressText: statusProgressText,
+          completed,
+          reason: completed ? 'completed' : 'step',
+          timestamp: stepNow,
+        });
+      }
+
+      if (completed) {
         active = false;
+        activeStatusEmitter = null;
         clearScheduledTimer();
         logFn(`[dev-showcase] completed (${DEV_CARD_SHOWCASE_TOTAL}/${DEV_CARD_SHOWCASE_TOTAL})`);
       } else {
@@ -6348,7 +6393,7 @@ function createDevCardShowcaseController() {
         }, intervalMs);
       }
 
-      return { cardId, reversed, displayName, progressLabel, stepIndex };
+      return { cardId, reversed, displayName, progressLabel, statusProgressText, stepIndex };
     };
 
     const first = dispatchStep(startStep);
@@ -6405,6 +6450,9 @@ function parseDevHorseFlag(rawHorse) {
   if (typeof rawHorse === 'boolean') {
     return { ok: true, isHorse: rawHorse };
   }
+  if (typeof rawHorse === 'object') {
+    return { ok: false, isHorse: false };
+  }
   const s = String(rawHorse).trim().toLowerCase();
   if (s === '' || s === '0' || s === 'false') {
     return { ok: true, isHorse: false };
@@ -6425,7 +6473,7 @@ function dispatchDevPillTrigger(rawPillId, options = null) {
   const source = typeof opts.source === 'string' && opts.source ? opts.source : 'http';
   const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
 
-  if (!isDevTriggersAllowed(opts)) {
+  if (!opts.bypassDevGate && !isDevTriggersAllowed(opts)) {
     const res = {
       ok: false,
       dispatched: false,
@@ -6571,6 +6619,7 @@ function createDevPillShowcaseController(deps = null) {
   let currentIntervalMs = DEV_PILL_SHOWCASE_DEFAULT_INTERVAL_MS;
   let clearTimerFn = clearTimeout;
   let activeTargetWindow = null;
+  let activeStatusEmitter = null;
 
   function clearScheduledTimer() {
     if (timer !== null) {
@@ -6603,7 +6652,7 @@ function createDevPillShowcaseController(deps = null) {
     const source = typeof opts.source === 'string' && opts.source ? opts.source : 'http';
     const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
 
-    if (opts.checkGate && !isDevTriggersAllowed(opts)) {
+    if (opts.checkGate && !opts.bypassDevGate && !isDevTriggersAllowed(opts)) {
       const blockedRes = {
         ok: false,
         stopped: false,
@@ -6620,8 +6669,11 @@ function createDevPillShowcaseController(deps = null) {
 
     const wasRunning = active;
     const stoppedAtPillId = currentPillId;
+    const statusEmitter =
+      typeof opts.onStatus === 'function' ? opts.onStatus : activeStatusEmitter || broadcastDebugConsoleStatus;
     runId += 1;
     active = false;
+    activeStatusEmitter = null;
     clearScheduledTimer();
 
     const targetWindow = 'mainWindow' in opts ? opts.mainWindow : activeTargetWindow || mainWindow;
@@ -6644,6 +6696,22 @@ function createDevPillShowcaseController(deps = null) {
       } catch (_err) {
         /* 窗口关闭时静默忽略 */
       }
+    }
+
+    if (opts.emitStatus !== false && wasRunning && typeof statusEmitter === 'function') {
+      statusEmitter({
+        running: false,
+        mode: null,
+        horse: false,
+        stepIndex: 0,
+        totalSteps: 0,
+        currentId: null,
+        displayName: '',
+        progressText: reason === 'spared' ? '已停止（糖梅收起）' : '已停止并清场',
+        completed: false,
+        reason,
+        timestamp: nowMs,
+      });
     }
 
     const res = {
@@ -6672,7 +6740,7 @@ function createDevPillShowcaseController(deps = null) {
     const setTimer = typeof opts.setTimeoutFn === 'function' ? opts.setTimeoutFn : setTimeout;
     const clearTimer = typeof opts.clearTimeoutFn === 'function' ? opts.clearTimeoutFn : clearTimeout;
 
-    if (!isDevTriggersAllowed(opts)) {
+    if (!opts.bypassDevGate && !isDevTriggersAllowed(opts)) {
       const blockedRes = {
         ok: false,
         started: false,
@@ -6807,8 +6875,18 @@ function createDevPillShowcaseController(deps = null) {
       siblingCardCtrl.stop('switched_to_pill_showcase', { notifyRenderer: false, log: () => {} });
     }
 
+    if (active) {
+      stop('restarted', { notifyRenderer: false, emitStatus: false, log: () => {} });
+    }
+    if (typeof devCardShowcaseController !== 'undefined' && devCardShowcaseController && devCardShowcaseController.isRunning()) {
+      devCardShowcaseController.stop('switched_to_pill_showcase', { notifyRenderer: false, emitStatus: false, log: () => {} });
+    }
+
+    const statusEmitter =
+      typeof opts.onStatus === 'function' ? opts.onStatus : broadcastDebugConsoleStatus;
     clearTimerFn = clearTimer;
     activeTargetWindow = initialWin;
+    activeStatusEmitter = statusEmitter;
     runId += 1;
     const myRunId = runId;
     active = true;
@@ -6825,11 +6903,11 @@ function createDevPillShowcaseController(deps = null) {
         !win ||
         (typeof win.isDestroyed === 'function' && win.isDestroyed())
       ) {
-        stop('window_unavailable', { notifyRenderer: false, log: logFn });
+        stop('window_unavailable', { notifyRenderer: false, log: logFn, onStatus: statusEmitter });
         return null;
       }
       if (getIsSpared()) {
-        stop('spared', { notifyRenderer: false, log: logFn });
+        stop('spared', { notifyRenderer: false, log: logFn, onStatus: statusEmitter });
         return null;
       }
 
@@ -6840,6 +6918,7 @@ function createDevPillShowcaseController(deps = null) {
         : `[${stepStr}/${DEV_PILL_SHOWCASE_TOTAL}]`;
       const bannerProgressLabel = `${progressTag} pillId=${pillId}`;
       const displayName = pillEffectsCore.getPillDisplayName(pillId) || `pill#${pillId}`;
+      const statusProgressText = `${isHorse ? '大药丸' : '药丸'} [${stepStr}/${DEV_PILL_SHOWCASE_TOTAL}] ${displayName}`;
       const colorId = isHorse ? pillEffectsCore.HORSE_PILL_COLOR_ID : (pillId % 13) + 1;
       const stepNow = Date.now();
       currentPillId = pillId;
@@ -6860,8 +6939,26 @@ function createDevPillShowcaseController(deps = null) {
       });
       logFn(`[dev-pill-showcase] ${progressTag} pillId=${pillId} ${displayName}`);
 
-      if (pillId >= pillEffectsCore.PILL_EFFECT_MAX_ID) {
+      const completed = pillId >= pillEffectsCore.PILL_EFFECT_MAX_ID;
+      if (typeof statusEmitter === 'function') {
+        statusEmitter({
+          running: !completed,
+          mode: 'pill',
+          horse: isHorse,
+          stepIndex: stepNumber,
+          totalSteps: DEV_PILL_SHOWCASE_TOTAL,
+          currentId: pillId,
+          displayName,
+          progressText: statusProgressText,
+          completed,
+          reason: completed ? 'completed' : 'step',
+          timestamp: stepNow,
+        });
+      }
+
+      if (completed) {
         active = false;
+        activeStatusEmitter = null;
         clearScheduledTimer();
         logFn(`[dev-pill-showcase] completed (${DEV_PILL_SHOWCASE_TOTAL}/${DEV_PILL_SHOWCASE_TOTAL})`);
       } else {
@@ -6873,7 +6970,15 @@ function createDevPillShowcaseController(deps = null) {
         }, intervalMs);
       }
 
-      return { pillId, isHorse, colorId, displayName, progressLabel: bannerProgressLabel, stepIndex: stepNumber };
+      return {
+        pillId,
+        isHorse,
+        colorId,
+        displayName,
+        progressLabel: bannerProgressLabel,
+        statusProgressText,
+        stepIndex: stepNumber,
+      };
     };
 
     const first = dispatchStep(startPillId);
@@ -6937,7 +7042,7 @@ function dispatchDevShowcaseStop(options = null, controllers = null) {
   const source = typeof opts.source === 'string' && opts.source ? opts.source : 'http';
   const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
 
-  if (opts.checkGate !== false && !isDevTriggersAllowed(opts)) {
+  if (opts.checkGate !== false && !opts.bypassDevGate && !isDevTriggersAllowed(opts)) {
     const blockedRes = {
       ok: false,
       stopped: false,
@@ -6959,12 +7064,19 @@ function dispatchDevShowcaseStop(options = null, controllers = null) {
 
   const cardWasRunning = Boolean(cardCtrl && typeof cardCtrl.isRunning === 'function' && cardCtrl.isRunning());
   const pillWasRunning = Boolean(pillCtrl && typeof pillCtrl.isRunning === 'function' && pillCtrl.isRunning());
+  const stopReason = typeof opts.reason === 'string' && opts.reason ? opts.reason : 'http_stop';
 
   const cardStopRes = cardCtrl
-    ? cardCtrl.stop('http_stop', Object.assign({}, opts, { checkGate: false, notifyRenderer: false }))
+    ? cardCtrl.stop(
+        stopReason,
+        Object.assign({}, opts, { checkGate: false, notifyRenderer: false, emitStatus: false })
+      )
     : null;
   const pillStopRes = pillCtrl
-    ? pillCtrl.stop('http_stop', Object.assign({}, opts, { checkGate: false, notifyRenderer: false }))
+    ? pillCtrl.stop(
+        stopReason,
+        Object.assign({}, opts, { checkGate: false, notifyRenderer: false, emitStatus: false })
+      )
     : null;
 
   const targetWindow = 'mainWindow' in opts ? opts.mainWindow : mainWindow;
@@ -6980,13 +7092,31 @@ function dispatchDevShowcaseStop(options = null, controllers = null) {
       targetWindow.webContents.send(CHANNELS.DEV_TRIGGER, {
         kind: stopKind,
         unifiedStop: true,
-        reason: 'http_stop',
+        reason: stopReason,
         source,
         timestamp: nowMs,
       });
     } catch (_err) {
       /* 窗口关闭时静默忽略 */
     }
+  }
+
+  const statusEmitter =
+    typeof opts.onStatus === 'function' ? opts.onStatus : broadcastDebugConsoleStatus;
+  if (opts.emitStatus !== false && typeof statusEmitter === 'function') {
+    statusEmitter({
+      running: false,
+      mode: null,
+      horse: false,
+      stepIndex: 0,
+      totalSteps: 0,
+      currentId: null,
+      displayName: '',
+      progressText: '已停止并清场',
+      completed: false,
+      reason: stopReason,
+      timestamp: nowMs,
+    });
   }
 
   return {
@@ -6999,7 +7129,7 @@ function dispatchDevShowcaseStop(options = null, controllers = null) {
     stoppedAtStep: cardStopRes && Number.isFinite(cardStopRes.stoppedAtStep) ? cardStopRes.stoppedAtStep : 0,
     stoppedAtPillId: pillStopRes && Number.isFinite(pillStopRes.stoppedAtPillId) ? pillStopRes.stoppedAtPillId : 0,
     type: 'showcase_stop',
-    reason: 'http_stop',
+    reason: stopReason,
     source,
     timestamp: nowMs,
   };
@@ -7015,6 +7145,617 @@ function dispatchDevPillShowcaseStop(options = null) {
   return dispatchDevShowcaseStop(
     Object.assign({ checkGate: true }, options && typeof options === 'object' ? options : null)
   );
+}
+
+// ======================== Batch 7B: 内置彩蛋「糖梅调试台（Debug Console）」纯 IPC 白名单通道 ========================
+const DEBUG_CONSOLE_ALLOWED_ACTIONS = Object.freeze([
+  'get_catalog',
+  'card_showcase',
+  'pill_showcase',
+  'showcase_stop',
+  'card_direct',
+  'card_drop',
+  'pill_direct',
+  'pill_drop',
+  'spawn_chest',
+  'spawn_bomb',
+  'spawn_coin',
+  'spawn_special_drop',
+  'spawn_random_card',
+  'spawn_random_pill',
+  'grant_coins',
+  'grant_keys',
+  'set_stats_preset',
+]);
+const DEBUG_CONSOLE_ACTION_SET = new Set(DEBUG_CONSOLE_ALLOWED_ACTIONS);
+const DEBUG_CONSOLE_COIN_KIND_MAP = Object.freeze({
+  golden: 'golden_penny',
+  lucky: 'lucky_penny',
+});
+const DEBUG_CONSOLE_CHEST_KIND_SET = new Set(['normal', 'golden']);
+const DEBUG_CONSOLE_STATS_PRESET_MAP = Object.freeze({
+  full: 100,
+  low: 20,
+});
+
+let latestDebugConsoleStatus = Object.freeze({
+  running: false,
+  mode: null,
+  horse: false,
+  stepIndex: 0,
+  totalSteps: 0,
+  currentId: null,
+  displayName: '',
+  progressText: '',
+  completed: false,
+  reason: 'idle',
+  timestamp: 0,
+});
+
+function getDebugConsoleStatusSnapshot() {
+  return Object.assign({}, latestDebugConsoleStatus);
+}
+
+/**
+ * 向控制面板窗口与主窗口实时推送巡演进度状态（纯 IPC，零网络端口）。
+ */
+function broadcastDebugConsoleStatus(statusPayload, deps = null) {
+  const src = statusPayload && typeof statusPayload === 'object' ? statusPayload : {};
+  const normalized = Object.freeze({
+    running: Boolean(src.running),
+    mode: src.mode === 'card' || src.mode === 'pill' ? src.mode : null,
+    horse: Boolean(src.horse),
+    stepIndex: Number.isSafeInteger(src.stepIndex) && src.stepIndex >= 0 ? src.stepIndex : 0,
+    totalSteps: Number.isSafeInteger(src.totalSteps) && src.totalSteps >= 0 ? src.totalSteps : 0,
+    currentId: Number.isSafeInteger(src.currentId) ? src.currentId : null,
+    displayName: typeof src.displayName === 'string' ? src.displayName : '',
+    progressText: typeof src.progressText === 'string' ? src.progressText : '',
+    completed: Boolean(src.completed),
+    reason: typeof src.reason === 'string' ? src.reason : '',
+    timestamp: Number.isFinite(src.timestamp) ? src.timestamp : Date.now(),
+  });
+  latestDebugConsoleStatus = normalized;
+
+  const opts = deps && typeof deps === 'object' ? deps : {};
+  const targets = [];
+  const pWin = 'panelWindow' in opts ? opts.panelWindow : panelWindow;
+  const mWin = 'mainWindow' in opts ? opts.mainWindow : mainWindow;
+  if (pWin) targets.push(pWin);
+  if (mWin && mWin !== pWin) targets.push(mWin);
+
+  for (let i = 0; i < targets.length; i += 1) {
+    const win = targets[i];
+    if (
+      win &&
+      !(typeof win.isDestroyed === 'function' && win.isDestroyed()) &&
+      win.webContents &&
+      typeof win.webContents.send === 'function'
+    ) {
+      try {
+        win.webContents.send(CHANNELS.DEBUG_CONSOLE_STATUS, normalized);
+      } catch (_err) {
+        /* 窗口销毁中静默忽略 */
+      }
+    }
+  }
+  return normalized;
+}
+
+/**
+ * 复用现有权威定义表生成 44 张塔罗牌 + 50 种药丸只读目录（严禁手抄第二份名单）。
+ */
+function buildDebugConsoleCatalog() {
+  const cards = cardEffectsCore.ALL_TAROT_CARD_IDS.map((cardId, index) => ({
+    index,
+    id: cardId,
+    reversed: cardId >= pocketCatalogCore.TAROT_REVERSE_MIN_ID,
+    nameZh: cardEffectsCore.getCardDisplayName(cardId) || `card#${cardId}`,
+  }));
+  const pills = pillEffectsCore.ALL_PILL_EFFECT_IDS.map((pillId) => ({
+    id: pillId,
+    nameZh: pillEffectsCore.getPillDisplayName(pillId) || `pill#${pillId}`,
+  }));
+  return {
+    cards,
+    pills,
+  };
+}
+
+function parseStrictBoundedInt(raw, minVal, maxVal, defaultVal) {
+  if (raw === undefined || raw === null || raw === '') {
+    return { ok: true, value: defaultVal };
+  }
+  if (typeof raw === 'boolean' || typeof raw === 'object') {
+    return { ok: false, value: null };
+  }
+  const s = typeof raw === 'string' ? raw.trim() : String(raw);
+  if (s === '') return { ok: true, value: defaultVal };
+  if (!/^-?\d+$/.test(s)) return { ok: false, value: null };
+  const n = Number(s);
+  if (!Number.isSafeInteger(n) || n < minVal || n > maxVal) {
+    return { ok: false, value: null };
+  }
+  return { ok: true, value: n };
+}
+
+/**
+ * 内置彩蛋「糖梅调试台（Debug Console）」纯 IPC 白名单调度核心：
+ *   - 随正式包可用（不依赖 19876 HTTP 调试端口或 BABY_PLUM_ENABLE_DEV_TRIGGERS）；
+ *   - 严格校验每个动作与参数边界，非法参数一律返回 { ok: false }；
+ *   - 与现有巡演控制器、溜溜笛/饶恕、窗口退出共用同一套定时器互斥与清场锁。
+ */
+function handleDebugConsoleInvokeInMain(payload = null, deps = null) {
+  const opts = deps && typeof deps === 'object' ? deps : {};
+  const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+  const logFn = typeof opts.log === 'function' ? opts.log : console.log;
+
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return { ok: false, reason: 'invalid_payload', timestamp: nowMs };
+  }
+  const action = typeof payload.action === 'string' ? payload.action.trim() : '';
+  if (!action || !DEBUG_CONSOLE_ACTION_SET.has(action)) {
+    return { ok: false, action, reason: 'invalid_action', timestamp: nowMs };
+  }
+
+  const cardCtrl = opts.cardController || devCardShowcaseController;
+  const pillCtrl = opts.pillController || devPillShowcaseController;
+  const statusEmitter =
+    typeof opts.onStatus === 'function'
+      ? opts.onStatus
+      : (statusObj) => broadcastDebugConsoleStatus(statusObj, opts);
+
+  const getTargetWindow = () => ('mainWindow' in opts ? opts.mainWindow : mainWindow);
+  const getIsQuitting = () => ('isQuitting' in opts ? Boolean(opts.isQuitting) : isQuitting);
+  const getIsSpared = () =>
+    typeof opts.isSpared === 'function'
+      ? Boolean(opts.isSpared())
+      : 'spared' in opts
+        ? Boolean(opts.spared)
+        : Boolean(isTraySpared || (latestPanelState && (latestPanelState.spared || latestPanelState.fluteVisible)));
+
+  const ensurePetWindowReady = () => {
+    const win = getTargetWindow();
+    if (getIsQuitting() || !win || (typeof win.isDestroyed === 'function' && win.isDestroyed())) {
+      return { ok: false, reason: 'window_unavailable', win: null };
+    }
+    if (getIsSpared()) {
+      return { ok: false, reason: 'spared', win: null };
+    }
+    return { ok: true, reason: '', win };
+  };
+
+  if (action === 'get_catalog') {
+    const catalog = buildDebugConsoleCatalog();
+    return {
+      ok: true,
+      action,
+      cards: catalog.cards,
+      pills: catalog.pills,
+      status: getDebugConsoleStatusSnapshot(),
+      timestamp: nowMs,
+    };
+  }
+
+  // 1. 自动轮询巡演
+  if (action === 'card_showcase') {
+    const intervalParsed = parseStrictBoundedInt(
+      payload.intervalMs,
+      DEV_CARD_SHOWCASE_MIN_INTERVAL_MS,
+      DEV_CARD_SHOWCASE_MAX_INTERVAL_MS,
+      DEV_CARD_SHOWCASE_DEFAULT_INTERVAL_MS
+    );
+    if (!intervalParsed.ok) {
+      return { ok: false, action, reason: 'invalid_interval_ms', timestamp: nowMs };
+    }
+    const startIdxParsed = parseStrictBoundedInt(
+      payload.startIndex,
+      0,
+      DEV_CARD_SHOWCASE_TOTAL - 1,
+      0
+    );
+    if (!startIdxParsed.ok) {
+      return { ok: false, action, reason: 'invalid_start_index', timestamp: nowMs };
+    }
+    if (pillCtrl && typeof pillCtrl.isRunning === 'function' && pillCtrl.isRunning()) {
+      pillCtrl.stop('switched_to_card_showcase', { notifyRenderer: false, emitStatus: false, log: () => {} });
+    }
+    const res = cardCtrl.start(
+      { intervalMs: intervalParsed.value, start: startIdxParsed.value + 1 },
+      Object.assign({}, opts, {
+        bypassDevGate: true,
+        source: 'debug_console',
+        nowMs,
+        log: logFn,
+        onStatus: statusEmitter,
+      })
+    );
+    return Object.assign({ action, startIndex: startIdxParsed.value }, res);
+  }
+
+  if (action === 'pill_showcase') {
+    const intervalParsed = parseStrictBoundedInt(
+      payload.intervalMs,
+      DEV_PILL_SHOWCASE_MIN_INTERVAL_MS,
+      DEV_PILL_SHOWCASE_MAX_INTERVAL_MS,
+      DEV_PILL_SHOWCASE_DEFAULT_INTERVAL_MS
+    );
+    if (!intervalParsed.ok) {
+      return { ok: false, action, reason: 'invalid_interval_ms', timestamp: nowMs };
+    }
+    const startParsed = parseStrictBoundedInt(
+      payload.start,
+      pillEffectsCore.PILL_EFFECT_MIN_ID,
+      pillEffectsCore.PILL_EFFECT_MAX_ID,
+      pillEffectsCore.PILL_EFFECT_MIN_ID
+    );
+    if (!startParsed.ok) {
+      return { ok: false, action, reason: 'invalid_start_index', timestamp: nowMs };
+    }
+    const horseParsed = parseDevHorseFlag(payload.horse);
+    if (!horseParsed.ok) {
+      return { ok: false, action, reason: 'invalid_horse_flag', timestamp: nowMs };
+    }
+    if (cardCtrl && typeof cardCtrl.isRunning === 'function' && cardCtrl.isRunning()) {
+      cardCtrl.stop('switched_to_pill_showcase', { notifyRenderer: false, emitStatus: false, log: () => {} });
+    }
+    const res = pillCtrl.start(
+      { intervalMs: intervalParsed.value, start: startParsed.value, horse: horseParsed.isHorse ? 1 : 0 },
+      Object.assign({}, opts, {
+        bypassDevGate: true,
+        source: 'debug_console',
+        nowMs,
+        log: logFn,
+        onStatus: statusEmitter,
+      })
+    );
+    return Object.assign({ action }, res);
+  }
+
+  if (action === 'showcase_stop') {
+    const res = dispatchDevShowcaseStop(
+      Object.assign({}, opts, {
+        bypassDevGate: true,
+        source: 'debug_console',
+        reason: 'debug_console_stop',
+        nowMs,
+        log: logFn,
+        onStatus: statusEmitter,
+      }),
+      { cardController: cardCtrl, pillController: pillCtrl }
+    );
+    return Object.assign({ action }, res);
+  }
+
+  // 2. 定向单发（卡牌/药丸：直接发动 或 掉落至桌面）
+  if (action === 'card_direct' || action === 'card_drop') {
+    if (typeof payload.cardId === 'boolean' || (payload.cardId && typeof payload.cardId === 'object')) {
+      return { ok: false, action, reason: 'invalid_card_id', timestamp: nowMs };
+    }
+    const resolved = resolveDevTarotCardId(payload.cardId, null);
+    if (!resolved) {
+      return { ok: false, action, reason: 'invalid_card_id', timestamp: nowMs };
+    }
+    if (action === 'card_drop') {
+      const res = dispatchDevCardTrigger(
+        resolved.cardId,
+        Object.assign({}, opts, {
+          bypassDevGate: true,
+          source: 'debug_console',
+          nowMs,
+          log: logFn,
+        })
+      );
+      return Object.assign({ action }, res);
+    }
+    const guard = ensurePetWindowReady();
+    if (!guard.ok) {
+      return { ok: false, action, dispatched: false, blocked: true, reason: guard.reason, timestamp: nowMs };
+    }
+    const displayName = cardEffectsCore.getCardDisplayName(resolved.cardId) || `card#${resolved.cardId}`;
+    guard.win.webContents.send(CHANNELS.DEV_TRIGGER, {
+      kind: 'card_direct',
+      cardId: resolved.cardId,
+      reversed: resolved.reversed,
+      displayName,
+      source: 'debug_console',
+      timestamp: nowMs,
+    });
+    return {
+      ok: true,
+      action,
+      dispatched: true,
+      cardId: resolved.cardId,
+      reversed: resolved.reversed,
+      displayName,
+      channel: CHANNELS.DEV_TRIGGER,
+      timestamp: nowMs,
+    };
+  }
+
+  if (action === 'pill_direct' || action === 'pill_drop') {
+    const pillParsed = parseStrictBoundedInt(
+      payload.pillId,
+      pillEffectsCore.PILL_EFFECT_MIN_ID,
+      pillEffectsCore.PILL_EFFECT_MAX_ID,
+      null
+    );
+    if (!pillParsed.ok || pillParsed.value === null) {
+      return { ok: false, action, reason: 'invalid_pill_id', timestamp: nowMs };
+    }
+    const horseParsed = parseDevHorseFlag(payload.horse);
+    if (!horseParsed.ok) {
+      return { ok: false, action, reason: 'invalid_horse_flag', timestamp: nowMs };
+    }
+    if (action === 'pill_direct') {
+      const res = dispatchDevPillTrigger(
+        pillParsed.value,
+        Object.assign({}, opts, {
+          horse: horseParsed.isHorse ? 1 : 0,
+          bypassDevGate: true,
+          source: 'debug_console',
+          nowMs,
+          log: logFn,
+        })
+      );
+      return Object.assign({ action }, res);
+    }
+    const guard = ensurePetWindowReady();
+    if (!guard.ok) {
+      return { ok: false, action, dispatched: false, blocked: true, reason: guard.reason, timestamp: nowMs };
+    }
+    const pillId = pillParsed.value;
+    const isHorse = horseParsed.isHorse;
+    const colorId = isHorse ? pillEffectsCore.HORSE_PILL_COLOR_ID : (pillId % 13) + 1;
+    const displayName = pillEffectsCore.getPillDisplayName(pillId) || `pill#${pillId}`;
+    guard.win.webContents.send(CHANNELS.DEV_TRIGGER, {
+      kind: 'pill_specific',
+      pillId,
+      isHorse,
+      horse: isHorse ? 1 : 0,
+      colorId,
+      displayName,
+      source: 'debug_console',
+      accelerator: 'debug_console',
+      timestamp: nowMs,
+    });
+    return {
+      ok: true,
+      action,
+      dispatched: true,
+      pillId,
+      isHorse,
+      horse: isHorse ? 1 : 0,
+      colorId,
+      displayName,
+      channel: CHANNELS.DEV_TRIGGER,
+      timestamp: nowMs,
+    };
+  }
+
+  // 3. 桌面刷物
+  if (action === 'spawn_chest') {
+    const kind = typeof payload.kind === 'string' ? payload.kind.trim().toLowerCase() : '';
+    if (!DEBUG_CONSOLE_CHEST_KIND_SET.has(kind)) {
+      return { ok: false, action, reason: 'invalid_chest_kind', timestamp: nowMs };
+    }
+    const res = dispatchDevChestTrigger(
+      kind,
+      Object.assign({}, opts, {
+        bypassDevGate: true,
+        source: 'debug_console',
+        nowMs,
+        log: logFn,
+      })
+    );
+    return Object.assign({ action }, res);
+  }
+
+  if (action === 'spawn_special_drop') {
+    const kind = typeof payload.kind === 'string' ? payload.kind.trim().toLowerCase() : '';
+    if (!DEV_VALID_SPECIAL_DROP_KINDS.includes(kind)) {
+      return { ok: false, action, reason: 'invalid_special_drop_kind', timestamp: nowMs };
+    }
+    const res = dispatchDevSpecialDropTrigger(
+      kind,
+      Object.assign({}, opts, {
+        bypassDevGate: true,
+        source: 'debug_console',
+        nowMs,
+        log: logFn,
+      })
+    );
+    return Object.assign({ action }, res);
+  }
+
+  if (action === 'spawn_coin') {
+    const kind = typeof payload.kind === 'string' ? payload.kind.trim().toLowerCase() : '';
+    const mapped = DEBUG_CONSOLE_COIN_KIND_MAP[kind] || '';
+    if (!mapped) {
+      return { ok: false, action, reason: 'invalid_coin_kind', timestamp: nowMs };
+    }
+    const guard = ensurePetWindowReady();
+    if (!guard.ok) {
+      return { ok: false, action, dispatched: false, blocked: true, reason: guard.reason, timestamp: nowMs };
+    }
+    guard.win.webContents.send(CHANNELS.DEV_TRIGGER, {
+      kind: mapped,
+      source: 'debug_console',
+      accelerator: 'debug_console',
+      timestamp: nowMs,
+    });
+    return {
+      ok: true,
+      action,
+      dispatched: true,
+      kind,
+      triggerKind: mapped,
+      channel: CHANNELS.DEV_TRIGGER,
+      timestamp: nowMs,
+    };
+  }
+
+  if (action === 'spawn_bomb' || action === 'spawn_random_card' || action === 'spawn_random_pill') {
+    const guard = ensurePetWindowReady();
+    if (!guard.ok) {
+      return { ok: false, action, dispatched: false, blocked: true, reason: guard.reason, timestamp: nowMs };
+    }
+    const triggerKind =
+      action === 'spawn_bomb'
+        ? 'mega_troll_bomb'
+        : action === 'spawn_random_card'
+          ? 'card'
+          : 'pill_random';
+    guard.win.webContents.send(CHANNELS.DEV_TRIGGER, {
+      kind: triggerKind,
+      source: 'debug_console',
+      accelerator: 'debug_console',
+      timestamp: nowMs,
+    });
+    return {
+      ok: true,
+      action,
+      dispatched: true,
+      triggerKind,
+      channel: CHANNELS.DEV_TRIGGER,
+      timestamp: nowMs,
+    };
+  }
+
+  // 4. 补给与状态预设（正式记账、夹紧并落盘广播）
+  if (action === 'grant_coins') {
+    const amountParsed = parseStrictBoundedInt(payload.amount, 1, 999, 50);
+    if (!amountParsed.ok) {
+      return { ok: false, action, reason: 'invalid_amount', timestamp: nowMs };
+    }
+    const amount = amountParsed.value;
+    const ecoCfg = getEconomyConfig();
+    const cfg = opts.config ? sanitizeBusinessConfig(opts.config) : latestConfigCache || loadUserConfig();
+    const res = economyCore.addCoins(cfg.economy, amount, { nowMs, config: ecoCfg });
+    if (!res || !res.ok) {
+      return { ok: false, action, reason: 'add_coins_failed', timestamp: nowMs };
+    }
+    if (opts.dryRun) {
+      return {
+        ok: true,
+        action,
+        requested: amount,
+        added: res.pocketAdded,
+        coins: res.economy.coins,
+        coinCap: res.coinCap || economyCore.getCoinCap(res.economy),
+        economy: economyCore.buildEconomyView(res.economy, nowMs, ecoCfg),
+        timestamp: nowMs,
+      };
+    }
+    const savedEco = persistEconomyLedger(res.economy);
+    broadcastEconomyAndPanel({
+      ok: true,
+      reason: 'debug_console_grant_coins',
+      deltaCoins: res.pocketAdded,
+      skipCareNotice: true,
+    });
+    return {
+      ok: true,
+      action,
+      requested: amount,
+      added: res.pocketAdded,
+      coins: savedEco.coins,
+      coinCap: res.coinCap || economyCore.getCoinCap(savedEco),
+      economy: economyCore.buildEconomyView(savedEco, nowMs, ecoCfg),
+      timestamp: nowMs,
+    };
+  }
+
+  if (action === 'grant_keys') {
+    const amountParsed = parseStrictBoundedInt(payload.amount, 1, 99, 10);
+    if (!amountParsed.ok) {
+      return { ok: false, action, reason: 'invalid_amount', timestamp: nowMs };
+    }
+    const amount = amountParsed.value;
+    const ecoCfg = getEconomyConfig();
+    const cfg = opts.config ? sanitizeBusinessConfig(opts.config) : latestConfigCache || loadUserConfig();
+    const res = economyCore.addKeys(cfg.economy, amount, { nowMs, config: ecoCfg });
+    if (!res || !res.ok) {
+      return { ok: false, action, reason: 'add_keys_failed', timestamp: nowMs };
+    }
+    if (opts.dryRun) {
+      return {
+        ok: true,
+        action,
+        requested: amount,
+        added: res.pocketAdded,
+        keys: res.economy.keys,
+        keyCap: res.keyCap || economyCore.DEFAULT_KEY_CAP || 99,
+        economy: economyCore.buildEconomyView(res.economy, nowMs, ecoCfg),
+        timestamp: nowMs,
+      };
+    }
+    const savedEco = persistEconomyLedger(res.economy);
+    broadcastEconomyAndPanel({
+      ok: true,
+      reason: 'debug_console_grant_keys',
+      deltaKeys: res.pocketAdded,
+      skipCareNotice: true,
+    });
+    return {
+      ok: true,
+      action,
+      requested: amount,
+      added: res.pocketAdded,
+      keys: savedEco.keys,
+      keyCap: res.keyCap || economyCore.DEFAULT_KEY_CAP || 99,
+      economy: economyCore.buildEconomyView(savedEco, nowMs, ecoCfg),
+      timestamp: nowMs,
+    };
+  }
+
+  if (action === 'set_stats_preset') {
+    const preset = typeof payload.preset === 'string' ? payload.preset.trim().toLowerCase() : '';
+    if (!Object.prototype.hasOwnProperty.call(DEBUG_CONSOLE_STATS_PRESET_MAP, preset)) {
+      return { ok: false, action, reason: 'invalid_stats_preset', timestamp: nowMs };
+    }
+    const targetVal = DEBUG_CONSOLE_STATS_PRESET_MAP[preset];
+    const ecoCfg = getEconomyConfig();
+    const cfg = opts.config ? sanitizeBusinessConfig(opts.config) : latestConfigCache || loadUserConfig();
+    const nextEco = economyCore.sanitizeEconomyState(
+      Object.assign({}, cfg.economy, {
+        vitality: targetVal,
+        fullness: targetVal,
+        mood: targetVal,
+        last_stat_tick_at: nowMs,
+      }),
+      ecoCfg
+    );
+    if (opts.dryRun) {
+      return {
+        ok: true,
+        action,
+        preset,
+        vitality: nextEco.vitality,
+        fullness: nextEco.fullness,
+        mood: nextEco.mood,
+        economy: economyCore.buildEconomyView(nextEco, nowMs, ecoCfg),
+        timestamp: nowMs,
+      };
+    }
+    const savedEco = persistEconomyLedger(nextEco);
+    broadcastEconomyAndPanel({
+      ok: true,
+      reason: `debug_console_stats_${preset}`,
+      skipCareNotice: true,
+    });
+    return {
+      ok: true,
+      action,
+      preset,
+      vitality: savedEco.vitality,
+      fullness: savedEco.fullness,
+      mood: savedEco.mood,
+      economy: economyCore.buildEconomyView(savedEco, nowMs, ecoCfg),
+      timestamp: nowMs,
+    };
+  }
+
+  return { ok: false, action, reason: 'invalid_action', timestamp: nowMs };
 }
 
 function createDevTriggerHttpServer(deps = null) {
@@ -7348,6 +8089,9 @@ function registerIpcHandlers() {
   ipcMain.handle(CHANNELS.CARE_CONSUME_STATUS, (_event, payload) =>
     handleConsumePetStatusInMain(payload)
   );
+  ipcMain.handle(CHANNELS.DEBUG_CONSOLE_INVOKE, (_event, payload) =>
+    handleDebugConsoleInvokeInMain(payload)
+  );
   ipcMain.on(CHANNELS.DEV_TRIGGER_RESULT, (_event, payload) => {
     if (!payload || typeof payload !== 'object') return;
     const key = typeof payload.accelerator === 'string' && payload.accelerator ? payload.accelerator : 'dev';
@@ -7517,6 +8261,9 @@ function registerIpcHandlers() {
     if ((enteredFlute || latestPanelState.spared) && devCardShowcaseController.isRunning()) {
       devCardShowcaseController.stop('spared', { notifyRenderer: false });
     }
+    if ((enteredFlute || latestPanelState.spared) && devPillShowcaseController.isRunning()) {
+      devPillShowcaseController.stop('spared', { notifyRenderer: false });
+    }
     if (enteredFlute || forceCursorResync) {
       resetThroughPollState({ forceNextSync: true });
       pollThroughCursorNow();
@@ -7575,6 +8322,9 @@ function registerIpcHandlers() {
 
     if (spared && devCardShowcaseController.isRunning()) {
       devCardShowcaseController.stop('spared', { notifyRenderer: false });
+    }
+    if (spared && devPillShowcaseController.isRunning()) {
+      devPillShowcaseController.stop('spared', { notifyRenderer: false });
     }
     if (spared !== isTraySpared || muted !== isTrayMuted) {
       rebuildTrayMenu(spared, muted);
@@ -8089,6 +8839,11 @@ module.exports = {
   DEV_PILL_SHOWCASE_MIN_INTERVAL_MS,
   DEV_PILL_SHOWCASE_MAX_INTERVAL_MS,
   DEV_PILL_SHOWCASE_TOTAL,
+  DEBUG_CONSOLE_ALLOWED_ACTIONS,
+  buildDebugConsoleCatalog,
+  broadcastDebugConsoleStatus,
+  getDebugConsoleStatusSnapshot,
+  handleDebugConsoleInvokeInMain,
   createDevTriggerHttpServer,
   startDevTriggerHttpServer,
   stopDevTriggerHttpServer,

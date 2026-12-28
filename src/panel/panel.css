@@ -1921,3 +1921,441 @@ html.no-paper-sprites .stage-sheet {
   image-rendering: pixelated;
   image-rendering: crisp-edges;
 }
+
+/* ==================== 6. Batch 7B-UI 隐藏彩蛋：版本 7 连击 + 恶魔房红底红羊皮纸调试台 ==================== */
+.version-easter-btn {
+  display: inline-flex;
+  align-items: center;
+  border: none;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  line-height: 1;
+}
+
+.version-easter-btn:focus-visible {
+  outline: 1px solid var(--ink-accent);
+  outline-offset: 1px;
+}
+
+.debug-unlock-hint {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 1px;
+  line-height: 1;
+}
+
+/* 调试台展开时，让右上角原版关闭 × 在暗绯红底色上保持高对比可见，且绝不冲突 */
+.panel-shell.debug-open .close-doodle-btn {
+  filter: brightness(0) invert(0.93) sepia(0.24) saturate(0.95);
+}
+
+/* 外层恶魔房深暗黑红/酒红底板（收窄至 9px/10px 留白，让原版羊皮纸撑满可用视口；z-index 24 低于顶部拖拽条 25 与关闭 × 35） */
+.debug-console-red-parchment {
+  position: absolute;
+  inset: 0;
+  z-index: 24;
+  display: flex;
+  align-items: stretch;
+  justify-content: stretch;
+  padding: 9px 10px 8px 10px;
+  font-family: var(--font-pixel);
+  color: #241612;
+  background-color: #24090d;
+  background-image:
+    var(--raw-emptyscreen, none),
+    radial-gradient(ellipse at 50% 42%, #3d0f17 0%, #26090e 60%, #170508 100%);
+  background-size: 100% 100%, 100% 100%;
+  background-repeat: no-repeat;
+  background-blend-mode: multiply, normal;
+  box-shadow: inset 0 0 20px rgba(12, 2, 4, 0.8);
+  overflow: hidden;
+  -webkit-app-region: drag;
+}
+
+/* 复用原版 menushadow.png 纸张投影 */
+.debug-stage-shadow {
+  position: absolute;
+  inset: 13px 6px 4px 13px;
+  background-image: var(--raw-menushadow, none);
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+  transform: rotate(-0.7deg);
+  pointer-events: none;
+  opacity: 0.72;
+  z-index: 1;
+}
+
+/* 主体 1:1 复刻 .stage-sheet 撕边羊皮纸 + 顶部双图钉容器（保持无 transform/无 filter，确保拖拽与字形锐利） */
+.debug-sheet {
+  position: relative;
+  z-index: 5;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  -webkit-app-region: drag;
+}
+
+/* 改回原版浅色撕边羊皮纸：复用主面板 --ui-paper-blank-url 9-slice 纸面质感，仅做极轻暗红边角烘托 */
+.debug-sheet-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  transform: rotate(-0.35deg);
+  transform-origin: center center;
+  background-color: transparent;
+  border: 10px solid transparent;
+  border-image-source: var(--ui-paper-blank-url);
+  border-image-slice: 20 20 20 20 fill;
+  border-image-width: 10px;
+  border-image-repeat: stretch;
+  filter: sepia(0.05) saturate(1.04) drop-shadow(0 0 6px rgba(112, 18, 28, 0.38))
+    drop-shadow(2px 3px 3px rgba(24, 5, 8, 0.48));
+}
+
+.debug-sheet-bg::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  pointer-events: none;
+  box-shadow: inset 0 0 14px rgba(128, 24, 30, 0.16);
+}
+
+html.no-paper-sprites .debug-sheet-bg {
+  background-color: var(--paper-fallback);
+  border-color: #2b2420;
+  filter: drop-shadow(0 0 6px rgba(112, 18, 28, 0.38))
+    drop-shadow(2px 3px 3px rgba(24, 5, 8, 0.48));
+}
+
+/* 两颗图钉钉在浅色撕边羊皮纸上边缘内侧 */
+.debug-sheet .pin-left {
+  top: 5px;
+  left: 9px;
+  width: 13px;
+  height: 13px;
+  transform: rotate(-8deg);
+}
+
+.debug-sheet .pin-right {
+  top: 5px;
+  right: 10px;
+  width: 13px;
+  height: 13px;
+  transform: rotate(7deg);
+}
+
+/* 严格 box-sizing 与纸内安全留白，撑大可用宽度同时绝不越过撕边 */
+.debug-sheet-content {
+  position: relative;
+  z-index: 2;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 13px 18px 11px 18px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 0;
+  overflow: hidden;
+  -webkit-app-region: drag;
+}
+
+/* 原版浅色羊皮纸上保持原版炭黑 ► 指针 */
+.debug-console-red-parchment .mini-cursor,
+.debug-console-red-parchment .row-cursor,
+.debug-console-red-parchment .toggle-cursor {
+  width: 9px;
+  height: 12px;
+}
+
+.debug-console-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 24px;
+  flex-shrink: 0;
+  -webkit-app-region: drag;
+}
+
+.debug-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+
+/* 极轻炭笔手绘分隔线（对齐主面板 .pencil-rule） */
+.debug-pencil-rule {
+  width: 100%;
+  height: 1px;
+  margin: 4px 0;
+  flex-shrink: 0;
+  background: linear-gradient(
+    90deg,
+    rgba(43, 36, 32, 0.04) 0%,
+    rgba(92, 34, 28, 0.28) 12%,
+    rgba(43, 36, 32, 0.2) 52%,
+    rgba(92, 34, 28, 0.28) 86%,
+    rgba(43, 36, 32, 0.04) 100%
+  );
+  transform: rotate(-0.18deg);
+}
+
+.debug-section {
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+/* 统一精简左侧 2 字标签列（固定 44px）与右侧内容区左起垂直基准线 */
+.debug-grid-row {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  column-gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+
+.debug-grid-row-top {
+  align-items: start;
+}
+
+.debug-grid-row-top .debug-group-label-cell {
+  padding-top: 2px;
+}
+
+.debug-group-label-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  min-width: 0;
+}
+
+.debug-group-label {
+  flex-shrink: 0;
+}
+
+/* 第 1 行巡演：上行单行全部控件 + 下行精简状态提示 */
+.debug-showcase-col {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.debug-showcase-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  min-width: 0;
+  min-height: 23px;
+}
+
+/* 第 2、3 行：卡牌 & 药丸定向单发 */
+.debug-direct-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.debug-direct-row {
+  min-height: 24px;
+}
+
+.debug-direct-controls {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.debug-direct-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.debug-inline-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  -webkit-app-region: no-drag;
+}
+
+/* 1:1 复用「定时」页 .paper-input 下划线数字输入框（浅色羊皮纸原版深墨配色 + 放大字号） */
+.debug-paper-input {
+  width: 34px;
+  height: 21px;
+  padding: 0 2px;
+  border: none;
+  border-radius: 0;
+  border-bottom: 2px solid rgba(59, 34, 24, 0.58);
+  background: rgba(59, 34, 24, 0.07);
+  color: #241612;
+  font-family: var(--font-pixel);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 19px;
+  text-align: center;
+  outline: none;
+  flex-shrink: 0;
+  -webkit-app-region: no-drag;
+}
+
+.debug-paper-input:focus {
+  border-bottom-color: #9e2219;
+  background: rgba(158, 34, 25, 0.08);
+}
+
+.debug-paper-input::-webkit-inner-spin-button,
+.debug-paper-input::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+/* 1:1 复刻「设置」页无边框手绘选项：悬停显示原版 ► 并高亮为深红/暗金 */
+.debug-opt-btn {
+  position: relative;
+  border: none;
+  background: transparent;
+  padding: 1px 1px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 2px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  min-width: 0;
+  outline: none;
+  transition: transform 70ms ease, filter 70ms ease;
+  -webkit-app-region: no-drag;
+}
+
+.debug-opt-btn:hover:not(:disabled) {
+  transform: translateX(2px);
+}
+
+.debug-opt-btn:hover:not(:disabled) .bm-canvas,
+.debug-opt-btn:focus-visible:not(:disabled) .bm-canvas {
+  filter: sepia(0.85) saturate(3.2) hue-rotate(-36deg) brightness(0.92);
+}
+
+.debug-opt-btn:hover:not(:disabled) .mini-cursor,
+.debug-opt-btn:focus-visible:not(:disabled) .mini-cursor {
+  visibility: visible;
+  filter: sepia(1) saturate(4.2) hue-rotate(-36deg) brightness(0.88);
+}
+
+.debug-opt-btn:active:not(:disabled) {
+  transform: translate(1px, 1px);
+}
+
+.debug-collapse-btn {
+  flex-shrink: 0;
+  padding: 1px 2px;
+}
+
+.debug-interval-btn {
+  flex-shrink: 0;
+}
+
+.debug-preview-text {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  overflow: hidden;
+  padding: 0 2px;
+}
+
+/* 大药丸 关/开：严格沿用设置页 .setting-cell + .bare-toggle 结构 */
+.debug-horse-cell {
+  min-height: 20px;
+  padding: 0 1px;
+  gap: 2px;
+  flex-shrink: 0;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+
+.debug-horse-cell:hover .bm-canvas {
+  filter: sepia(0.85) saturate(3.2) hue-rotate(-36deg) brightness(0.92);
+}
+
+.debug-horse-cell:hover .row-cursor {
+  filter: sepia(1) saturate(4.2) hue-rotate(-36deg) brightness(0.88);
+}
+
+.debug-horse-cell .row-cursor {
+  width: 9px;
+  height: 12px;
+}
+
+.debug-horse-cell .toggle-cursor {
+  width: 8px;
+  height: 11px;
+}
+
+.debug-toggle-btn {
+  padding: 1px 2px;
+  min-width: 18px;
+  -webkit-app-region: no-drag;
+}
+
+/* 第 4 行下区：刷物 2×5 与补给 1×4 紧贴合并，无多余横线与空行 */
+.debug-lower-block {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.debug-spawn-grid {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  column-gap: 2px;
+  row-gap: 4px;
+  align-items: center;
+}
+
+.debug-spawn-btn {
+  width: 100%;
+  justify-content: flex-start;
+}
+
+.debug-supply-row {
+  min-height: 23px;
+}
+
+.debug-supply-grid {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  column-gap: 2px;
+  align-items: center;
+}
+
+.debug-supply-grid .debug-opt-btn {
+  width: 100%;
+  justify-content: flex-start;
+}
+
+/* 单行手绘状态提示（零外框，合并彩蛋说明） */
+.debug-status-line {
+  min-height: 17px;
+  padding-left: 2px;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+}

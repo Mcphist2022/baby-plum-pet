@@ -44,9 +44,10 @@
   const PICKUP_HOVER_LIFT_Y = -2;
   const PICKUP_HOVER_SCALE = 1.06;
 
-  // Batch 7：伴随物统一对齐「好朋友一辈子」贴图与亮蓝/深炭黑染色方案
+  // Batch 7：伴随物统一对齐「好朋友一辈子」贴图与亮蓝/深炭黑染色方案；Batch 7B 蓝蜘蛛体型微缩至 0.75×（scale=1.5）
   const FLY_ORBITAL_DARK_FILTER = 'grayscale(1) brightness(0.36) contrast(1.45)';
   const BLUE_SPIDER_TINT_FILTER = 'invert(0.24) sepia(1) saturate(7.5) hue-rotate(176deg) brightness(1.38) contrast(1.18)';
+  const BLUE_SPIDER_RENDER_SCALE = 1.5;
   const ISAAC_GAME_FONT_STACK = '"IsaacPixelCJK", "Microsoft YaHei UI", sans-serif';
 
   /**
@@ -2086,7 +2087,12 @@
         const anm2 = c.reversed ? cardAnm2.reverse : cardAnm2.upright;
         if (!anm2) continue;
 
-        const scale = Number.isFinite(c.scale) && c.scale > 0 ? c.scale : 2;
+        const scale =
+          Number.isFinite(c.scale) && c.scale > 0
+            ? c.scale
+            : c.kind === 'blue_spider'
+              ? BLUE_SPIDER_RENDER_SCALE
+              : 2;
         const animName = c.phase === 'appear' ? 'Appear' : c.phase === 'collect' ? 'Collect' : 'Idle';
         const cf = findFirstFrame(anm2, animName, c.animTick || 0);
         if (!cf || !cf.visible || cf.width <= 0 || cf.height <= 0) continue;
@@ -2576,7 +2582,12 @@
         const alpha = Number.isFinite(c.alpha) ? Math.min(1, Math.max(0, c.alpha)) : 1;
         if (alpha <= 0.01) continue;
 
-        const scale = Number.isFinite(c.scale) && c.scale > 0 ? c.scale : 2;
+        const scale =
+          Number.isFinite(c.scale) && c.scale > 0
+            ? c.scale
+            : c.kind === 'blue_spider'
+              ? BLUE_SPIDER_RENDER_SCALE
+              : 2;
         const hoverScale = Number.isFinite(c.hoverScale) && c.hoverScale > 0 ? c.hoverScale : 1;
         const hoverOffsetY = Number.isFinite(c.hoverOffsetY) ? c.hoverOffsetY : 0;
         const shakeX = Number.isFinite(c.shakeOffsetX) ? c.shakeOffsetX : 0;
@@ -2666,7 +2677,7 @@
           continue;
         }
 
-        // 3. 友好蓝蜘蛛（强化实时染蓝，高饱和明亮蓝对齐「好朋友一辈子」蓝苍蝇）
+        // 3. 友好蓝蜘蛛（Batch 7B：体型 0.75× 微缩，保留高饱和亮蓝染色与轮廓清晰度）
         if (c.kind === 'blue_spider') {
           const sheet = compImgs && isDrawableImage(compImgs.spiderSheet) ? compImgs.spiderSheet : null;
           const frameIdx = Math.floor(Number(c.animTick) || 0) % 5;
@@ -2682,7 +2693,7 @@
             ctx.restore();
           } else {
             ctx.fillStyle = '#38bdf8';
-            ctx.fillRect(-8, -6, 16, 8);
+            ctx.fillRect(-6, -5, 12, 6);
           }
           ctx.restore();
           continue;
@@ -4107,6 +4118,7 @@
     PICKUP_HOVER_SCALE,
     FLY_ORBITAL_DARK_FILTER,
     BLUE_SPIDER_TINT_FILTER,
+    BLUE_SPIDER_RENDER_SCALE,
     ISAAC_GAME_FONT_STACK,
     PET_TEMP_FILTER_MAP,
     computeOverlayBadgeParchmentLayout,
