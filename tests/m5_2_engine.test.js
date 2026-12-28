@@ -34,7 +34,7 @@ test('M5.2-A1 每日签到固定追加 +3 钥匙、99 封顶、同日防重与 s
   const day1 = new Date(2026, 11, 26, 9, 0, 0).getTime();
   const day2 = new Date(2026, 11, 27, 9, 0, 0).getTime();
 
-  // 1. 首次签到：原金币/经验/心情/连签奖励完整保留 + 额外 +3 钥匙
+  // 1. 首次签到：原金币/经验/心情/连签奖励完整保留 + 额外 +3 钥匙（默认饱腹 80 >= 80 触发 +20% 经验加成：20 -> 24）
   const c1 = economyCore.performDailyCheckin(DEFAULT_ECONOMY, day1, SKILLS_FILE.economy);
   assert.equal(c1.ok, true);
   assert.equal(c1.rewardCoins, 10);
@@ -42,7 +42,7 @@ test('M5.2-A1 每日签到固定追加 +3 钥匙、99 封顶、同日防重与 s
   assert.equal(c1.keys, 3);
   assert.equal(c1.economy.keys, 3);
   assert.equal(c1.economy.coins, 10);
-  assert.equal(c1.economy.xp, 20);
+  assert.equal(c1.economy.xp, 24);
   assert.equal(c1.streak, 1);
 
   // 2. 同日重复签到：拒绝且绝不重复送钥匙

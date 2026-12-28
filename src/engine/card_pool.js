@@ -62,6 +62,7 @@
     stars: Object.freeze(['#fef08a', '#facc15', '#ffffff']),
     white_stars: Object.freeze(['#ffffff', '#f8fafc', '#e2e8f0']),
     star_shower: Object.freeze(['#fef08a', '#fde047', '#93c5fd', '#ffffff']),
+    stardust_ring: Object.freeze(['#fef08a', '#fde047', '#f59e0b', '#e0f2fe', '#ffffff']),
     coin_shower: Object.freeze(['#facc15', '#fde047', '#f59e0b', '#fef08a']),
     confetti: Object.freeze(['#f43f5e', '#facc15', '#38bdf8', '#4ade80', '#c084fc']),
     hearts: Object.freeze(['#ef4444', '#fb7185', '#fda4af']),
@@ -482,12 +483,16 @@
         if (!target) target = oldest;
 
         this._seq += 1;
+        const isStardustRing = preset === 'stardust_ring';
         const ang =
           preset === 'vomit_rainbow'
             ? -Math.PI * 0.25 + (this._rand01() - 0.5) * 1.1
+            : isStardustRing
+            ? (k * Math.PI * 2) / safeCount + (this._rand01() - 0.5) * 0.12
             : this._rand01() * Math.PI * 2;
-        const speed =
-          preset === 'star_shower'
+        const speed = isStardustRing
+          ? 24 + this._rand01() * 18
+          : preset === 'star_shower'
             ? 45 + this._rand01() * 110
             : preset === 'scatter'
             ? 90 + this._rand01() * 140
@@ -495,16 +500,26 @@
 
         target.active = true;
         target.seq = this._seq;
-        target.x = x + (this._rand01() - 0.5) * 16;
-        target.y = y + (this._rand01() - 0.5) * 16;
+        target.x = isStardustRing ? x + Math.cos(ang) * 8 : x + (this._rand01() - 0.5) * 16;
+        target.y = isStardustRing ? y + Math.sin(ang) * 8 : y + (this._rand01() - 0.5) * 16;
         target.vx = Math.cos(ang) * speed;
-        target.vy = Math.sin(ang) * speed - (preset === 'confetti' || preset === 'vomit_rainbow' ? 40 : 15);
-        target.gravity = preset === 'confetti' || preset === 'vomit_rainbow' ? 160 : preset === 'star_shower' ? 75 : 40;
-        target.size = 3 + Math.floor(this._rand01() * 4);
+        target.vy = isStardustRing
+          ? Math.sin(ang) * speed
+          : Math.sin(ang) * speed - (preset === 'confetti' || preset === 'vomit_rainbow' ? 40 : 15);
+        target.gravity = isStardustRing
+          ? 8
+          : preset === 'confetti' || preset === 'vomit_rainbow'
+            ? 160
+            : preset === 'star_shower'
+              ? 75
+              : 40;
+        target.size = isStardustRing ? 3 + Math.floor(this._rand01() * 3) : 3 + Math.floor(this._rand01() * 4);
         target.color = palette[Math.floor(this._rand01() * palette.length)];
         target.shape = shape;
         target.ageMs = 0;
-        target.durationMs = 750 + Math.floor(this._rand01() * 550);
+        target.durationMs = isStardustRing
+          ? 1150 + Math.floor(this._rand01() * 450)
+          : 750 + Math.floor(this._rand01() * 550);
         target.alpha = 1;
 
         if (!reused) {

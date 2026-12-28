@@ -411,7 +411,11 @@ test('Batch6A-4: 真实地下室钥匙加减持久化闭环（零 Mock 伪造）
     assert.equal(openRes.keySpent, 1);
     assert.equal(chest.phase, 'opening');
     assert.ok(sfxPlayed.includes('unlock'));
-    assert.ok(sfxPlayed.includes('chest_open'));
+    assert.equal(sfxPlayed.includes('chest_open'), false, 'golden chest chest_open must be delayed 70ms after unlock');
+    pool.update(40, 2940);
+    assert.equal(sfxPlayed.includes('chest_open'), false, 'chest_open must not play before 70ms');
+    pool.update(40, 2980);
+    assert.ok(sfxPlayed.includes('chest_open'), 'chest_open must fire after 70ms stagger');
     assert.ok(openRes.loot.drops.every((d) => d.fromChest === true));
 
     // 确认落盘余额精确减少 1 把

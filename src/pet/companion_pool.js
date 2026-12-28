@@ -51,6 +51,7 @@
   // 与 renderer.js 中 64x64 箱子绘制矩形 [-32, -56, 64, 64] 的真实视觉中心 (x, y - 24) 精确对齐
   const CHEST_HIT_CENTER_OFFSET_Y = 24;
   const CHEST_RING_STAGGER_MS = 85;
+  const GOLDEN_CHEST_OPEN_SFX_DELAY_MS = 70;
   const WORK_AREA_MARGIN_PX = 58;
   const CHEST_SCATTER_MIN_PX = 64;
   const CHEST_SCATTER_MAX_PX = 124;
@@ -78,8 +79,9 @@
       orbitRadiusPx: 54,
       orbitSpeedRadPerSec: 3.1,
       scale: 2,
-      anm2Key: 'fly_orbital',
-      spriteSheet: 'flyOrbitalSheet',
+      anm2Key: 'attack_fly',
+      spriteSheet: 'attackFlySheet',
+      tintDark: true,
       crop: Object.freeze({ x: 0, y: 0, w: 32, h: 32 }),
     }),
     attack_fly: Object.freeze({
@@ -108,6 +110,7 @@
       anm2Key: 'blue_spider',
       spriteSheet: 'spiderSheet',
       tintBlue: true,
+      tintStyle: 'bright_blue_ally',
       crop: Object.freeze({ x: 0, y: 0, w: 32, h: 16 }),
     }),
     poop: Object.freeze({
@@ -188,6 +191,7 @@
     chestLifetimeMs: CHEST_LIFETIME_MS,
     chestBlinkLastMs: CHEST_BLINK_LAST_MS,
     chestBlinkIntervalMs: CHEST_BLINK_INTERVAL_MS,
+    goldenChestOpenSfxDelayMs: GOLDEN_CHEST_OPEN_SFX_DELAY_MS,
     chestAppearTicks: CHEST_APPEAR_TICKS,
     chestOpenTicks: CHEST_OPEN_TICKS,
     chestOpenedHoldMs: CHEST_OPENED_HOLD_MS,
@@ -283,6 +287,9 @@
       fromCard: false,
       fromChest: false,
       tintBlue: false,
+      tintDark: false,
+      pendingOpenSfx: '',
+      pendingOpenSfxDelayMs: 0,
       hitRadius: CHEST_HIT_RADIUS_PX,
       spawnedAt: 0,
       openingLock: false,
@@ -331,6 +338,9 @@
     slot.fromCard = false;
     slot.fromChest = false;
     slot.tintBlue = false;
+    slot.tintDark = false;
+    slot.pendingOpenSfx = '';
+    slot.pendingOpenSfxDelayMs = 0;
     slot.hitRadius = CHEST_HIT_RADIUS_PX;
     slot.spawnedAt = 0;
     slot.openingLock = false;
@@ -569,6 +579,9 @@
       slot.fromCard = Boolean(spec.fromCard);
       slot.fromChest = Boolean(spec.fromChest);
       slot.tintBlue = Boolean(meta.tintBlue);
+      slot.tintDark = Boolean(meta.tintDark);
+      slot.pendingOpenSfx = '';
+      slot.pendingOpenSfxDelayMs = 0;
       slot.spawnedAt = Number.isFinite(spec.timestamp) ? spec.timestamp : Date.now();
       slot.hitRadius = CHEST_HIT_RADIUS_PX;
 
@@ -685,6 +698,17 @@
             slot.shakeOffsetX = Math.sin(progress * Math.PI * 6) * CHEST_SHAKE_AMPLITUDE_PX * decay;
           } else {
             slot.shakeOffsetX = 0;
+          }
+        }
+
+        // 0. 延迟开箱音效推进（金箱子先播 unlock，延迟 70ms 再播 chest_open，避免同帧发糊）
+        if (slot.pendingOpenSfx) {
+          slot.pendingOpenSfxDelayMs = Math.max(0, slot.pendingOpenSfxDelayMs - safeDt);
+          if (slot.pendingOpenSfxDelayMs <= 0) {
+            const delayedSfx = slot.pendingOpenSfx;
+            slot.pendingOpenSfx = '';
+            slot.pendingOpenSfxDelayMs = 0;
+            this._emitAudio(delayedSfx, 1.0);
           }
         }
 
@@ -948,8 +972,13 @@
 
       if (meta.requiresKey && meta.unlockSfx) {
         this._emitAudio(meta.unlockSfx, 1.0);
+        slot.pendingOpenSfx = meta.openSfx || '';
+        slot.pendingOpenSfxDelayMs = GOLDEN_CHEST_OPEN_SFX_DELAY_MS;
+      } else {
+        slot.pendingOpenSfx = '';
+        slot.pendingOpenSfxDelayMs = 0;
+        this._emitAudio(meta.openSfx, 1.0);
       }
-      this._emitAudio(meta.openSfx, 1.0);
 
       const loot = this._calcChestLoot
         ? this._calcChestLoot(slot.kind, { hasMomsKey, random: this._random })

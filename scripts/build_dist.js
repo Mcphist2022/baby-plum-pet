@@ -37,11 +37,23 @@ const BASE_FILES_WHITELIST = Object.freeze([
   'assets/fonts/**',
   'tools/dsh-balance-bridge/**',
   '!assets/raw/**',
+  '!promo_out/**',
+  '!docs/**',
   '!tests/**',
   '!dist/**',
   '!config.json',
   '!*.log',
   '!scripts/**',
+  '!tmp/**',
+  '!**/*.tmp',
+  '!**/*.bak',
+  '!**/*.test.js',
+  '!**/*.psd',
+  '!**/*.aseprite',
+  '!**/*.kra',
+  '!**/*.xcf',
+  '!**/*.sketch',
+  '!**/*.ai',
 ]);
 
 function readAppVersion(repoRoot = REPO_ROOT) {

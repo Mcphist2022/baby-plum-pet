@@ -343,9 +343,9 @@ test('M5.1-3 storage.js 静默忽略旧版 panel_theme、持久化 tears_enabled
     day1 + 500 * 3600000,
     SKILLS_FILE.economy
   );
-  assert.equal(longOffline.vitality, 30);
-  assert.equal(longOffline.fullness, 30);
-  assert.equal(longOffline.mood, 30);
+  assert.equal(longOffline.vitality, 15);
+  assert.equal(longOffline.fullness, 15);
+  assert.equal(longOffline.mood, 15);
   assert.equal(longOffline.coins, 88);
 });
 

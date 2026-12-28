@@ -49,12 +49,27 @@
   const DEFAULT_ECONOMY_CONFIG = Object.freeze({
     stat_min: 0,
     stat_max: 100,
-    offline_decay_floor: 30,
-    offline_decay_per_hour: Object.freeze({
-      vitality: 1.5,
-      fullness: 2.5,
-      mood: 2.0,
+    stat_high_threshold: 80,
+    stat_low_threshold: 30,
+    online_decay_floor: 0,
+    online_decay_interval_ms: 300000,
+    online_decay_per_hour: Object.freeze({
+      fullness: 12,
+      vitality: 10,
+      mood: 8,
     }),
+    offline_decay_floor: 15,
+    offline_decay_per_hour: Object.freeze({
+      fullness: 6,
+      vitality: 5,
+      mood: 4,
+    }),
+    normal_skill_cost: Object.freeze({
+      fullness: 3,
+      vitality: 3,
+      mood: 0,
+    }),
+    bomb_knockback_mood_cost: 5,
     xp_per_level_base: 50,
     xp_per_level_step: 25,
     pickup_xp: 2,
@@ -105,6 +120,12 @@
   const MAX_STORED_LUCK = 10;
   const MAX_DAILY_LUCK = 10;
   const MAX_EFFECTIVE_LUCK = 25;
+  const STAT_HIGH_THRESHOLD = 80;
+  const STAT_LOW_THRESHOLD = 30;
+  const ONLINE_DECAY_INTERVAL_MS = 300000;
+  const NORMAL_SKILL_STATUS_COST = Object.freeze({ fullness: 3, vitality: 3, mood: 0 });
+  const BOMB_KNOCKBACK_STATUS_COST = Object.freeze({ fullness: 0, vitality: 0, mood: 5 });
+  const ACTIVE_SKILL_KINDS = new Set(['slam', 'spin', 'bounce']);
 
   /**
    * 获取当前口袋硬币上限：常规 99，解锁「深口袋」后为 999。
@@ -151,9 +172,17 @@
 
   function normalizeEconomyConfig(raw) {
     const src = raw && typeof raw === 'object' ? raw : {};
+    const rawOnlineDecay =
+      src.online_decay_per_hour && typeof src.online_decay_per_hour === 'object'
+        ? src.online_decay_per_hour
+        : {};
     const rawDecay =
       src.offline_decay_per_hour && typeof src.offline_decay_per_hour === 'object'
         ? src.offline_decay_per_hour
+        : {};
+    const rawSkillCost =
+      src.normal_skill_cost && typeof src.normal_skill_cost === 'object'
+        ? src.normal_skill_cost
         : {};
     const rawTimer = src.timer_rewards && typeof src.timer_rewards === 'object' ? src.timer_rewards : {};
 
@@ -186,6 +215,36 @@
     return Object.freeze({
       stat_min: nonNegativeInt(src.stat_min, DEFAULT_ECONOMY_CONFIG.stat_min),
       stat_max: Math.max(10, nonNegativeInt(src.stat_max, DEFAULT_ECONOMY_CONFIG.stat_max)),
+      stat_high_threshold: clampStat(
+        typeof src.stat_high_threshold === 'number'
+          ? src.stat_high_threshold
+          : DEFAULT_ECONOMY_CONFIG.stat_high_threshold,
+        1,
+        100
+      ),
+      stat_low_threshold: clampStat(
+        typeof src.stat_low_threshold === 'number'
+          ? src.stat_low_threshold
+          : DEFAULT_ECONOMY_CONFIG.stat_low_threshold,
+        0,
+        99
+      ),
+      online_decay_floor: clampStat(
+        typeof src.online_decay_floor === 'number'
+          ? src.online_decay_floor
+          : DEFAULT_ECONOMY_CONFIG.online_decay_floor,
+        0,
+        100
+      ),
+      online_decay_interval_ms: positiveNum(
+        src.online_decay_interval_ms,
+        DEFAULT_ECONOMY_CONFIG.online_decay_interval_ms
+      ),
+      online_decay_per_hour: Object.freeze({
+        fullness: nonNegativeNum(rawOnlineDecay.fullness, DEFAULT_ECONOMY_CONFIG.online_decay_per_hour.fullness),
+        vitality: nonNegativeNum(rawOnlineDecay.vitality, DEFAULT_ECONOMY_CONFIG.online_decay_per_hour.vitality),
+        mood: nonNegativeNum(rawOnlineDecay.mood, DEFAULT_ECONOMY_CONFIG.online_decay_per_hour.mood),
+      }),
       offline_decay_floor: clampStat(
         typeof src.offline_decay_floor === 'number'
           ? src.offline_decay_floor
@@ -198,6 +257,15 @@
         fullness: nonNegativeNum(rawDecay.fullness, DEFAULT_ECONOMY_CONFIG.offline_decay_per_hour.fullness),
         mood: nonNegativeNum(rawDecay.mood, DEFAULT_ECONOMY_CONFIG.offline_decay_per_hour.mood),
       }),
+      normal_skill_cost: Object.freeze({
+        fullness: nonNegativeInt(rawSkillCost.fullness, DEFAULT_ECONOMY_CONFIG.normal_skill_cost.fullness),
+        vitality: nonNegativeInt(rawSkillCost.vitality, DEFAULT_ECONOMY_CONFIG.normal_skill_cost.vitality),
+        mood: nonNegativeInt(rawSkillCost.mood, DEFAULT_ECONOMY_CONFIG.normal_skill_cost.mood),
+      }),
+      bomb_knockback_mood_cost: nonNegativeInt(
+        src.bomb_knockback_mood_cost,
+        DEFAULT_ECONOMY_CONFIG.bomb_knockback_mood_cost
+      ),
       xp_per_level_base: positiveNum(src.xp_per_level_base, DEFAULT_ECONOMY_CONFIG.xp_per_level_base),
       xp_per_level_step: nonNegativeNum(src.xp_per_level_step, DEFAULT_ECONOMY_CONFIG.xp_per_level_step),
       pickup_xp: nonNegativeInt(src.pickup_xp, DEFAULT_ECONOMY_CONFIG.pickup_xp),
@@ -373,20 +441,114 @@
   }
 
   /**
+   * 计算三维状态阶梯效果（饱满态 >= 80 / 常规态 30..79 / 预警态 < 30，纯函数无惩罚）。
+   */
+  function getCareStatusTiers(economy, rawConfig = null) {
+    const cfg = normalizeEconomyConfig(rawConfig);
+    const e = sanitizeEconomyState(economy, cfg);
+    const high = cfg.stat_high_threshold;
+    const low = cfg.stat_low_threshold;
+    const vitTier = e.vitality >= high ? 'high' : e.vitality < low ? 'low' : 'normal';
+    const fullTier = e.fullness >= high ? 'high' : e.fullness < low ? 'low' : 'normal';
+    const moodTier = e.mood >= high ? 'high' : e.mood < low ? 'low' : 'normal';
+    return {
+      highThreshold: high,
+      lowThreshold: low,
+      vitalityTier: vitTier,
+      fullnessTier: fullTier,
+      moodTier,
+      idleCooldownMultiplier: vitTier === 'high' ? 0.85 : vitTier === 'low' ? 1.25 : 1.0,
+      xpMultiplier: fullTier === 'high' ? 1.2 : 1.0,
+      moodLuckBonus: moodTier === 'high' ? 1 : 0,
+      warnings: {
+        vitality: vitTier === 'low',
+        fullness: fullTier === 'low',
+        mood: moodTier === 'low',
+      },
+    };
+  }
+
+  /**
+   * 饱腹 >= 80 时喂食与互动获取经验 +20%（小额正经验至少 +1，避免四舍五入吞掉加成）。
+   */
+  function computeXpWithFullnessBonus(baseXp, fullness, rawConfig = null) {
+    const raw = nonNegativeInt(baseXp, 0);
+    if (raw <= 0) return 0;
+    const cfg = normalizeEconomyConfig(rawConfig);
+    const safeFullness = typeof fullness === 'number' && Number.isFinite(fullness) ? fullness : 0;
+    if (safeFullness < cfg.stat_high_threshold) return raw;
+    return Math.max(raw + 1, Math.round(raw * 1.2));
+  }
+
+  /**
    * 有效幸运值：基础幸运值 + 当日幸运值（0~10）+ 高心情温和加成 + 等级温和加成（永不为负）。
    */
   function computeEffectiveLuck(economy, nowMs = Date.now()) {
     const e = sanitizeEconomyState(economy);
     const dailyLuck = getEffectiveDailyLuck(e, nowMs);
-    const moodBonus = e.mood >= 80 ? 1 : 0;
+    const moodBonus = e.mood >= STAT_HIGH_THRESHOLD ? 1 : 0;
     const levelBonus = Math.floor(Math.max(0, e.level - 1) / 2);
     return Math.min(MAX_EFFECTIVE_LUCK, Math.max(0, e.luck + dailyLuck + moodBonus + levelBonus));
   }
 
   /**
-   * 离线柔和衰减（零惩罚不逼肝）：
-   *   - 仅当 last_care_ts > 0 且经过正向时间时温和降低活力/饱腹/心情；
-   *   - 严格保底在 offline_decay_floor（默认 30），绝不饿死、绝不扣金币、绝不降级、绝不锁招式。
+   * 在线时间衰减（紧凑强感知档：每小时 饱腹 -12 / 活力 -10 / 心情 -8，最低可降至 0，绝不死亡、绝不扣币）：
+   *   - 主进程每 5 分钟调用一次并传入可复用 fractional carry，确保 12 个 5 分钟刻度精确累加为 -12/-10/-8；
+   *   - 若直接单次调用（不传 carry），按 elapsedMs（或 nowMs - last_care_ts）平滑换算。
+   */
+  function applyOnlineDecay(economy, nowMs = Date.now(), rawConfig = null, options = null) {
+    const cfg = normalizeEconomyConfig(rawConfig);
+    const safeNow = nonNegativeInt(nowMs, Date.now());
+    const cur = resetDailyLuckIfNeeded(economy, safeNow, cfg);
+    const opts = options && typeof options === 'object' ? options : {};
+
+    let elapsedMs = 0;
+    if (typeof opts.elapsedMs === 'number' && Number.isFinite(opts.elapsedMs) && opts.elapsedMs > 0) {
+      elapsedMs = opts.elapsedMs;
+    } else if (cur.last_care_ts > 0 && safeNow > cur.last_care_ts) {
+      elapsedMs = safeNow - cur.last_care_ts;
+    } else {
+      return Object.assign({}, cur, {
+        last_care_ts: cur.last_care_ts > 0 ? cur.last_care_ts : safeNow,
+      });
+    }
+
+    const elapsedHours = elapsedMs / 3600000;
+    if (elapsedHours <= 0) {
+      return cur;
+    }
+
+    const floor = cfg.online_decay_floor;
+    const carry = opts.carry && typeof opts.carry === 'object' ? opts.carry : null;
+    const decayField = (key, value, ratePerHour) => {
+      if (value <= floor) {
+        if (carry) carry[key] = 0;
+        return value;
+      }
+      const rawDrop = elapsedHours * ratePerHour;
+      let intDrop = 0;
+      if (carry) {
+        const acc = (Number.isFinite(carry[key]) ? carry[key] : 0) + rawDrop;
+        intDrop = Math.floor(acc + 1e-9);
+        carry[key] = Math.max(0, acc - intDrop);
+      } else {
+        intDrop = Math.round(rawDrop);
+      }
+      if (intDrop <= 0) return value;
+      return Math.max(floor, value - intDrop);
+    };
+
+    return Object.assign({}, cur, {
+      fullness: decayField('fullness', cur.fullness, cfg.online_decay_per_hour.fullness),
+      vitality: decayField('vitality', cur.vitality, cfg.online_decay_per_hour.vitality),
+      mood: decayField('mood', cur.mood, cfg.online_decay_per_hour.mood),
+      last_care_ts: safeNow,
+    });
+  }
+
+  /**
+   * 离线休眠衰减（紧凑强感知档：每小时 饱腹 -6 / 活力 -5 / 心情 -4，保底 15，绝不死亡、绝不扣币）：
+   *   - 仅当 last_care_ts > 0 且经过正向时间时降低；已低于保底 15 时保持原值不强行抬升。
    */
   function applyOfflineDecay(economy, nowMs = Date.now(), rawConfig = null) {
     const cfg = normalizeEconomyConfig(rawConfig);
@@ -445,7 +607,8 @@
     const nextStreak = cur.last_checkin_date === yesterday ? cur.checkin_streak + 1 : 1;
     const bonus = Math.min(cfg.checkin_max_streak_bonus, (nextStreak - 1) * cfg.checkin_streak_bonus_coins);
     const rewardCoins = cfg.checkin_base_coins + bonus;
-    const nextXp = cur.xp + cfg.checkin_xp;
+    const effectiveCheckinXp = computeXpWithFullnessBonus(cfg.checkin_xp, cur.fullness, cfg);
+    const nextXp = cur.xp + effectiveCheckinXp;
     const progress = computeLevelProgress(nextXp, cfg);
 
     const coinCap = getCoinCap(cur);
@@ -508,7 +671,8 @@
     }
 
     const eff = supply.effects;
-    const nextXp = cur.xp + (eff.xp || 0);
+    const xpGained = computeXpWithFullnessBonus(eff.xp || 0, cur.fullness, cfg);
+    const nextXp = cur.xp + xpGained;
     const progress = computeLevelProgress(nextXp, cfg);
 
     const nextEconomy = sanitizeEconomyState(
@@ -530,6 +694,7 @@
       reason: 'supply_applied',
       supply,
       spentCoins: supply.cost,
+      xpGained,
       economy: nextEconomy,
       message: `已投喂「${supply.name}」(-${supply.cost}¢)`,
     };
@@ -554,7 +719,8 @@
     }
 
     const eff = supply.effects;
-    const nextXp = cur.xp + (eff.xp || 0);
+    const xpGained = computeXpWithFullnessBonus(eff.xp || 0, cur.fullness, cfg);
+    const nextXp = cur.xp + xpGained;
     const progress = computeLevelProgress(nextXp, cfg);
 
     const nextEconomy = sanitizeEconomyState(
@@ -575,6 +741,7 @@
       reason: 'free_supply_applied',
       supply,
       spentCoins: 0,
+      xpGained,
       economy: nextEconomy,
       message: `已喂食「${supply.name}」`,
     };
@@ -595,7 +762,8 @@
     const added = Math.floor(amount);
     if (added <= 0) return { ok: false, added: 0, economy: cur };
 
-    const xpGain = nonNegativeInt(options.xpGain, 0);
+    const rawXpGain = nonNegativeInt(options.xpGain, 0);
+    const xpGain = computeXpWithFullnessBonus(rawXpGain, cur.fullness, cfg);
     const moodGain = nonNegativeInt(options.moodGain, 0);
     const nextXp = cur.xp + xpGain;
     const progress = computeLevelProgress(nextXp, cfg);
@@ -614,7 +782,7 @@
       cfg
     );
 
-    return { ok: true, added, pocketAdded: nextCoins - cur.coins, coinCap, economy: nextEconomy };
+    return { ok: true, added, pocketAdded: nextCoins - cur.coins, coinCap, xpGained: xpGain, economy: nextEconomy };
   }
 
   /**
@@ -777,7 +945,8 @@
         ? Math.min(24, Math.floor(options.count))
         : 1;
     const today = getLocalDateKey(safeNow);
-    const xpGain = nonNegativeInt(options.xpGain, count * cfg.pickup_xp);
+    const rawXpGain = nonNegativeInt(options.xpGain, count * cfg.pickup_xp);
+    const xpGain = computeXpWithFullnessBonus(rawXpGain, cur.fullness, cfg);
     const moodGain = nonNegativeInt(options.moodGain, Math.min(12, count));
     const nextXp = cur.xp + xpGain;
     const progress = computeLevelProgress(nextXp, cfg);
@@ -855,6 +1024,55 @@
     };
   }
 
+  /**
+   * 判定招式起招状态消耗：仅正常/手动触发的 slam/spin/bounce 扣除饱腹 3 + 活力 3；
+   * 凡带 fromCard / fromPill / fromChest / isReminder / isBombKnockback 的衍生招式严格零消耗。
+   */
+  function computeSkillStatusCost(skillKind, flags = null, rawConfig = null) {
+    const cfg = normalizeEconomyConfig(rawConfig);
+    const f = flags && typeof flags === 'object' ? flags : {};
+    if (
+      !ACTIVE_SKILL_KINDS.has(skillKind) ||
+      f.fromCard ||
+      f.fromPill ||
+      f.fromChest ||
+      f.isReminder ||
+      f.isBombKnockback
+    ) {
+      return { fullness: 0, vitality: 0, mood: 0 };
+    }
+    return {
+      fullness: cfg.normal_skill_cost.fullness,
+      vitality: cfg.normal_skill_cost.vitality,
+      mood: cfg.normal_skill_cost.mood,
+    };
+  }
+
+  function applySkillStatusCost(economy, skillKind, flags = null, nowMs = Date.now(), rawConfig = null) {
+    const cost = computeSkillStatusCost(skillKind, flags, rawConfig);
+    if (cost.fullness === 0 && cost.vitality === 0 && cost.mood === 0) {
+      const cfg = normalizeEconomyConfig(rawConfig);
+      const cur = resetDailyLuckIfNeeded(economy, nowMs, cfg);
+      return {
+        ok: true,
+        skipped: true,
+        costApplied: { vitality: 0, fullness: 0, mood: 0 },
+        economy: cur,
+      };
+    }
+    return applyStatusCost(economy, cost, nowMs, rawConfig);
+  }
+
+  function applyBombKnockbackMoodCost(economy, nowMs = Date.now(), rawConfig = null) {
+    const cfg = normalizeEconomyConfig(rawConfig);
+    return applyStatusCost(
+      economy,
+      { vitality: 0, fullness: 0, mood: cfg.bomb_knockback_mood_cost },
+      nowMs,
+      cfg
+    );
+  }
+
   function buildEconomyView(economy, nowMs = Date.now(), rawConfig = null) {
     const cfg = normalizeEconomyConfig(rawConfig);
     const e = resetDailyLuckIfNeeded(economy, nowMs, cfg);
@@ -862,6 +1080,7 @@
     const today = getLocalDateKey(nowMs);
     const yesterday = getYesterdayDateKey(nowMs);
     const effectiveLuck = computeEffectiveLuck(e, nowMs);
+    const statusTiers = getCareStatusTiers(e, cfg);
     const previewStreak = e.last_checkin_date === yesterday ? e.checkin_streak + 1 : 1;
     const previewBonus = Math.min(cfg.checkin_max_streak_bonus, (previewStreak - 1) * cfg.checkin_streak_bonus_coins);
     const nextCheckinReward = cfg.checkin_base_coins + previewBonus;
@@ -874,6 +1093,7 @@
       nextLevelXp: progress.nextLevelXp,
       xpProgressRatio: progress.progressRatio,
       effectiveLuck,
+      statusTiers,
       checkedInToday: e.last_checkin_date === today,
       nextCheckinReward,
       nextCheckinKeys: cfg.checkin_keys,
@@ -888,6 +1108,11 @@
     DEEP_POCKETS_ITEM_ID,
     DEFAULT_CHECKIN_KEYS,
     MAX_DAILY_LUCK,
+    STAT_HIGH_THRESHOLD,
+    STAT_LOW_THRESHOLD,
+    ONLINE_DECAY_INTERVAL_MS,
+    NORMAL_SKILL_STATUS_COST,
+    BOMB_KNOCKBACK_STATUS_COST,
     DEFAULT_ECONOMY_STATE,
     DEFAULT_ECONOMY_CONFIG,
     LEVEL_TITLES,
@@ -903,11 +1128,17 @@
     getEffectiveDailyLuck,
     computeLevelProgress,
     computeEffectiveLuck,
+    getCareStatusTiers,
+    computeXpWithFullnessBonus,
+    applyOnlineDecay,
     applyOfflineDecay,
     performDailyCheckin,
     applyCareSupply,
     applyFreeCareSupply,
     applyStatusCost,
+    computeSkillStatusCost,
+    applySkillStatusCost,
+    applyBombKnockbackMoodCost,
     addCoins,
     addLuckyPennyReward,
     spendCoins,

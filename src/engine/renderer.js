@@ -44,6 +44,49 @@
   const PICKUP_HOVER_LIFT_Y = -2;
   const PICKUP_HOVER_SCALE = 1.06;
 
+  // Batch 7：伴随物统一对齐「好朋友一辈子」贴图与亮蓝/深炭黑染色方案
+  const FLY_ORBITAL_DARK_FILTER = 'grayscale(1) brightness(0.36) contrast(1.45)';
+  const BLUE_SPIDER_TINT_FILTER = 'invert(0.24) sepia(1) saturate(7.5) hue-rotate(176deg) brightness(1.38) contrast(1.18)';
+  const ISAAC_GAME_FONT_STACK = '"IsaacPixelCJK", "Microsoft YaHei UI", sans-serif';
+
+  /**
+   * 计算头顶迷你羊皮纸标识铭牌（??? / Zzz）的紧凑排版尺寸与游戏字体缩放。
+   */
+  function computeOverlayBadgeParchmentLayout(badge, bmfont, overlayScale = 1) {
+    const isSleepy = badge === 'sleepy_zzz';
+    const text = isSleepy ? 'Zzz' : '???';
+    const scaleBoost = Number.isFinite(overlayScale) && overlayScale > 0 ? Math.min(1.45, Math.max(0.85, overlayScale)) : 1;
+    const textScale = Number(((isSleepy ? 0.66 : 0.72) * scaleBoost).toFixed(3));
+    const seed = isSleepy ? 'pill-badge-zzz' : 'pill-badge-amnesia';
+    let textW = Math.round(text.length * 10 * textScale);
+    let textH = Math.round(16 * textScale);
+    if (bmfont && typeof bmfont.measureText === 'function') {
+      try {
+        const m = bmfont.measureText(text, { scale: textScale, jitter: 'handwritten', seed });
+        if (m && Number.isFinite(m.width) && m.width > 0) textW = Math.ceil(m.width);
+        if (m && Number.isFinite(m.height) && m.height > 0) textH = Math.ceil(m.height);
+      } catch (_err) {
+        /* 保持保底尺寸 */
+      }
+    }
+    const padX = Math.round(10 * scaleBoost);
+    const padY = Math.round(6 * scaleBoost);
+    const boxW = Math.max(Math.round(38 * scaleBoost), textW + padX * 2);
+    const boxH = Math.max(Math.round(24 * scaleBoost), textH + padY * 2);
+    return {
+      badge,
+      text,
+      seed,
+      textScale,
+      textW,
+      textH,
+      boxW,
+      boxH,
+      color: isSleepy ? '#1d4ed8' : '#5b21b6',
+      fontStack: ISAAC_GAME_FONT_STACK,
+    };
+  }
+
   // 糖梅临时视觉滤镜映射（供 44 张塔罗牌与 50 种药丸复用，到期 100% 复原）
   const PET_TEMP_FILTER_MAP = Object.freeze({
     blood_rage: 'sepia(0.55) hue-rotate(-38deg) saturate(2.3) brightness(0.92)',
@@ -2596,30 +2639,34 @@
           continue;
         }
 
-        // 2. 漂亮苍蝇 / 友好蓝苍蝇
+        // 2. 漂亮苍蝇（复用攻击苍蝇贴图染深炭黑，保留轮廓与翅膀辨识度）/ 友好蓝苍蝇
         if (c.kind === 'fly_orbital' || c.kind === 'attack_fly') {
           const isAttack = c.kind === 'attack_fly';
-          const sheet =
-            compImgs && isDrawableImage(isAttack ? compImgs.attackFlySheet : compImgs.flyOrbitalSheet)
-              ? isAttack
-                ? compImgs.attackFlySheet
-                : compImgs.flyOrbitalSheet
-              : null;
+          const isDarkOrbital = c.kind === 'fly_orbital' || Boolean(c.tintDark);
+          const attackSheet = compImgs && isDrawableImage(compImgs.attackFlySheet) ? compImgs.attackFlySheet : null;
+          const legacyOrbitalSheet =
+            compImgs && isDrawableImage(compImgs.flyOrbitalSheet) ? compImgs.flyOrbitalSheet : null;
+          const sheet = attackSheet || (!isAttack ? legacyOrbitalSheet : null);
           const frameIdx = Math.floor(Number(c.animTick) || 0) % 2;
           const dw = Math.round(32 * effScale);
           const dh = Math.round(32 * effScale);
           ctx.translate(drawX, drawY);
           if (sheet && typeof ctx.drawImage === 'function') {
+            ctx.save();
+            if (isDarkOrbital && 'filter' in ctx) {
+              ctx.filter = FLY_ORBITAL_DARK_FILTER;
+            }
             ctx.drawImage(sheet, frameIdx * 32, 0, 32, 32, -Math.round(dw / 2), -Math.round(dh * 0.75), dw, dh);
+            ctx.restore();
           } else {
-            ctx.fillStyle = isAttack ? '#38bdf8' : '#1e293b';
+            ctx.fillStyle = isAttack ? '#38bdf8' : '#27272a';
             ctx.fillRect(-5, -5, 10, 10);
           }
           ctx.restore();
           continue;
         }
 
-        // 3. 友好蓝蜘蛛（按 003.073_blue spider.anm2 实时染蓝 monster_080_spider.png）
+        // 3. 友好蓝蜘蛛（强化实时染蓝，高饱和明亮蓝对齐「好朋友一辈子」蓝苍蝇）
         if (c.kind === 'blue_spider') {
           const sheet = compImgs && isDrawableImage(compImgs.spiderSheet) ? compImgs.spiderSheet : null;
           const frameIdx = Math.floor(Number(c.animTick) || 0) % 5;
@@ -2628,14 +2675,13 @@
           ctx.translate(drawX, drawY);
           if (sheet && typeof ctx.drawImage === 'function') {
             ctx.save();
-            // 实时染蓝：先以蓝色色相滤镜绘制黑蜘蛛主体，再轻叠蓝色高光
             if ('filter' in ctx) {
-              ctx.filter = 'sepia(1) saturate(5) hue-rotate(185deg) brightness(1.18)';
+              ctx.filter = BLUE_SPIDER_TINT_FILTER;
             }
             ctx.drawImage(sheet, frameIdx * 32, 0, 32, 16, -Math.round(dw / 2), -dh, dw, dh);
             ctx.restore();
           } else {
-            ctx.fillStyle = '#3b82f6';
+            ctx.fillStyle = '#38bdf8';
             ctx.fillRect(-8, -6, 16, 8);
           }
           ctx.restore();
@@ -3155,19 +3201,54 @@
     /**
      * 层 4B-2：药丸专属面部/头顶像素贴纸与状态标识（呆滞鬼脸/呆毛/小灰乌云/声呐眼/???/脸红/斗鸡眼/Zzz）。
      */
-    _drawPetOverlayBadge(pet) {
+    _drawPetOverlayBadge(pet, assets = null) {
       if (!pet || pet.visible === false || !pet.tempOverlayBadge) return;
       const badge = pet.tempOverlayBadge;
       const ctx = this.ctx;
       const baseScale = normalizeRenderScale(pet.scale);
       const tempScaleMult =
         Number.isFinite(pet.tempScaleMultiplier) && pet.tempScaleMultiplier > 0 ? pet.tempScaleMultiplier : 1;
-      const scale = baseScale * tempScaleMult * (Number.isFinite(pet.tempOverlayScale) ? pet.tempOverlayScale : 1);
+      const overlayScale = Number.isFinite(pet.tempOverlayScale) && pet.tempOverlayScale > 0 ? pet.tempOverlayScale : 1;
+      const scale = baseScale * tempScaleMult * overlayScale;
       const extraLift = Number.isFinite(pet.extraLiftPx) && pet.extraLiftPx > 0 ? pet.extraLiftPx : 0;
       const cx = Math.round(pet.x);
       const cy = Math.round(pet.y - extraLift);
       const headY = Math.round(cy - 24 * baseScale * tempScaleMult);
       const now = Date.now();
+      const bmfont = assets && assets.bmfont && typeof assets.bmfont.drawText === 'function' ? assets.bmfont : null;
+      const paperImg = assets && assets.uiPromptRebirthImage ? assets.uiPromptRebirthImage : null;
+
+      const drawMiniParchmentPlaque = (badgeKey, anchorX, anchorY, alphaVal = 0.96, tiltRad = PARCHMENT_TILT_RAD * 0.6) => {
+        const layout = computeOverlayBadgeParchmentLayout(badgeKey, bmfont, overlayScale);
+        const boxX = Math.round(-layout.boxW / 2);
+        const boxY = Math.round(-layout.boxH / 2);
+        ctx.save();
+        ctx.globalAlpha *= alphaVal;
+        ctx.imageSmoothingEnabled = false;
+        ctx.translate(Math.round(anchorX), Math.round(anchorY));
+        if (tiltRad) {
+          ctx.rotate(tiltRad);
+        }
+        drawTornPaperNineSlice(ctx, paperImg, boxX, boxY, layout.boxW, layout.boxH);
+        const tx = Math.round(-layout.textW / 2);
+        const ty = Math.round(-layout.textH / 2);
+        if (bmfont) {
+          bmfont.drawText(ctx, layout.text, tx, ty, {
+            scale: layout.textScale,
+            color: layout.color,
+            align: 'left',
+            jitter: 'handwritten',
+            seed: layout.seed,
+          });
+        } else {
+          ctx.fillStyle = layout.color;
+          ctx.font = `700 ${Math.max(10, Math.round(16 * layout.textScale))}px ${layout.fontStack}`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(layout.text, 0, 0);
+        }
+        ctx.restore();
+      };
 
       ctx.save();
       ctx.imageSmoothingEnabled = false;
@@ -3224,18 +3305,9 @@
         ctx.arc(cx + eyeOff, cy - 3, 4, 0, Math.PI * 2);
         ctx.fill();
       } else if (badge === 'amnesia_q') {
-        // #25 失忆 / #31 ???：头顶 ??? 气泡
-        const floatY = headY - 12 + Math.round(Math.sin(now * 0.008) * 3);
-        ctx.fillStyle = '#f8fafc';
-        ctx.fillRect(cx - 18, floatY - 12, 36, 16);
-        ctx.strokeStyle = '#1e293b';
-        ctx.lineWidth = 1.5;
-        ctx.strokeRect(cx - 18, floatY - 12, 36, 16);
-        ctx.fillStyle = '#7e22ce';
-        ctx.font = '700 12px monospace';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText('???', cx, floatY - 4);
+        // #25 失忆 / #31 ???：迷你原版羊皮纸小铭牌 + 原版游戏字体 ???（带轻微浮动）
+        const floatY = headY - 18 + Math.round(Math.sin(now * 0.007) * 3);
+        drawMiniParchmentPlaque('amnesia_q', cx, floatY, 0.96, PARCHMENT_TILT_RAD * 0.65);
       } else if (badge === 'blush') {
         // #26 柠檬派对：羞涩脸红
         ctx.fillStyle = 'rgba(244, 114, 182, 0.72)';
@@ -3251,14 +3323,11 @@
         ctx.fillRect(cx - 4 + spin, cy - 2, 3, 3);
         ctx.fillRect(cx + 2 - spin, cy - 2, 3, 3);
       } else if (badge === 'sleepy_zzz') {
-        // #41 我好困…：飘浮 Zzz
-        const phase = (now % 1800) / 1800;
-        ctx.fillStyle = '#93c5fd';
-        ctx.font = '700 13px monospace';
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        ctx.globalAlpha = Math.max(0.25, 1 - phase * 0.7);
-        ctx.fillText('Zzz', cx + 12 + Math.round(phase * 10), headY - 4 - Math.round(phase * 14));
+        // #41 我好困…：迷你原版羊皮纸小铭牌 + 原版游戏字体 Zzz（轻柔上下漂浮）
+        const floatWave = Math.sin(now * 0.0045);
+        const driftX = Math.round(Math.sin(now * 0.0028) * 3);
+        const alphaVal = 0.84 + 0.13 * (0.5 + 0.5 * floatWave);
+        drawMiniParchmentPlaque('sleepy_zzz', cx + 18 + driftX, headY - 16 + Math.round(floatWave * 3.5), alphaVal, -PARCHMENT_TILT_RAD * 0.55);
       }
       ctx.restore();
     }
@@ -3467,7 +3536,7 @@
       }
 
       // 药丸专属头顶/面部贴纸与状态标识
-      this._drawPetOverlayBadge(pet);
+      this._drawPetOverlayBadge(pet, assets);
     }
 
     /**
@@ -4036,7 +4105,11 @@
     PLACEHOLDER_GRID,
     PICKUP_HOVER_LIFT_Y,
     PICKUP_HOVER_SCALE,
+    FLY_ORBITAL_DARK_FILTER,
+    BLUE_SPIDER_TINT_FILTER,
+    ISAAC_GAME_FONT_STACK,
     PET_TEMP_FILTER_MAP,
+    computeOverlayBadgeParchmentLayout,
     computeParchmentRect,
     computeReminderHintRect,
     resolveCardBannerNewBadgeText,

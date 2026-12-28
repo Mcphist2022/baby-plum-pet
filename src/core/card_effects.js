@@ -140,6 +140,103 @@
     return undefined;
   }
 
+  const JUSTICE_DROP_STAGGER_MS = Object.freeze([0, 95, 190]);
+  const TOWER_BOMB_STAGGER_MS = Object.freeze([0, 90, 180]);
+  const TOWER_REV_ROCKFALL_DELAYS_MS = Object.freeze([280, 390, 500, 610, 720]);
+  const TOWER_REV_LOOT_DELAYS_MS = Object.freeze([980, 1260, 1540]);
+  const TOWER_REV_ROCK_SMOKE_COLORS = Object.freeze(['#57534e', '#78716c', '#44403c', '#a8a29e']);
+  const STARS_REV_SURPRISE_DELAYS_MS = Object.freeze([650, 1000]);
+
+  function resolveSafeWorkAreaBounds(workArea, viewport, margin = 84) {
+    const vw = viewport && Number.isFinite(viewport.width) && viewport.width > 0 ? viewport.width : 1280;
+    const vh = viewport && Number.isFinite(viewport.height) && viewport.height > 0 ? viewport.height : 720;
+    const ax = workArea && Number.isFinite(workArea.x) ? workArea.x : 0;
+    const ay = workArea && Number.isFinite(workArea.y) ? workArea.y : 0;
+    const aw = workArea && Number.isFinite(workArea.width) && workArea.width > 0 ? workArea.width : vw;
+    const ah = workArea && Number.isFinite(workArea.height) && workArea.height > 0 ? workArea.height : vh;
+    const safeMargin = Math.max(24, Math.min(Math.floor(Math.min(aw, ah) * 0.25), Number.isFinite(margin) ? margin : 84));
+    const minX = ax + safeMargin;
+    const maxX = Math.max(minX, ax + aw - safeMargin);
+    const minY = ay + safeMargin;
+    const maxY = Math.max(minY, ay + ah - safeMargin);
+    return { ax, ay, aw, ah, minX, maxX, minY, maxY, safeMargin };
+  }
+
+  /**
+   * 在整个桌面 workArea 安全内框内挑选 count 个互相保持最小间距的随机点（供 XVI-塔 3 颗炸弹与 XVI-塔？ 5 处塌方使用）。
+   */
+  function pickSpreadWorkAreaPoints(count, workArea, viewport, rngFn = Math.random, options = null) {
+    const safeCount = Number.isSafeInteger(count) && count > 0 ? count : 1;
+    const opts = options && typeof options === 'object' ? options : {};
+    const bounds = resolveSafeWorkAreaBounds(workArea, viewport, Number.isFinite(opts.margin) ? opts.margin : 84);
+    const spanX = Math.max(0, bounds.maxX - bounds.minX);
+    const spanY = Math.max(0, bounds.maxY - bounds.minY);
+    const requestedMinDist = Number.isFinite(opts.minDist) && opts.minDist > 0 ? opts.minDist : 160;
+    const effMinDist = Math.min(requestedMinDist, Math.max(48, Math.floor(Math.min(spanX, spanY) * 0.38)));
+    const nextRand = () => {
+      try {
+        const v = Number(rngFn());
+        if (Number.isFinite(v)) return Math.min(0.999999, Math.max(0, v));
+      } catch (_err) {
+        /* 兜底 */
+      }
+      return 0.5;
+    };
+
+    const points = [];
+    for (let i = 0; i < safeCount; i += 1) {
+      let chosen = null;
+      let fallbackBest = null;
+      let fallbackBestMinDist = -1;
+
+      for (let attempt = 0; attempt < 48; attempt += 1) {
+        const cx = Math.round(bounds.minX + nextRand() * spanX);
+        const cy = Math.round(bounds.minY + nextRand() * spanY);
+        let nearest = Infinity;
+        for (let j = 0; j < points.length; j += 1) {
+          const d = Math.hypot(cx - points[j].x, cy - points[j].y);
+          if (d < nearest) nearest = d;
+        }
+        if (points.length === 0 || nearest >= effMinDist) {
+          chosen = { x: cx, y: cy };
+          break;
+        }
+        if (nearest > fallbackBestMinDist) {
+          fallbackBestMinDist = nearest;
+          fallbackBest = { x: cx, y: cy };
+        }
+      }
+      points.push(chosen || fallbackBest || { x: Math.round((bounds.minX + bounds.maxX) / 2), y: Math.round((bounds.minY + bounds.maxY) / 2) });
+    }
+    return points;
+  }
+
+  /**
+   * 为逆位「XXI - 世界？」计算对侧半屏范围内的任意随机安全钻出坐标（四周保留防裁切边距，不再贴死四角）。
+   */
+  function pickOppositeHalfSafePoint(anchor, workArea, viewport, margin = 72, rngFn = Math.random) {
+    const bounds = resolveSafeWorkAreaBounds(workArea, viewport, margin);
+    const midX = (bounds.minX + bounds.maxX) / 2;
+    const halfPad = Math.min(48, Math.floor((bounds.maxX - bounds.minX) * 0.08));
+    const anchorX = anchor && Number.isFinite(anchor.x) ? anchor.x : midX;
+    const isLeftSide = anchorX <= midX;
+    const xStart = isLeftSide ? Math.min(bounds.maxX, midX + halfPad) : bounds.minX;
+    const xEnd = isLeftSide ? bounds.maxX : Math.max(bounds.minX, midX - halfPad);
+    const nextRand = () => {
+      try {
+        const v = Number(rngFn());
+        if (Number.isFinite(v)) return Math.min(0.999999, Math.max(0, v));
+      } catch (_err) {
+        /* 兜底 */
+      }
+      return 0.5;
+    };
+    return {
+      x: Math.round(xStart + nextRand() * Math.max(0, xEnd - xStart)),
+      y: Math.round(bounds.minY + nextRand() * Math.max(0, bounds.maxY - bounds.minY)),
+    };
+  }
+
   function scheduleStep(ctx, delayMs, fn) {
     if (ctx && typeof ctx.schedule === 'function') {
       return ctx.schedule(delayMs, fn);
@@ -482,11 +579,16 @@
       displayName: CARD_DISPLAY_NAMES[17],
       flipSfx: 'card_flip_light',
       sfx: 'card_unholy',
-      feedbackText: '高塔降临！原地刷出红笑脸炸弹',
+      feedbackText: '高塔降临！全屏随机 3 处错峰刷出红笑脸炸弹',
       reward: null,
       aura: null,
       filter: null,
-      action: Object.freeze({ type: 'card_bomb', fromCard: true }),
+      action: Object.freeze({
+        type: 'card_bomb',
+        count: 3,
+        staggerMs: 90,
+        fromCard: true,
+      }),
       particlePreset: 'shadow_burst',
     }),
     18: Object.freeze({
@@ -930,14 +1032,15 @@
       displayName: CARD_DISPLAY_NAMES[72],
       flipSfx: 'card_flip_dark',
       sfx: 'card_unholy',
-      feedbackText: '大坐重砸尘土飞扬 · 原地弹跳 3 下',
+      feedbackText: '三段式「塌方震宝」：重砸引发 5 处落石烟雾，震出魂心与硬币',
       reward: null,
       aura: null,
       filter: null,
       action: Object.freeze({
         type: 'the_tower_rev',
         skill: 'slam',
-        hops: 3,
+        rockfallCount: 5,
+        loot: Object.freeze(['heart_soul', 'coin', 'coin']),
         fromCard: true,
       }),
       particlePreset: 'scatter',
@@ -950,13 +1053,14 @@
       displayName: CARD_DISPLAY_NAMES[73],
       flipSfx: 'card_flip_dark',
       sfx: 'card_holy',
-      feedbackText: '化作星光隐身 1s · 双倍彩星华丽现身',
+      feedbackText: '二段式「双星降临」：星尘双环绽放，解锁道具并降临金箱子（纯演出不扣状态）',
       reward: null,
       aura: null,
       filter: null,
       action: Object.freeze({
         type: 'the_stars_rev',
-        vanishMs: 1000,
+        pureSpectacle: true,
+        surpriseDelaysMs: STARS_REV_SURPRISE_DELAYS_MS,
         fromCard: true,
       }),
       particlePreset: 'star_shower',
@@ -1231,15 +1335,25 @@
       return { ok: true, cardId: 8, key: 'the_chariot', fromCard: true, aura: 'chariot_rainbow' };
     },
 
-    // 9: VIII - 正义（1 把钥匙 + 1 枚随机硬币 + 1 颗随机心）
+    // 9: VIII - 正义（1 把钥匙 + 1 枚随机硬币 + 1 颗随机心，按 0ms / 95ms / 190ms 错峰弹出防吞音）
     9(ctx) {
       const heartKind = safeRng(ctx) < 0.5 ? 'heart_red' : 'heart_soul';
       callIf(ctx, 'spawnSpecialDrop', 'key', { fromCard: true });
-      callIf(ctx, 'spawnCoin', 'random', { fromCard: true, source: 'card_justice' });
-      scheduleStep(ctx, 160, () => {
+      scheduleStep(ctx, JUSTICE_DROP_STAGGER_MS[1], () => {
+        callIf(ctx, 'spawnCoin', 'random', { fromCard: true, source: 'card_justice' });
+      });
+      scheduleStep(ctx, JUSTICE_DROP_STAGGER_MS[2], () => {
         callIf(ctx, 'spawnSpecialDrop', heartKind, { fromCard: true });
       });
-      return { ok: true, cardId: 9, key: 'justice', fromCard: true, aura: null, heartKind };
+      return {
+        ok: true,
+        cardId: 9,
+        key: 'justice',
+        fromCard: true,
+        aura: null,
+        heartKind,
+        staggerDelaysMs: JUSTICE_DROP_STAGGER_MS.slice(),
+      };
     },
 
     // 10: IX - 隐者（瞬移屏幕右下角商店位 + 掉出 10¢ 银币）
@@ -1330,10 +1444,40 @@
       return { ok: true, cardId: 16, key: 'the_devil', fromCard: true, aura: 'devil_aura' };
     },
 
-    // 17: XVI - 高塔（原地刷出红笑脸炸弹引爆弹跳）
+    // 17: XVI - 高塔（整个桌面 workArea 内随机安全位置错峰生成 3 颗红笑脸炸弹：0ms / 90ms / 180ms）
     17(ctx) {
-      callIf(ctx, 'spawnBomb');
-      return { ok: true, cardId: 17, key: 'the_tower', fromCard: true, aura: null };
+      const points =
+        ctx && typeof ctx.pickSpreadPoints === 'function'
+          ? ctx.pickSpreadPoints(3, { margin: 84, minDist: 160 })
+          : pickSpreadWorkAreaPoints(3, ctx && ctx.workArea, ctx && ctx.viewport, () => safeRng(ctx), {
+              margin: 84,
+              minDist: 160,
+            });
+      for (let i = 0; i < 3; i += 1) {
+        const pt = points[i] || points[0];
+        const delayMs = TOWER_BOMB_STAGGER_MS[i] || i * 90;
+        const dropBomb = () => {
+          callIf(ctx, 'spawnBomb', {
+            x: pt ? pt.x : undefined,
+            y: pt ? pt.y : undefined,
+            fromCard: true,
+            maxActive: 3,
+            source: 'card_the_tower',
+          });
+        };
+        if (delayMs === 0) dropBomb();
+        else scheduleStep(ctx, delayMs, dropBomb);
+      }
+      return {
+        ok: true,
+        cardId: 17,
+        key: 'the_tower',
+        fromCard: true,
+        aura: null,
+        bombCount: 3,
+        bombPoints: points,
+        staggerDelaysMs: TOWER_BOMB_STAGGER_MS.slice(),
+      };
     },
 
     // 18: XVII - 星星（瞬移左上角宝箱房 + 调用 POCKET_UNLOCK_RANDOM_ITEM：未全图鉴弹羊皮纸，已全图鉴仅播金色星光）
@@ -1854,31 +1998,190 @@
       return { ok: true, cardId: 71, key: 'the_devil_rev', fromCard: true, aura: 'dark_lightning' };
     },
 
-    // 72: XVI - 高塔？（原地大坐重砸 + 浓烟尘土飞扬 + 原地弹跳 3 下）
+    // 72: XVI - 高塔？（三段式「塌方震宝」约 1.8s：重砸震屏 -> 5 处落石烟雾/裂痕 -> 震出 1 魂心 + 2 硬币高概率含金硬币）
     72(ctx) {
+      const rockPoints =
+        ctx && typeof ctx.pickSpreadPoints === 'function'
+          ? ctx.pickSpreadPoints(5, { margin: 84, minDist: 140 })
+          : pickSpreadWorkAreaPoints(5, ctx && ctx.workArea, ctx && ctx.viewport, () => safeRng(ctx), {
+              margin: 84,
+              minDist: 140,
+            });
+
+      // 阶段 1（0ms）：糖梅触发 slam（fromCard: true）并叠加轻微震屏与低沉闷响
       callIf(ctx, 'triggerSkill', 'slam', { fromCard: true });
-      callIf(ctx, 'spawnSmoke', 16);
       callIf(ctx, 'applyTempEffect', {
-        hopCount: 3,
-        hopHeightPx: 20,
-        hopDurationMs: 1350,
-        shakeIntensity: 5,
-        shakeDurationMs: 450,
+        shakeIntensity: 6,
+        shakeDurationMs: 520,
       });
-      return { ok: true, cardId: 72, key: 'the_tower_rev', fromCard: true, aura: null };
+      callIf(ctx, 'playSfx', 'slam', { volumeScale: 0.92 });
+      callIf(ctx, 'spawnShockwave', { size: 'large', color: '#78716c', durationMs: 480, fromCard: true });
+
+      // 阶段 2（280ms 起按 110ms 错峰）：桌面随机 5 处安全位置炸开深灰/岩土色落石烟雾与裂痕污渍
+      for (let i = 0; i < 5; i += 1) {
+        const pt = rockPoints[i] || rockPoints[0];
+        const delayMs = TOWER_REV_ROCKFALL_DELAYS_MS[i];
+        scheduleStep(ctx, delayMs, () => {
+          if (ctx && typeof ctx.spawnSmokeAt === 'function') {
+            ctx.spawnSmokeAt(pt.x, pt.y, {
+              count: 14,
+              durationMs: 780,
+              colors: TOWER_REV_ROCK_SMOKE_COLORS,
+            });
+          } else {
+            callIf(ctx, 'spawnSmoke', 14, {
+              x: pt.x,
+              y: pt.y,
+              colors: TOWER_REV_ROCK_SMOKE_COLORS,
+            });
+          }
+          if (ctx && typeof ctx.spawnRockCrackAt === 'function') {
+            ctx.spawnRockCrackAt(pt.x, pt.y, {
+              radius: 22,
+              fadeMs: 2600,
+              color: '#44403c',
+            });
+          } else {
+            callIf(ctx, 'spawnBloodStain', {
+              x: pt.x,
+              y: pt.y,
+              radius: 22,
+              fadeMs: 2600,
+              color: '#44403c',
+            });
+          }
+          callIf(ctx, 'playSfx', 'smoke_01', { volumeScale: 0.55 });
+        });
+      }
+
+      // 阶段 3（伴随 3 处烟雾散开错峰弹出）：1 颗魂心 + 2 枚硬币（较高概率含金硬币），全带 fromCard: true
+      const lootSpotSoul = rockPoints[1] || rockPoints[0];
+      const lootSpotCoin1 = rockPoints[2] || rockPoints[0];
+      const lootSpotCoin2 = rockPoints[4] || rockPoints[0];
+      const firstCoinKind = safeRng(ctx) < 0.55 ? 'golden' : 'nickel';
+      const secondCoinKind =
+        firstCoinKind === 'golden'
+          ? safeRng(ctx) < 0.35
+            ? 'golden'
+            : 'penny'
+          : safeRng(ctx) < 0.7
+            ? 'golden'
+            : 'penny';
+
+      scheduleStep(ctx, TOWER_REV_LOOT_DELAYS_MS[0], () => {
+        callIf(ctx, 'spawnSpecialDrop', 'heart_soul', {
+          fromCard: true,
+          x: lootSpotSoul.x,
+          y: lootSpotSoul.y,
+          originX: lootSpotSoul.x,
+          originY: lootSpotSoul.y,
+          targetX: lootSpotSoul.x,
+          targetY: lootSpotSoul.y,
+          source: 'card_tower_rev',
+        });
+        callIf(ctx, 'spawnParticles', 'stars', 10, { x: lootSpotSoul.x, y: lootSpotSoul.y });
+      });
+
+      scheduleStep(ctx, TOWER_REV_LOOT_DELAYS_MS[1], () => {
+        callIf(ctx, 'spawnCoin', firstCoinKind, {
+          fromCard: true,
+          x: lootSpotCoin1.x,
+          y: lootSpotCoin1.y,
+          originX: lootSpotCoin1.x,
+          originY: lootSpotCoin1.y,
+          targetX: lootSpotCoin1.x,
+          targetY: lootSpotCoin1.y,
+          source: 'card_tower_rev',
+        });
+      });
+
+      scheduleStep(ctx, TOWER_REV_LOOT_DELAYS_MS[2], () => {
+        callIf(ctx, 'spawnCoin', secondCoinKind, {
+          fromCard: true,
+          x: lootSpotCoin2.x,
+          y: lootSpotCoin2.y,
+          originX: lootSpotCoin2.x,
+          originY: lootSpotCoin2.y,
+          targetX: lootSpotCoin2.x,
+          targetY: lootSpotCoin2.y,
+          source: 'card_tower_rev',
+        });
+      });
+
+      scheduleStep(ctx, 1780, () => {
+        callIf(ctx, 'triggerExpression', 'happy_tilt', 1200);
+      });
+
+      return {
+        ok: true,
+        cardId: 72,
+        key: 'the_tower_rev',
+        fromCard: true,
+        aura: null,
+        rockfallPoints: rockPoints,
+        rockfallDelaysMs: TOWER_REV_ROCKFALL_DELAYS_MS.slice(),
+        lootDelaysMs: TOWER_REV_LOOT_DELAYS_MS.slice(),
+        coinKinds: [firstCoinKind, secondCoinKind],
+      };
     },
 
-    // 73: XVII - 星星？（化作星光短暂隐身 1 秒献祭 -> 华丽现身双倍绽放彩色星光）
+    // 73: XVII - 星星？（二段式「双星降临」约 2.2s，纯演出不扣状态：轻浮星光 -> 左右错峰 350ms 炸开慢速星尘环并兑现双份惊喜）
     73(ctx) {
-      callIf(ctx, 'spawnParticles', 'star_shower', 16);
-      callIf(ctx, 'applyTempEffect', { hidden: true, hiddenDurationMs: 1000 });
-      scheduleStep(ctx, 1000, () => {
-        callIf(ctx, 'applyTempEffect', { hidden: false, hiddenDurationMs: 0 });
-        callIf(ctx, 'spawnParticles', 'confetti', 20);
-        callIf(ctx, 'spawnParticles', 'star_shower', 20);
-        callIf(ctx, 'triggerExpression', 'happy_giggle', 2000);
+      // 阶段 1（0ms）：糖梅短暂轻浮 + 金色星光环绕闪烁 + 圣洁星光音（零状态扣除）
+      callIf(ctx, 'applyTempEffect', {
+        hoverLiftPx: 26,
+        hoverLiftDurationMs: 2150,
       });
-      return { ok: true, cardId: 73, key: 'the_stars_rev', fromCard: true, aura: null };
+      callIf(ctx, 'spawnParticles', 'star_shower', 18);
+      callIf(ctx, 'playSfx', 'card_holy', { volumeScale: 0.92 });
+      scheduleStep(ctx, 320, () => {
+        callIf(ctx, 'spawnParticles', 'stars', 14);
+      });
+
+      // 阶段 2a（650ms，左侧）：星尘环 + 解锁 1 件随机未收集道具（全图鉴则改为金色星光雨 + 幸运硬币）
+      scheduleStep(ctx, STARS_REV_SURPRISE_DELAYS_MS[0], () => {
+        callIf(ctx, 'spawnParticles', 'stardust_ring', 16, { offsetX: -72, offsetY: -12 });
+        callIf(ctx, 'unlockRandomItem', {
+          onAllCollected: 'lucky_rain',
+          fromCard: true,
+          offsetX: -72,
+          offsetY: -12,
+        });
+      });
+
+      // 阶段 2b（1000ms，右侧，与左侧错峰 350ms）：星尘环 + 生成 1 个金箱子（或全图鉴时补一波幸运硬币雨）
+      scheduleStep(ctx, STARS_REV_SURPRISE_DELAYS_MS[1], () => {
+        callIf(ctx, 'spawnParticles', 'stardust_ring', 16, { offsetX: 72, offsetY: -12 });
+        const allCollected = Boolean(ctx && typeof ctx.isAllItemsCollected === 'function' && ctx.isAllItemsCollected());
+        if (allCollected) {
+          callIf(ctx, 'spawnParticles', 'star_shower', 20, { offsetX: 72, offsetY: -12 });
+          callIf(ctx, 'spawnCoin', 'lucky', { fromCard: true, source: 'card_stars_rev_all_collected' });
+          scheduleStep(ctx, 90, () => {
+            callIf(ctx, 'spawnCoin', 'lucky', { fromCard: true, source: 'card_stars_rev_all_collected' });
+          });
+        } else {
+          callIf(ctx, 'spawnChests', 'chest_golden', 1, {
+            fromCard: true,
+            source: 'card_stars_rev',
+            offsetX: 72,
+            offsetY: 16,
+          });
+        }
+      });
+
+      scheduleStep(ctx, 1850, () => {
+        callIf(ctx, 'triggerExpression', 'happy_giggle', 1300);
+      });
+
+      return {
+        ok: true,
+        cardId: 73,
+        key: 'the_stars_rev',
+        fromCard: true,
+        aura: null,
+        pureSpectacle: true,
+        surpriseDelaysMs: STARS_REV_SURPRISE_DELAYS_MS.slice(),
+      };
     },
 
     // 74: XVIII - 月亮？（深红神秘闪光瞬移到最远角落 + 4 秒红雾滤镜）
@@ -1925,7 +2228,7 @@
       return { ok: true, cardId: 76, key: 'judgement_rev', fromCard: true, aura: null, expr, giveCoin };
     },
 
-    // 77: XXI - 世界？（原地缩小钻进像素烟雾消失 2 秒 -> 从另一侧角落钻出顺手吐 1 硬币）
+    // 77: XXI - 世界？（原地缩小钻进像素烟雾消失 2 秒 -> 从屏幕另一侧半屏任意随机安全位置钻出并吐出 1 枚硬币）
     77(ctx) {
       callIf(ctx, 'applyTempEffect', {
         scaleMultiplier: 0.45,
@@ -1936,12 +2239,12 @@
         callIf(ctx, 'applyTempEffect', { hidden: true, hiddenDurationMs: 1740 });
       });
       scheduleStep(ctx, 2000, () => {
-        callIf(ctx, 'teleport', 'opposite_corner');
+        callIf(ctx, 'teleport', 'opposite_half_random');
         callIf(ctx, 'applyTempEffect', { hidden: false, hiddenDurationMs: 0 });
         callIf(ctx, 'spawnSmoke', 12);
         callIf(ctx, 'spawnCoin', 'penny', { fromCard: true, source: 'card_world_rev' });
       });
-      return { ok: true, cardId: 77, key: 'the_world_rev', fromCard: true, aura: null };
+      return { ok: true, cardId: 77, key: 'the_world_rev', fromCard: true, aura: null, teleportMode: 'opposite_half_random' };
     },
   });
 
@@ -2392,9 +2695,16 @@
     ALL_TAROT_CARD_IDS,
     CARDS_WITH_EXPLICIT_AURA,
     ALLOWED_CARD_AURAS,
+    JUSTICE_DROP_STAGGER_MS,
+    TOWER_BOMB_STAGGER_MS,
+    TOWER_REV_ROCKFALL_DELAYS_MS,
+    TOWER_REV_LOOT_DELAYS_MS,
+    STARS_REV_SURPRISE_DELAYS_MS,
     CARD_DISPLAY_NAMES,
     CARD_EFFECT_TABLE,
     CARD_HANDLERS,
+    pickSpreadWorkAreaPoints,
+    pickOppositeHalfSafePoint,
     getCardEffect,
     getCardDisplayName,
     isCardAuraExplicitlyAllowed,

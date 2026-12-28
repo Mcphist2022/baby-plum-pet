@@ -23,6 +23,38 @@
     "binding-of-isaac"
   ],
   "license": "MIT",
+  "build": {
+    "files": [
+      "main.js",
+      "preload.js",
+      "panel_preload.js",
+      "index.html",
+      "panel.html",
+      "package.json",
+      "src/**",
+      "data/**",
+      "assets/fonts/**",
+      "tools/dsh-balance-bridge/**",
+      "!assets/raw/**",
+      "!promo_out/**",
+      "!docs/**",
+      "!tests/**",
+      "!dist/**",
+      "!config.json",
+      "!*.log",
+      "!scripts/**",
+      "!tmp/**",
+      "!**/*.tmp",
+      "!**/*.bak",
+      "!**/*.test.js",
+      "!**/*.psd",
+      "!**/*.aseprite",
+      "!**/*.kra",
+      "!**/*.xcf",
+      "!**/*.sketch",
+      "!**/*.ai"
+    ]
+  },
   "devDependencies": {
     "electron": "^45.8.2",
     "electron-builder": "^26.18.0"

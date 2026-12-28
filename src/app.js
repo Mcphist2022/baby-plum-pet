@@ -346,6 +346,30 @@
    */
   const NULL_RESYNC_CLEANUP_COUNT = 2;
   const NULL_RESYNC_CLEANUP_MS = 500;
+  const CHEST_LOOT_STAGGER_MS = 80;
+
+  /**
+   * 错峰派发箱子战利品掉落（每件间隔 staggerMs，默认 80ms），彻底避免同帧落地吞音。
+   */
+  function scheduleChestLootSequence(drops, spawnAtIndex, scheduleFn, staggerMs = CHEST_LOOT_STAGGER_MS) {
+    if (!Array.isArray(drops) || drops.length === 0 || typeof spawnAtIndex !== 'function') return [];
+    const safeStagger = Number.isFinite(staggerMs) && staggerMs >= 0 ? Math.round(staggerMs) : CHEST_LOOT_STAGGER_MS;
+    const delays = [];
+    for (let i = 0; i < drops.length; i += 1) {
+      const drop = drops[i];
+      if (!drop) continue;
+      const delayMs = i * safeStagger;
+      delays.push(delayMs);
+      if (delayMs === 0 || typeof scheduleFn !== 'function') {
+        spawnAtIndex(drop, i, delayMs);
+      } else {
+        scheduleFn(delayMs, () => {
+          spawnAtIndex(drop, i, delayMs);
+        });
+      }
+    }
+    return delays;
+  }
 
   function createWatchdogCursorHandler({
     passThrough,
@@ -1052,14 +1076,13 @@
       const originX = Number.isFinite(chestResult.x) ? chestResult.x : currentPet.x;
       const originY = Number.isFinite(chestResult.y) ? chestResult.y : currentPet.y;
       const drops = chestResult.loot.drops;
-      const nowTs = performance.now();
       const assetsAvail = getAvailableV102Assets();
       const total = drops.length;
       const baseAngle = -Math.PI * 0.85 + Math.random() * 0.35;
 
-      for (let i = 0; i < total; i += 1) {
-        const d = drops[i];
-        if (!d) continue;
+      const emitOneChestDrop = (d, i) => {
+        if (!d || isDestroyed || fluteMode.isSpared()) return;
+        const nowTs = performance.now();
         // 环形/扇形散落分布，确保多件开箱战利品永不重叠堆死，每件均可清晰点中
         const angle = total === 1 ? baseAngle + Math.PI * 0.35 : baseAngle + (i * Math.PI * 2) / total;
         const radius = 64 + (i % 2) * 20;
@@ -1144,7 +1167,9 @@
             timestamp: nowTs,
           });
         }
-      }
+      };
+
+      scheduleChestLootSequence(drops, emitOneChestDrop, scheduleChestLootTimeout, CHEST_LOOT_STAGGER_MS);
     }
 
     const companionPool = ns.CompanionPool
@@ -1661,7 +1686,10 @@
       },
     });
 
-    // 首次启动播放一次原版 Descend 降落登场
+    // 首次启动同步三维养成状态（驱动活力待机冷却倍率与低值微表情）并播放一次原版 Descend 降落登场
+    if (typeof stateMachine.setCareStatus === 'function') {
+      stateMachine.setCareStatus(economySnapshot);
+    }
     stateMachine.playIntroDescend();
 
     const bombPool = ns.BombPool
@@ -1669,7 +1697,23 @@
           eventBus,
           onHitPet: (hitInfo) => {
             if (typeof stateMachine.triggerBombKnockback === 'function') {
-              stateMachine.triggerBombKnockback(hitInfo, hitInfo.timestamp);
+              const knocked = stateMachine.triggerBombKnockback(hitInfo, hitInfo.timestamp);
+              if (knocked && bridge && typeof bridge.consumePetStatus === 'function') {
+                const moodCost =
+                  ns.economy &&
+                  ns.economy.BOMB_KNOCKBACK_STATUS_COST &&
+                  Number.isFinite(ns.economy.BOMB_KNOCKBACK_STATUS_COST.mood)
+                    ? ns.economy.BOMB_KNOCKBACK_STATUS_COST.mood
+                    : 5;
+                Promise.resolve(
+                  bridge.consumePetStatus({
+                    vitality: 0,
+                    fullness: 0,
+                    mood: moodCost,
+                    reason: 'bomb_knockback',
+                  })
+                ).catch(() => {});
+              }
             }
           },
         })
@@ -1869,6 +1913,19 @@
         }
         return best;
       }
+      if (mode === 'opposite_half_random') {
+        if (cardEffectsApi && typeof cardEffectsApi.pickOppositeHalfSafePoint === 'function') {
+          return cardEffectsApi.pickOppositeHalfSafePoint(anchor, workArea, viewport, margin, Math.random);
+        }
+        const midX = (minX + maxX) / 2;
+        const halfPad = Math.min(48, Math.floor((maxX - minX) * 0.08));
+        const xStart = anchor.x <= midX ? Math.min(maxX, midX + halfPad) : minX;
+        const xEnd = anchor.x <= midX ? maxX : Math.max(minX, midX - halfPad);
+        return {
+          x: Math.round(xStart + Math.random() * Math.max(0, xEnd - xStart)),
+          y: Math.round(minY + Math.random() * Math.max(0, maxY - minY)),
+        };
+      }
       if (mode === 'opposite_corner') {
         const midX = (minX + maxX) / 2;
         const midY = (minY + maxY) / 2;
@@ -1885,9 +1942,10 @@
       };
     }
 
-    // Batch 5B/6B：集中管理卡牌与药丸多段演出定时器、位移弧线、冲击波、水渍与尾迹，确保原子清场零残留
+    // Batch 5B/6B/7：集中管理卡牌、药丸与箱子战利品错峰定时器、位移弧线、冲击波、水渍与尾迹，确保原子清场零残留
     const activeCardTimers = new Set();
     const activePillTimers = new Set();
+    const activeChestLootTimers = new Set();
     let cardPerimeterFlight = null;
     let cardLeapMotion = null;
     let pillSlipMotion = null;
@@ -1903,6 +1961,25 @@
         window.clearTimeout(timerId);
       }
       activeCardTimers.clear();
+    }
+
+    function clearActiveChestLootTimers() {
+      for (const timerId of activeChestLootTimers) {
+        window.clearTimeout(timerId);
+      }
+      activeChestLootTimers.clear();
+    }
+
+    function scheduleChestLootTimeout(delayMs, fn) {
+      if (typeof fn !== 'function') return null;
+      const safeDelay = Number.isFinite(delayMs) && delayMs > 0 ? Math.round(delayMs) : 0;
+      const id = window.setTimeout(() => {
+        activeChestLootTimers.delete(id);
+        if (isDestroyed || fluteMode.isSpared()) return;
+        fn();
+      }, safeDelay);
+      activeChestLootTimers.add(id);
+      return id;
     }
 
     function clearActivePillTimers() {
@@ -2360,8 +2437,21 @@
     }
 
     function buildCardExecutionContext(pickedCard, nowMs) {
+      let lastUnlockAllCollected = false;
       return {
         rng: Math.random,
+        workArea,
+        viewport,
+        pickSpreadPoints(count, opts = null) {
+          if (cardEffectsApi && typeof cardEffectsApi.pickSpreadWorkAreaPoints === 'function') {
+            return cardEffectsApi.pickSpreadWorkAreaPoints(count, workArea, viewport, Math.random, opts);
+          }
+          const out = [];
+          for (let i = 0; i < (count || 1); i += 1) {
+            out.push(pickSafeWorkAreaPoint('random'));
+          }
+          return out;
+        },
         teleport(mode) {
           const pt = pickSafeWorkAreaPoint(mode || 'random');
           anchor = clampAnchor(pt, viewport.width, viewport.height, metrics.clampMargin);
@@ -2375,21 +2465,75 @@
         },
         spawnParticles(preset, count = 14, offset = null) {
           if (!cardPool || !preset) return;
-          const ox = currentPet.x + (offset && Number.isFinite(offset.offsetX) ? offset.offsetX : 0);
-          const oy = currentPet.y + (offset && Number.isFinite(offset.offsetY) ? offset.offsetY : 0);
+          const ox =
+            offset && Number.isFinite(offset.x)
+              ? offset.x
+              : currentPet.x + (offset && Number.isFinite(offset.offsetX) ? offset.offsetX : 0);
+          const oy =
+            offset && Number.isFinite(offset.y)
+              ? offset.y
+              : currentPet.y + (offset && Number.isFinite(offset.offsetY) ? offset.offsetY : 0);
           cardPool.spawnParticles(preset, ox, oy, count);
         },
         spawnSmoke(count = 10, offset = null) {
           if (!bulletPool) return;
-          const ox = currentPet.x + (offset && Number.isFinite(offset.offsetX) ? offset.offsetX : 0);
-          const oy = currentPet.y + (offset && Number.isFinite(offset.offsetY) ? offset.offsetY : 0);
-          bulletPool.spawnSmokeBurst({ x: ox, y: oy, count, durationMs: 650 });
+          const ox =
+            offset && Number.isFinite(offset.x)
+              ? offset.x
+              : currentPet.x + (offset && Number.isFinite(offset.offsetX) ? offset.offsetX : 0);
+          const oy =
+            offset && Number.isFinite(offset.y)
+              ? offset.y
+              : currentPet.y + (offset && Number.isFinite(offset.offsetY) ? offset.offsetY : 0);
+          bulletPool.spawnSmokeBurst({
+            x: ox,
+            y: oy,
+            count,
+            durationMs: offset && Number.isFinite(offset.durationMs) ? offset.durationMs : 650,
+            color: offset && typeof offset.color === 'string' ? offset.color : undefined,
+            colors: offset && Array.isArray(offset.colors) ? offset.colors : undefined,
+          });
+        },
+        spawnSmokeAt(x, y, opts = null) {
+          if (!bulletPool || !Number.isFinite(x) || !Number.isFinite(y)) return;
+          const o = opts && typeof opts === 'object' ? opts : {};
+          bulletPool.spawnSmokeBurst({
+            x,
+            y,
+            count: Number.isFinite(o.count) ? o.count : 12,
+            durationMs: Number.isFinite(o.durationMs) ? o.durationMs : 720,
+            color: typeof o.color === 'string' ? o.color : undefined,
+            colors: Array.isArray(o.colors) ? o.colors : undefined,
+          });
+        },
+        spawnRockCrackAt(x, y, opts = null) {
+          if (!bulletPool || !Number.isFinite(x) || !Number.isFinite(y)) return;
+          const o = opts && typeof opts === 'object' ? opts : {};
+          bulletPool.spawnStain({
+            x,
+            y,
+            radius: Number.isFinite(o.radius) ? o.radius : 22,
+            fadeMs: Number.isFinite(o.fadeMs) ? o.fadeMs : 2600,
+            color: typeof o.color === 'string' && o.color ? o.color : '#44403c',
+          });
         },
         spawnBloodStain(offset = null) {
           if (!bulletPool) return;
-          const ox = currentPet.x + (offset && Number.isFinite(offset.offsetX) ? offset.offsetX : 0);
-          const oy = currentPet.y + metrics.groundOffsetY + (offset && Number.isFinite(offset.offsetY) ? offset.offsetY : 0);
-          bulletPool.spawnStain({ x: ox, y: oy, radius: 18, durationMs: 3000 });
+          const ox =
+            offset && Number.isFinite(offset.x)
+              ? offset.x
+              : currentPet.x + (offset && Number.isFinite(offset.offsetX) ? offset.offsetX : 0);
+          const oy =
+            offset && Number.isFinite(offset.y)
+              ? offset.y
+              : currentPet.y + metrics.groundOffsetY + (offset && Number.isFinite(offset.offsetY) ? offset.offsetY : 0);
+          bulletPool.spawnStain({
+            x: ox,
+            y: oy,
+            radius: offset && Number.isFinite(offset.radius) ? offset.radius : 18,
+            fadeMs: offset && Number.isFinite(offset.fadeMs) ? offset.fadeMs : 3000,
+            color: offset && typeof offset.color === 'string' ? offset.color : undefined,
+          });
         },
         triggerExpression(expressionId, durationMs = 2000) {
           if (typeof stateMachine.triggerCardExpression === 'function') {
@@ -2415,15 +2559,23 @@
             stateMachine.triggerCardDeath(nowMs);
           }
         },
-        spawnBomb() {
+        spawnBomb(opts = null) {
+          const o = opts && typeof opts === 'object' ? opts : {};
+          const maxActive =
+            Number.isSafeInteger(o.maxActive) && o.maxActive >= 1 ? Math.min(3, o.maxActive) : 1;
+          const bx = Number.isFinite(o.x) ? o.x : undefined;
+          const by = Number.isFinite(o.y) ? o.y : undefined;
           const assetsAvail = getAvailableV102Assets();
-          if (assetsAvail.mega_troll_bomb && bombPool && bombPool.getActiveBombCount() < 1 && !getLocalNonFullscreenBombGuardReason()) {
+          if (assetsAvail.mega_troll_bomb && bombPool && bombPool.getActiveBombCount() < maxActive && !getLocalNonFullscreenBombGuardReason()) {
             refreshFullscreenStatusAsync(false).then((fsInfo) => {
               const fsPaused = Boolean(fsInfo && fsInfo.fullscreenPaused);
-              if (!fsPaused && !isBombGuardBlocked(fsPaused) && bombPool && bombPool.getActiveBombCount() < 1) {
+              if (!fsPaused && !isBombGuardBlocked(fsPaused) && bombPool && bombPool.getActiveBombCount() < maxActive) {
                 bombPool.spawnBomb({
-                  originX: currentPet.x,
-                  originY: currentPet.y,
+                  originX: Number.isFinite(bx) ? bx : currentPet.x,
+                  originY: Number.isFinite(by) ? by : currentPet.y,
+                  x: bx,
+                  y: by,
+                  maxActive,
                   workArea,
                   viewport,
                   guardBlocked: false,
@@ -2432,21 +2584,36 @@
                   timestamp: performance.now(),
                 });
               } else {
-                bulletPool.spawnSmokeBurst({ x: currentPet.x, y: currentPet.y, count: 10, durationMs: 600 });
+                bulletPool.spawnSmokeBurst({
+                  x: Number.isFinite(bx) ? bx : currentPet.x,
+                  y: Number.isFinite(by) ? by : currentPet.y,
+                  count: 10,
+                  durationMs: 600,
+                });
               }
             });
           } else {
-            bulletPool.spawnSmokeBurst({ x: currentPet.x, y: currentPet.y, count: 10, durationMs: 600 });
+            bulletPool.spawnSmokeBurst({
+              x: Number.isFinite(bx) ? bx : currentPet.x,
+              y: Number.isFinite(by) ? by : currentPet.y,
+              count: 10,
+              durationMs: 600,
+            });
           }
         },
         spawnSpecialDrop(kind, opts = null) {
           if (!specialDropPool) return false;
           if (specialDropPool.getActiveDropCount() >= specialDropPool.getMaxDrops()) return false;
+          const o = opts && typeof opts === 'object' ? opts : {};
+          const ox = Number.isFinite(o.originX) ? o.originX : Number.isFinite(o.x) ? o.x : currentPet.x;
+          const oy = Number.isFinite(o.originY) ? o.originY : Number.isFinite(o.y) ? o.y : currentPet.y;
           const spawned = specialDropPool.spawnDrop({
             kind,
-            originX: currentPet.x,
-            originY: currentPet.y,
-            source: 'card',
+            originX: ox,
+            originY: oy,
+            targetX: Number.isFinite(o.targetX) ? o.targetX : Number.isFinite(o.x) ? o.x : undefined,
+            targetY: Number.isFinite(o.targetY) ? o.targetY : Number.isFinite(o.y) ? o.y : undefined,
+            source: typeof o.source === 'string' && o.source ? o.source : 'card',
             fromCard: true,
             workArea,
             viewport,
@@ -2456,16 +2623,21 @@
         },
         spawnCoin(kind = 'penny', opts = null) {
           if (!coinPool) return false;
+          const o = opts && typeof opts === 'object' ? opts : {};
           let resolvedKind = kind;
           if (kind === 'random') {
             const r = Math.random();
             resolvedKind = r < 0.12 ? 'dime' : r < 0.36 ? 'nickel' : 'penny';
           }
-          const src = opts && typeof opts.source === 'string' ? opts.source : 'card';
+          const src = typeof o.source === 'string' && o.source ? o.source : 'card';
+          const ox = Number.isFinite(o.originX) ? o.originX : Number.isFinite(o.x) ? o.x : currentPet.x;
+          const oy = Number.isFinite(o.originY) ? o.originY : Number.isFinite(o.y) ? o.y : currentPet.y;
           const spawned = coinPool.spawnCoin({
             kind: resolvedKind,
-            originX: currentPet.x,
-            originY: currentPet.y,
+            originX: ox,
+            originY: oy,
+            targetX: Number.isFinite(o.targetX) ? o.targetX : Number.isFinite(o.x) ? o.x : undefined,
+            targetY: Number.isFinite(o.targetY) ? o.targetY : Number.isFinite(o.y) ? o.y : undefined,
             source: src,
             fromCard: true,
             workArea,
@@ -2526,17 +2698,40 @@
         },
         spawnChests(kind = 'chest_golden', count = 2, opts = null) {
           if (!companionPool) return [];
+          const o = opts && typeof opts === 'object' ? opts : {};
+          const ox = currentPet.x + (Number.isFinite(o.offsetX) ? o.offsetX : 0);
+          const oy = currentPet.y + (Number.isFinite(o.offsetY) ? o.offsetY : 0);
+          if (count === 1 && (Number.isFinite(o.offsetX) || Number.isFinite(o.offsetY))) {
+            const one = companionPool.spawn({
+              kind,
+              originX: currentPet.x,
+              originY: currentPet.y,
+              targetX: ox,
+              targetY: oy,
+              source: (typeof o.source === 'string' && o.source) || 'card',
+              fromCard: true,
+              fromPill: Boolean(o.fromPill),
+              fromChest: Boolean(o.fromChest),
+              workArea,
+              viewport,
+              timestamp: performance.now(),
+            });
+            return one ? [one] : [];
+          }
           return companionPool.spawnChestRing(kind, count, {
-            originX: currentPet.x,
-            originY: currentPet.y,
-            source: (opts && typeof opts.source === 'string' && opts.source) || 'card',
+            originX: ox,
+            originY: oy,
+            source: (typeof o.source === 'string' && o.source) || 'card',
             fromCard: true,
-            fromPill: Boolean(opts && opts.fromPill),
-            fromChest: Boolean(opts && opts.fromChest),
+            fromPill: Boolean(o.fromPill),
+            fromChest: Boolean(o.fromChest),
             workArea,
             viewport,
             timestamp: performance.now(),
           });
+        },
+        isAllItemsCollected() {
+          return lastUnlockAllCollected;
         },
         consumePetStatus(cost = null) {
           if (!bridge || typeof bridge.consumePetStatus !== 'function') return;
@@ -2546,20 +2741,34 @@
             )
           ).catch(() => {});
         },
-        unlockRandomItem() {
+        unlockRandomItem(opts = null) {
           if (!bridge || typeof bridge.unlockRandomItem !== 'function') return;
+          const o = opts && typeof opts === 'object' ? opts : {};
           Promise.resolve(bridge.unlockRandomItem())
             .then((res) => {
               if (isDestroyed || fluteMode.isSpared()) return;
+              lastUnlockAllCollected = Boolean(res && res.ok && res.allCollected);
               if (res && res.ok && res.unlocked && res.item) {
                 showItemUnlockBanner(res.item, { nowMs: performance.now(), durationMs: 3600 });
                 if (cardPool) {
                   cardPool.spawnParticles('star_shower', currentPet.x, currentPet.y - 24, 18);
                 }
               } else if (res && res.ok && res.allCollected) {
-                // 已全图鉴（res.allCollected === true）：仅播金色星光，严禁弹羊皮纸或发任何兜底奖励
                 if (cardPool) {
                   cardPool.spawnParticles('star_shower', currentPet.x, currentPet.y - 24, 20);
+                }
+                // 仅逆位 XVII - 星星？（onAllCollected: 'lucky_rain'）在全图鉴时补落幸运硬币；正位 XVII - 星星保持零兜底
+                if (o.onAllCollected === 'lucky_rain' && coinPool) {
+                  coinPool.spawnCoin({
+                    kind: 'lucky',
+                    originX: currentPet.x + (Number.isFinite(o.offsetX) ? o.offsetX : 0),
+                    originY: currentPet.y + (Number.isFinite(o.offsetY) ? o.offsetY : 0),
+                    source: 'card_stars_rev_all_collected',
+                    fromCard: true,
+                    workArea,
+                    viewport,
+                    timestamp: performance.now(),
+                  });
                 }
               }
             })
@@ -4425,6 +4634,7 @@
         if (specialDropPool) specialDropPool.clear();
         if (companionPool) companionPool.clear();
         if (bombPool) bombPool.clear();
+        clearActiveChestLootTimers();
         resetTransientCardEffects({ cancelBombs: true, clearBanners: true, restoreFlightOrigin: false });
         resetTransientPillEffects({ cancelBombs: true, clearBanners: true, clearCompanions: true, clearSpecialDrops: true, clearSpawnedPills: true });
         passThrough.forceThrough({ reason: 'flute-collapse', notifyMain: true });
@@ -4507,6 +4717,23 @@
           if (payload.isBombKnockback || payload.fromCard || payload.fromPill || payload.fromChest || payload.isReminder) {
             suppressNormalCoinForCurrentAction = true;
           } else {
+            // 仅正常/手动触发的 slam / spin / bounce 在起招结算时扣除饱腹 -3、活力 -3（衍生招式严格零消耗）
+            if (bridge && typeof bridge.consumePetStatus === 'function') {
+              const skillCost =
+                ns.economy && typeof ns.economy.computeSkillStatusCost === 'function'
+                  ? ns.economy.computeSkillStatusCost(payload.to, payload)
+                  : { fullness: 3, vitality: 3, mood: 0 };
+              if (skillCost.fullness > 0 || skillCost.vitality > 0 || skillCost.mood > 0) {
+                Promise.resolve(
+                  bridge.consumePetStatus({
+                    fullness: skillCost.fullness,
+                    vitality: skillCost.vitality,
+                    mood: skillCost.mood,
+                    reason: `skill_${payload.to}`,
+                  })
+                ).catch(() => {});
+              }
+            }
             const rollRes = triggerV102ActionRoll(payload.to, {
               timestamp: ts,
               isBombKnockback: Boolean(payload.isBombKnockback),
@@ -4547,6 +4774,7 @@
         if (specialDropPool) specialDropPool.clear();
         if (companionPool) companionPool.clear();
         if (bombPool) bombPool.clear();
+        clearActiveChestLootTimers();
         resetTransientCardEffects({ cancelBombs: true, clearBanners: true, restoreFlightOrigin: false });
         resetTransientPillEffects({ cancelBombs: true, clearBanners: true, clearCompanions: true, clearSpecialDrops: true, clearSpawnedPills: true });
         passThrough.forceThrough({ reason: 'app-quit', notifyMain: true });
@@ -4647,6 +4875,9 @@
             if (!payload || typeof payload !== 'object') return;
             if (payload.economy && typeof payload.economy === 'object') {
               economySnapshot = Object.assign({}, payload.economy);
+              if (typeof stateMachine.setCareStatus === 'function') {
+                stateMachine.setCareStatus(economySnapshot);
+              }
             }
             if (payload.pocket_codex && typeof payload.pocket_codex === 'object') {
               pocketCodex =
@@ -5479,6 +5710,7 @@
       if (specialDropPool) specialDropPool.clear();
       if (companionPool) companionPool.clear();
       if (bombPool) bombPool.clear();
+      clearActiveChestLootTimers();
       resetTransientCardEffects({ cancelBombs: true, clearBanners: true, restoreFlightOrigin: false });
       resetTransientPillEffects({ cancelBombs: true, clearBanners: true, clearCompanions: true, clearSpecialDrops: true, clearSpawnedPills: true, resetSessionCounters: true });
       debugHud.destroy();
@@ -5744,6 +5976,8 @@
     runRendererWatchdogTick,
     NULL_RESYNC_CLEANUP_COUNT,
     NULL_RESYNC_CLEANUP_MS,
+    CHEST_LOOT_STAGGER_MS,
+    scheduleChestLootSequence,
     startM1App: startApp,
     startApp,
   };

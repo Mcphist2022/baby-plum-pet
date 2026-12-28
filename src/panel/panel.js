@@ -505,7 +505,10 @@
     ctx.fillRect(4, 9, 1, 2);
   }
 
-  function drawHeartMeter(canvasEl, value, styleKey, uiHeartsImg) {
+  const STAT_LOW_WARNING_THRESHOLD = 30;
+  const STAT_WARNING_COLOR = '#ea580c';
+
+  function drawHeartMeter(canvasEl, value, styleKey, uiHeartsImg, options = null) {
     if (!canvasEl) return;
     const ctx = canvasEl.getContext('2d');
     if (!ctx) return;
@@ -514,9 +517,20 @@
 
     const style = HEART_CROPS[styleKey] || HEART_CROPS.red;
     const safeVal = Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0));
+    const isWarn =
+      options && typeof options.warning === 'boolean'
+        ? options.warning
+        : safeVal < STAT_LOW_WARNING_THRESHOLD;
     const halfUnits = Math.round(safeVal / 10);
     const heartSize = Math.min(14, canvasEl.height);
     const stride = Math.max(14, Math.floor((canvasEl.width - heartSize) / 4));
+
+    if (isWarn) {
+      ctx.fillStyle = 'rgba(234, 88, 12, 0.22)';
+      ctx.fillRect(0, 0, canvasEl.width, canvasEl.height);
+      ctx.fillStyle = STAT_WARNING_COLOR;
+      ctx.fillRect(0, canvasEl.height - 2, canvasEl.width, 2);
+    }
 
     for (let i = 0; i < 5; i += 1) {
       const heartFill = Math.max(0, Math.min(2, halfUnits - i * 2));
@@ -526,7 +540,7 @@
         const crop = heartFill >= 2 ? style.full : heartFill === 1 ? style.half : style.empty;
         ctx.drawImage(uiHeartsImg, crop.x, crop.y, 16, 16, dx, dy, heartSize, heartSize);
       } else {
-        ctx.fillStyle = heartFill > 0 ? style.fallbackFull : style.fallbackEmpty;
+        ctx.fillStyle = isWarn && heartFill > 0 ? STAT_WARNING_COLOR : heartFill > 0 ? style.fallbackFull : style.fallbackEmpty;
         ctx.fillRect(dx + 2, dy + 2, heartFill === 1 ? 5 : 10, 9);
       }
     }
@@ -1549,24 +1563,38 @@
       });
       drawXpSketchBar(xpSketchCanvas, xpRatio);
 
-      drawHeartMeter(heartsVitalityCanvas, vitality, 'red', uiHeartsImg);
-      drawHeartMeter(heartsFullnessCanvas, fullness, 'coin', uiHeartsImg);
-      drawHeartMeter(heartsMoodCanvas, mood, 'blue', uiHeartsImg);
+      const vitWarn = vitality < STAT_LOW_WARNING_THRESHOLD;
+      const fulWarn = fullness < STAT_LOW_WARNING_THRESHOLD;
+      const moodWarn = mood < STAT_LOW_WARNING_THRESHOLD;
+
+      const syncWarnCol = (canvasEl, isWarn) => {
+        const col = canvasEl && typeof canvasEl.closest === 'function' ? canvasEl.closest('.heart-col') : null;
+        if (col && col.classList) {
+          col.classList.toggle('stat-warn', Boolean(isWarn));
+        }
+      };
+      syncWarnCol(heartsVitalityCanvas, vitWarn);
+      syncWarnCol(heartsFullnessCanvas, fulWarn);
+      syncWarnCol(heartsMoodCanvas, moodWarn);
+
+      drawHeartMeter(heartsVitalityCanvas, vitality, 'red', uiHeartsImg, { warning: vitWarn });
+      drawHeartMeter(heartsFullnessCanvas, fullness, 'coin', uiHeartsImg, { warning: fulWarn });
+      drawHeartMeter(heartsMoodCanvas, mood, 'blue', uiHeartsImg, { warning: moodWarn });
       paintBmText(bmValVitality, String(Math.round(vitality)), {
         scale: 0.58,
-        color: PANEL_INK.primary,
+        color: vitWarn ? STAT_WARNING_COLOR : PANEL_INK.primary,
         jitter: 'subtle',
         seed: 'val-vit',
       });
       paintBmText(bmValFullness, String(Math.round(fullness)), {
         scale: 0.58,
-        color: PANEL_INK.primary,
+        color: fulWarn ? STAT_WARNING_COLOR : PANEL_INK.primary,
         jitter: 'subtle',
         seed: 'val-ful',
       });
       paintBmText(bmValMood, String(Math.round(mood)), {
         scale: 0.58,
-        color: PANEL_INK.primary,
+        color: moodWarn ? STAT_WARNING_COLOR : PANEL_INK.primary,
         jitter: 'subtle',
         seed: 'val-mood',
       });

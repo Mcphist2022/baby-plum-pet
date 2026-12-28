@@ -629,8 +629,8 @@
       polarity: 'positive',
       sfx: 'thumbs_up',
       horseSfx: 'thumbs_up_amplified',
-      feedbackText: '原地炸出 3 只原版蓝蜘蛛四散乱爬 5 秒！',
-      action: { type: 'spawn_companion', companionKind: 'blue_spider', behavior: 'scatter', count: 3, durationMs: 5000 },
+      feedbackText: '原地炸出 3 只原版蓝苍蝇绕糖梅欢快飞舞 8 秒！',
+      action: { type: 'spawn_companion', companionKind: 'attack_fly', count: 3, durationMs: 8000 },
       particlePreset: 'stars',
     }),
     35: defEffect({
@@ -2104,22 +2104,21 @@
       return { ok: true, id: 33, handlerId: resolved.handlerId, scaleMultiplier: h ? 0.35 : 0.5, fromPill: true, isHorse: h, sfxPlayed: sfxLog };
     },
 
-    // #34 虫害！ (Infested!)：原地炸出 3 只原版蓝蜘蛛四散乱爬 5 秒后消失（大药丸 5 只 7 秒）
+    // #34 大量滋生！ (Infested!)：直接复用「好朋友一辈子」同款蓝苍蝇（attack_fly）绕糖梅欢快飞舞（大药丸 5 只 12 秒）
     34(resolved, ctx, sfxLog) {
       const h = Boolean(resolved.isHorse);
       emitStandardSfx(resolved, ctx, sfxLog);
       const count = h ? 5 : 3;
-      const dur = h ? 7000 : 5000;
+      const dur = h ? 12000 : 8000;
       const companions = [];
       for (let i = 0; i < count; i += 1) {
-        callIf(ctx, 'spawnCompanion', 'blue_spider', {
-          behavior: 'scatter',
+        callIf(ctx, 'spawnCompanion', 'attack_fly', {
           durationMs: dur,
-          angle: (Math.PI * 2 * i) / count + 0.3,
-          speed: h ? 145 : 115,
+          orbitAngle: (Math.PI * 2 * i) / count,
+          orbitRadius: h ? 76 : 64,
           fromPill: true,
         });
-        companions.push('blue_spider');
+        companions.push('attack_fly');
       }
       callIf(ctx, 'spawnParticles', 'stars', 14);
       return { ok: true, id: 34, handlerId: resolved.handlerId, spawnedCompanions: companions, fromPill: true, isHorse: h, sfxPlayed: sfxLog };

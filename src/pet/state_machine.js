@@ -575,6 +575,8 @@
       this._extraLiftPx = 0;
 
       // IDLE 桌面静置自主动作子层（约 5 分钟触发一次，0ms 可打断，不改变状态机状态与碰撞圆）
+      // Batch 7：三维状态阶梯联动（默认中性 50 保持历史单测基线，实机经 setCareStatus 实时同步活力/饱腹/心情）
+      this._careStatus = { vitality: 50, fullness: 50, mood: 50 };
       this._microExpression = null;
       this._lastIdleActionId = null;
       this._lastFeedHappyActionId = null;
@@ -618,6 +620,40 @@
 
     getTearMods() {
       return Object.assign({}, this._tearMods);
+    }
+
+    /**
+     * 同步三维养成状态（活力 / 饱腹 / 心情）以驱动待机冷却倍率与预警态微表情倾向：
+     *   - 活力 >= 80：自主待机/发招冷却缩短 15%（0.85×）
+     *   - 活力 < 30：自主动作间隔拉长 25%（1.25×），待机偶发犯困微表情（sleepy_chill）
+     *   - 饱腹 < 30：待机偶发馋嘴/委屈微表情（shy_pout）
+     */
+    setCareStatus(status) {
+      if (!status || typeof status !== 'object') return this.getCareStatus();
+      const clamp100 = (v, fb) =>
+        typeof v === 'number' && Number.isFinite(v) ? Math.min(100, Math.max(0, Math.round(v))) : fb;
+      const prevMult = this.getIdleCooldownMultiplier();
+      this._careStatus = {
+        vitality: clamp100(status.vitality, this._careStatus.vitality),
+        fullness: clamp100(status.fullness, this._careStatus.fullness),
+        mood: clamp100(status.mood, this._careStatus.mood),
+      };
+      const nextMult = this.getIdleCooldownMultiplier();
+      if (prevMult !== nextMult && Number.isFinite(this._microCooldownMs) && this._microCooldownMs > 0) {
+        this._microCooldownMs = Math.max(1000, Math.round((this._microCooldownMs / prevMult) * nextMult));
+      }
+      return this.getCareStatus();
+    }
+
+    getCareStatus() {
+      return Object.assign({}, this._careStatus);
+    }
+
+    getIdleCooldownMultiplier() {
+      const vit = this._careStatus && Number.isFinite(this._careStatus.vitality) ? this._careStatus.vitality : 50;
+      if (vit >= 80) return 0.85;
+      if (vit < 30) return 1.25;
+      return 1.0;
     }
 
     isSoyMilkActive() {
@@ -713,14 +749,34 @@
     _resetIdleActionCooldown() {
       const minMs = this._idleActions.wait_min_ms;
       const maxMs = this._idleActions.wait_max_ms;
-      this._microCooldownMs = minMs + this._rand01() * (maxMs - minMs);
+      const baseMs = minMs + this._rand01() * (maxMs - minMs);
+      this._microCooldownMs = Math.round(baseMs * this.getIdleCooldownMultiplier());
       return this._microCooldownMs;
     }
 
-    _pickIdleActionId(lastActionId = null) {
+    _pickIdleActionId(lastActionId = null, options = null) {
       const pool = this._idleActions.pool;
       if (!pool || pool.length === 0) return MICRO_EXPRESSION_IDS[0];
       if (pool.length === 1) return pool[0];
+
+      // 预警态（< 30）待机自主微表情倾向（仅待机自主触发使用，喂食/拖拽仍保持全池均匀抽样）
+      const useStatusBias = Boolean(options && options.applyStatusBias);
+      if (useStatusBias && this._careStatus) {
+        const lowVit = this._careStatus.vitality < 30 && pool.includes('sleepy_chill');
+        const lowFull = this._careStatus.fullness < 30 && pool.includes('shy_pout');
+        if (lowVit || lowFull) {
+          const roll = this._rand01();
+          if (lowVit && lowFull) {
+            if (roll < 0.35) return 'sleepy_chill';
+            if (roll < 0.7) return 'shy_pout';
+          } else if (lowVit && roll < 0.55) {
+            return 'sleepy_chill';
+          } else if (lowFull && roll < 0.55) {
+            return 'shy_pout';
+          }
+        }
+      }
+
       const candidates =
         typeof lastActionId === 'string' && lastActionId.length > 0
           ? pool.filter((id) => id !== lastActionId)
@@ -1090,6 +1146,7 @@
       const shootFrame = this._getShootFrame(animName, cfg.shoot_frame);
       const fromCard = Boolean(overrides && overrides.fromCard);
       const fromPill = Boolean(overrides && overrides.fromPill);
+      const fromChest = Boolean(overrides && overrides.fromChest);
       const suppressSfx = Boolean(overrides && overrides.suppressSfx);
       const isReminder = Boolean(overrides && overrides.isReminder);
 
@@ -1104,6 +1161,7 @@
         shotFired: false,
         fromCard,
         fromPill,
+        fromChest,
         isReminder,
         soyStreamActive: false,
         soyElapsedMs: 0,
@@ -1117,7 +1175,7 @@
       };
       this._facingFlipX = false;
       this._setAnimation(animName, 0);
-      this._transition('slam', timestamp, { fromCard, fromPill, isReminder });
+      this._transition('slam', timestamp, { fromCard, fromPill, fromChest, isReminder });
     }
 
     _startSpin(payload, timestamp, overrides = null) {
@@ -1212,6 +1270,7 @@
 
       const fromCard = Boolean(overrides && overrides.fromCard);
       const fromPill = Boolean(overrides && overrides.fromPill);
+      const fromChest = Boolean(overrides && overrides.fromChest);
       const suppressSfx = Boolean(overrides && overrides.suppressSfx);
       const isReminder = Boolean(overrides && overrides.isReminder);
 
@@ -1225,6 +1284,7 @@
         shootFrame,
         fromCard,
         fromPill,
+        fromChest,
         isReminder,
         spinDir,
         facingFlipX,
@@ -1254,7 +1314,7 @@
 
       this._facingFlipX = facingFlipX;
       this._setAnimation(animName, 0);
-      this._transition('spin', timestamp, { fromCard, fromPill, isReminder });
+      this._transition('spin', timestamp, { fromCard, fromPill, fromChest, isReminder });
     }
 
     _pickDiagonalLaunchVelocity(speed) {
@@ -1305,6 +1365,7 @@
       const isBombKnockback = Boolean(overrides && overrides.isBombKnockback);
       const fromCard = Boolean(overrides && overrides.fromCard);
       const fromPill = Boolean(overrides && overrides.fromPill);
+      const fromChest = Boolean(overrides && overrides.fromChest);
       const suppressSfx = Boolean(overrides && overrides.suppressSfx);
       const isReminder = Boolean(overrides && overrides.isReminder);
 
@@ -1326,6 +1387,7 @@
         isBombKnockback,
         fromCard,
         fromPill,
+        fromChest,
         isReminder,
         endDurationTicks: this._getAnimDurationTicks(cfg.anm2_end),
         x: startPos.x,
@@ -1341,6 +1403,7 @@
         isBombKnockback,
         fromCard,
         fromPill,
+        fromChest,
         isReminder,
       });
     }
@@ -1930,7 +1993,7 @@
           } else {
             this._microCooldownMs -= safeDtMs;
             if (this._microCooldownMs <= 0) {
-              const actionId = this._pickIdleActionId(this._lastIdleActionId);
+              const actionId = this._pickIdleActionId(this._lastIdleActionId, { applyStatusBias: true });
               this._lastIdleActionId = actionId;
               const durationMs =
                 this._idleActions.duration_min_ms +
@@ -2182,6 +2245,7 @@
         !runtime.isBombKnockback &&
         !runtime.fromCard &&
         !runtime.fromPill &&
+        !runtime.fromChest &&
         !runtime.isReminder
       ) {
         runtime.coinDropsCount += 1;

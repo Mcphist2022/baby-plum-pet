@@ -398,8 +398,17 @@
       }
       const count = Math.min(this._maxSmokes, positiveInt(spec.count, 14));
       const baseDuration = positiveNumber(spec.durationMs, 650);
+      const customColors =
+        Array.isArray(spec.colors) && spec.colors.length > 0
+          ? spec.colors.filter((c) => typeof c === 'string' && c.trim().length > 0)
+          : null;
       const customColor = typeof spec.color === 'string' && spec.color.trim().length > 0 ? spec.color.trim() : null;
-      const palette = customColor ? [customColor] : ['#f8fafc', '#e2e8f0', '#cbd5e1', '#94a3b8'];
+      const palette =
+        customColors && customColors.length > 0
+          ? customColors
+          : customColor
+            ? [customColor]
+            : ['#f8fafc', '#e2e8f0', '#cbd5e1', '#94a3b8'];
       let spawned = 0;
 
       for (let k = 0; k < count; k += 1) {
@@ -721,7 +730,10 @@
       targetSlot.color = typeof spec.color === 'string' && spec.color.length > 0 ? spec.color : '#a20a0c';
       targetSlot.colorTheme = normalizeColorTheme(spec.colorTheme);
       targetSlot.ageMs = 0;
-      targetSlot.fadeMs = positiveNumber(spec.fadeMs, this._config.water_stain.fade_ms);
+      targetSlot.fadeMs = positiveNumber(
+        Number.isFinite(spec.fadeMs) ? spec.fadeMs : spec.durationMs,
+        this._config.water_stain.fade_ms
+      );
       targetSlot.alpha = 1;
       targetSlot.seed = (this._stainSeq * 1.618034) % (Math.PI * 2);
 

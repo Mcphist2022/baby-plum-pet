@@ -338,6 +338,9 @@ let startupFluteConsumed = false;
 let autoStartDelayTimer = null;
 let reminderTimer = null;
 let reminderScheduler = null;
+let onlineCareDecayTimer = null;
+let onlineCareDecayCarry = { fullness: 0, vitality: 0, mood: 0 };
+let lastOnlineCareDecayTs = 0;
 let displayListenerAttached = false;
 let powerListenersAttached = false;
 let rendererRecoveryTimestamps = [];
@@ -4054,6 +4057,90 @@ function startReminderScheduler() {
   }, remindersCore.HOURLY_CHECK_INTERVAL_MS);
 }
 
+/**
+ * 执行一次在线状态时间衰减结算（每 5 分钟一次，-12 饱腹 / -10 活力 / -8 心情 每小时，最低至 0，同步双窗）。
+ */
+function runOnlineCareDecayTickInMain(deps = null) {
+  const opts = deps && typeof deps === 'object' ? deps : {};
+  const ecoCfg = getEconomyConfig();
+  const normalizedCfg = economyCore.normalizeEconomyConfig(ecoCfg);
+  const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+  const elapsedMs =
+    Number.isFinite(opts.elapsedMs) && opts.elapsedMs > 0
+      ? opts.elapsedMs
+      : lastOnlineCareDecayTs > 0 && nowMs > lastOnlineCareDecayTs
+        ? nowMs - lastOnlineCareDecayTs
+        : normalizedCfg.online_decay_interval_ms;
+  const carry = opts.carry && typeof opts.carry === 'object' ? opts.carry : onlineCareDecayCarry;
+  const cfg = opts.config ? sanitizeBusinessConfig(opts.config) : latestConfigCache || loadUserConfig();
+
+  const nextEconomy = economyCore.applyOnlineDecay(cfg.economy, nowMs, ecoCfg, {
+    elapsedMs,
+    carry,
+  });
+  if (!opts.dryRun) {
+    lastOnlineCareDecayTs = nowMs;
+  }
+
+  const changed =
+    nextEconomy.vitality !== cfg.economy.vitality ||
+    nextEconomy.fullness !== cfg.economy.fullness ||
+    nextEconomy.mood !== cfg.economy.mood;
+
+  if (opts.dryRun) {
+    return {
+      ok: true,
+      changed,
+      elapsedMs,
+      economy: economyCore.buildEconomyView(nextEconomy, nowMs, ecoCfg),
+    };
+  }
+
+  if (changed) {
+    persistEconomyLedger(nextEconomy);
+    broadcastEconomyAndPanel({
+      ok: true,
+      reason: 'online_care_decay',
+      skipCareNotice: true,
+    });
+  }
+
+  return {
+    ok: true,
+    changed,
+    elapsedMs,
+    economy: economyCore.buildEconomyView(nextEconomy, nowMs, ecoCfg),
+  };
+}
+
+function stopOnlineCareDecayScheduler() {
+  if (onlineCareDecayTimer !== null) {
+    clearInterval(onlineCareDecayTimer);
+    onlineCareDecayTimer = null;
+  }
+  onlineCareDecayCarry = { fullness: 0, vitality: 0, mood: 0 };
+  lastOnlineCareDecayTs = 0;
+}
+
+function startOnlineCareDecayScheduler() {
+  if (onlineCareDecayTimer !== null || isQuitting) return;
+  const normalizedCfg = economyCore.normalizeEconomyConfig(getEconomyConfig());
+  const intervalMs = normalizedCfg.online_decay_interval_ms || economyCore.ONLINE_DECAY_INTERVAL_MS || 300000;
+  onlineCareDecayCarry = { fullness: 0, vitality: 0, mood: 0 };
+  lastOnlineCareDecayTs = Date.now();
+  onlineCareDecayTimer = setInterval(() => {
+    if (isQuitting) {
+      stopOnlineCareDecayScheduler();
+      return;
+    }
+    try {
+      runOnlineCareDecayTickInMain();
+    } catch (_error) {
+      /* 单次在线衰减异常静默隔离 */
+    }
+  }, intervalMs);
+}
+
 // ======================== 独立多标签暗色控制面板（方案 A） ========================
 
 function getDefaultUpdateState() {
@@ -7542,6 +7629,7 @@ function cleanupResources() {
   stopParchmentOutsideClickMonitor();
   clearPanelBlurRecheckTimer();
   stopReminderScheduler();
+  stopOnlineCareDecayScheduler();
   stopDshLoopbackServer();
   stopDevTriggerHttpServer();
   if (autoStartDelayTimer !== null) {
@@ -7656,6 +7744,7 @@ function prepareForUpdateQuitAndInstall(deps = null) {
   stopParchmentOutsideClickMonitor();
   clearPanelBlurRecheckTimer();
   stopReminderScheduler();
+  stopOnlineCareDecayScheduler();
   stopDshLoopbackServer();
   stopDevTriggerHttpServer();
   if (autoStartDelayTimer !== null) {
@@ -7835,6 +7924,7 @@ bootstrapSingleInstance({
       registerGlobalHotkeys();
       startDevTriggerHttpServer();
       startReminderScheduler();
+      startOnlineCareDecayScheduler();
       ensureUpdateService().scheduleStartupCheck();
 
       // 崩溃/断电恢复检查：若上次素材导入中途异常遗留恢复日志且游戏未运行，自动安全补清新增临时文件
@@ -8023,6 +8113,9 @@ module.exports = {
   handleSpendBasementKeyInMain,
   handleCareFeedDropInMain,
   handleConsumePetStatusInMain,
+  runOnlineCareDecayTickInMain,
+  startOnlineCareDecayScheduler,
+  stopOnlineCareDecayScheduler,
   bootstrapSingleInstance,
   sanitizeDisabledInteractiveIds,
   sanitizeBusinessConfig,

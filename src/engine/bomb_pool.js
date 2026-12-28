@@ -28,6 +28,7 @@
   const MAX_STEP_DT_MS = 50;
   const BOMB_FPS = 30;
   const MAX_BOMBS = 1;
+  const MAX_CARD_BOMBS = 3;
   const MAX_EXPLOSIONS = 4;
   const MAX_CRATERS = 6;
   const BOMB_FUSE_MS = 2600;
@@ -44,6 +45,7 @@
 
   const BOMB_DEFAULTS = Object.freeze({
     maxBombs: MAX_BOMBS,
+    maxCardBombs: MAX_CARD_BOMBS,
     fuseMs: BOMB_FUSE_MS,
     chaseSpeedPxS: BOMB_CHASE_SPEED_PX_S,
     turnRatePerSec: BOMB_TURN_RATE_PER_SEC,
@@ -178,8 +180,8 @@
           ? options.blastBaseRadiusPx
           : BOMB_BLAST_BASE_RADIUS_PX;
 
-      this._bombs = new Array(MAX_BOMBS);
-      for (let i = 0; i < MAX_BOMBS; i += 1) this._bombs[i] = createBombSlot();
+      this._bombs = new Array(MAX_CARD_BOMBS);
+      for (let i = 0; i < MAX_CARD_BOMBS; i += 1) this._bombs[i] = createBombSlot();
 
       this._explosions = new Array(MAX_EXPLOSIONS);
       for (let i = 0; i < MAX_EXPLOSIONS; i += 1) this._explosions[i] = createExplosionSlot();
@@ -201,7 +203,7 @@
 
     _syncActiveBombCount() {
       let count = 0;
-      for (let i = 0; i < MAX_BOMBS; i += 1) {
+      for (let i = 0; i < this._bombs.length; i += 1) {
         if (this._bombs[i].active) count += 1;
       }
       this._activeBombCount = count;
@@ -233,17 +235,23 @@
     }
 
     /**
-     * 生成一颗红笑脸超级即爆炸弹（同屏严格 <= 1，防打扰守卫或缺失扩展素材时静默跳过）。
+     * 生成一颗红笑脸超级即爆炸弹（自然掉落同屏严格 <= 1，塔罗牌 XVI-塔 fromCard 支持同屏最多 3 颗；防打扰守卫或缺失扩展素材时静默跳过）。
      */
     spawnBomb(spec) {
       if (!spec || typeof spec !== 'object') return null;
       if (spec.guardBlocked === true) return null;
       if (spec.assetsAvailable === false) return null;
-      if (this._syncActiveBombCount() >= MAX_BOMBS) return null;
+      const requestedMax =
+        spec.fromCard === true
+          ? Number.isSafeInteger(spec.maxActive) && spec.maxActive >= 1
+            ? Math.min(MAX_CARD_BOMBS, spec.maxActive)
+            : MAX_CARD_BOMBS
+          : MAX_BOMBS;
+      if (this._syncActiveBombCount() >= requestedMax) return null;
       if (!Number.isFinite(spec.originX) || !Number.isFinite(spec.originY)) return null;
 
       let slot = null;
-      for (let i = 0; i < MAX_BOMBS; i += 1) {
+      for (let i = 0; i < this._bombs.length; i += 1) {
         if (!this._bombs[i].active) {
           slot = this._bombs[i];
           break;
@@ -301,7 +309,7 @@
      */
     cancelActiveBombs() {
       let cancelled = 0;
-      for (let i = 0; i < MAX_BOMBS; i += 1) {
+      for (let i = 0; i < this._bombs.length; i += 1) {
         if (this._bombs[i].active) {
           resetBombSlot(this._bombs[i]);
           cancelled += 1;
@@ -439,7 +447,7 @@
         const cursorPos = context && context.cursorPos;
         const hasCursor = Boolean(cursorPos && Number.isFinite(cursorPos.x) && Number.isFinite(cursorPos.y));
 
-        for (let i = 0; i < MAX_BOMBS; i += 1) {
+        for (let i = 0; i < this._bombs.length; i += 1) {
           const b = this._bombs[i];
           if (!b.active) continue;
 
