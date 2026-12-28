@@ -161,6 +161,7 @@
       pickupCrop: null,
       hudCrop: null,
       source: '',
+      fromChest: false,
       phase: 'appear', // 'appear' | 'idle' | 'hop' | 'collect'
       startX: 0,
       startY: 0,
@@ -200,6 +201,7 @@
     slot.pickupCrop = null;
     slot.hudCrop = null;
     slot.source = '';
+    slot.fromChest = false;
     slot.phase = 'appear';
     slot.startX = 0;
     slot.startY = 0;
@@ -404,6 +406,7 @@
       targetSlot.pickupCrop = meta.pickupCrop;
       targetSlot.hudCrop = meta.hudCrop;
       targetSlot.source = typeof spec.source === 'string' ? spec.source : '';
+      targetSlot.fromChest = Boolean(spec.fromChest);
       targetSlot.phase = 'appear';
       targetSlot.startX = clampedStart.x;
       targetSlot.startY = clampedStart.y;
@@ -439,6 +442,7 @@
           x: targetSlot.targetX,
           y: targetSlot.targetY,
           source: targetSlot.source,
+          fromChest: targetSlot.fromChest,
           timestamp: Number.isFinite(spec.timestamp) ? spec.timestamp : this._now(),
         });
       }

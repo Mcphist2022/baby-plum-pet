@@ -1461,10 +1461,10 @@ test('Batch 1A P0-1: inspectActiveAssetsStatus 分级检测（none / extended / 
   assert.deepEqual(coreMissingStatus.core.missing, ['babyplum.png']);
   assert.deepEqual(coreMissingStatus.extended.missing, extendedFiles);
 
-  // 4. 默认清单导出校验：68 核心 + 55 扩展（含 3 个原版死亡音效 + 9 个地面拾取物资产）+ ALL_ACTIVE_FILES 兼容别名
+  // 4. 默认清单导出校验：68 核心 + 77 扩展（Batch 6A 含箱子 5 项 + 药丸伴随物 10 贴图/骨架 + 7 细分音效）+ ALL_ACTIVE_FILES 兼容别名
   assert.equal(manifest.CORE_REQUIRED_FILES.length, 68);
-  assert.equal(manifest.V102_EXTENDED_FILES.length, 55);
-  assert.equal(manifest.ALL_ACTIVE_FILES.length, 123);
+  assert.equal(manifest.V102_EXTENDED_FILES.length, 77);
+  assert.equal(manifest.ALL_ACTIVE_FILES.length, 145);
   assert.deepEqual(manifest.ALL_ACTIVE_FILES, manifest.REQUIRED_ACTIVE_FILES);
 });
 
@@ -1750,14 +1750,14 @@ test('Batch 1B-3: pocket_catalog.js 与老用户 68 核心降级（缺 v1.0.2 �
   const pocketCatalogCore = require('../src/core/pocket_catalog.js');
   const coreSet = new Set(manifest.CORE_REQUIRED_FILES);
 
-  // 老用户仅有 68 项核心资产，缺失全部 55 项 v1.0.2 扩展资产
+  // 老用户仅有 68 项核心资产，缺失全部 77 项 v1.0.2 扩展资产
   const status = manifest.inspectActiveAssetsStatus((rel) => (coreSet.has(rel) ? `/legacy/${rel}` : null));
   assert.equal(status.core.complete, true);
   assert.equal(status.core.total, 68);
   assert.equal(status.coreMissing, false);
   assert.equal(status.extendedMissing, true);
   assert.equal(status.missingTier, 'extended');
-  assert.equal(status.extended.missing.length, 55);
+  assert.equal(status.extended.missing.length, 77);
 
   // pocket_catalog 缺失或损坏时静默返回 null / ready:false，绝不抛错
   assert.equal(pocketCatalogCore.loadPocketCatalog({ rawAssetResolver: () => null }), null);

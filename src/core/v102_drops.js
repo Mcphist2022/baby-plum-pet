@@ -33,6 +33,13 @@
   const LUCK_MULTIPLIER_PER_POINT = 0.05;
   const GOLDEN_PENNY_DISAPPEAR_RATE = 0.08;
   const GOLDEN_PENNY_OFFLINE_MAX_COINS = 30;
+  const CHEST_NORMAL_RATE = 0.03;
+  const CHEST_GOLDEN_RATE = 0.01;
+  const CHEST_TOTAL_SHARE = 0.04;
+
+  function roundRate(v) {
+    return Math.round(v * 1e6) / 1e6;
+  }
 
   const SKILL_ACTIONS = Object.freeze(['slam', 'spin', 'bounce']);
   const IDLE_DROP_ACTIONS = Object.freeze(['idle_action']);
@@ -58,6 +65,7 @@
     'reminder',
     'card_effect',
     'pill_effect',
+    'chest_effect',
   ]);
 
   const SKILL_ACTION_SET = new Set(SKILL_ACTIONS);
@@ -69,18 +77,25 @@
     'card',
     'pill',
     'mega_troll_bomb',
+    'chest_normal',
+    'chest_golden',
   ]);
   const IDLE_WHEEL_ORDER = Object.freeze([
     'golden_penny',
     'lucky_penny',
     'card',
     'pill',
+    'chest_normal',
+    'chest_golden',
   ]);
+  // 喂食开心（happy）：无“只掉金币”兜底区间，严格保持原卡牌 50% / 药丸 50% 不变
   const HAPPY_WHEEL_SLOTS = Object.freeze([
     Object.freeze({ id: 'card', weight: 0.5 }),
     Object.freeze({ id: 'pill', weight: 0.5 }),
   ]);
 
+  // 招式与待机互斥轮盘：原有非金币特殊掉落 100% 保持原值不变；
+  // 新增普通箱子 3% + 金箱子 1%（共 4%）全部且仅从剩余“未命中 / 只掉金币”兜底区间扣除，总和严格 100%
   const DEFAULT_DROP_TABLE = Object.freeze({
     golden_penny: Object.freeze({
       id: 'golden_penny',
@@ -121,6 +136,22 @@
       baseRate: 0.1,
       luckAffected: false,
       maxActive: 1,
+    }),
+    chest_normal: Object.freeze({
+      id: 'chest_normal',
+      enabled: true,
+      scope: 'all_actions',
+      baseRate: CHEST_NORMAL_RATE, // 0.03 (3%)
+      luckAffected: false,
+      maxActive: 2,
+    }),
+    chest_golden: Object.freeze({
+      id: 'chest_golden',
+      enabled: true,
+      scope: 'all_actions',
+      baseRate: CHEST_GOLDEN_RATE, // 0.01 (1%)
+      luckAffected: false,
+      maxActive: 2,
     }),
   });
 
@@ -218,6 +249,142 @@
   }
 
   /**
+   * 计算完整互斥轮盘分布（含隐式 none 区间），保证全部权重总和严格为 1.0（100%）。
+   * @param {string} action
+   * @param {number} [dailyLuck=0]
+   * @param {object} [dropTable=DEFAULT_DROP_TABLE]
+   * @returns {{ action: string, slots: Array<{ kind: string, start: number, end: number, rate: number }>, noneRate: number, totalRate: number }}
+   */
+  function computeWheelDistribution(action, dailyLuck = 0, dropTable = DEFAULT_DROP_TABLE) {
+    const slots = buildActionWheelIntervals(action, dailyLuck, dropTable);
+    let used = 0;
+    for (let i = 0; i < slots.length; i += 1) {
+      used += slots[i].rate;
+    }
+    const clampedUsed = Math.min(1, Math.max(0, roundRate(used)));
+    const noneRate = roundRate(Math.max(0, 1 - clampedUsed));
+    return {
+      action,
+      slots,
+      noneRate,
+      totalRate: roundRate(clampedUsed + noneRate),
+    };
+  }
+
+  const CHEST_KIND_NORMALIZED = Object.freeze({
+    chest_normal: 'chest_normal',
+    normal: 'chest_normal',
+    chest_golden: 'chest_golden',
+    golden: 'chest_golden',
+    locked: 'chest_golden',
+  });
+
+  const CHEST_LOOT_TABLES = Object.freeze({
+    // 普通箱子单件权重（严格总和 100%）：硬币 35%、红心 22%、钥匙 15%、卡牌 10%、药丸 10%、魂心 8%
+    chest_normal: Object.freeze([
+      Object.freeze({ category: 'coin', kind: 'coin', weight: 0.35 }),
+      Object.freeze({ category: 'heart', kind: 'heart_red', weight: 0.22 }),
+      Object.freeze({ category: 'key', kind: 'key', weight: 0.15 }),
+      Object.freeze({ category: 'card', kind: 'card', weight: 0.1 }),
+      Object.freeze({ category: 'pill', kind: 'pill', weight: 0.1 }),
+      Object.freeze({ category: 'heart', kind: 'heart_soul', weight: 0.08 }),
+    ]),
+    // 金箱子单件权重（严格总和 100%）：硬币 25%、卡牌 20%、药丸 20%、钥匙 15%、红心 10%、魂心 10%
+    chest_golden: Object.freeze([
+      Object.freeze({ category: 'coin', kind: 'coin', weight: 0.25 }),
+      Object.freeze({ category: 'card', kind: 'card', weight: 0.2 }),
+      Object.freeze({ category: 'pill', kind: 'pill', weight: 0.2 }),
+      Object.freeze({ category: 'key', kind: 'key', weight: 0.15 }),
+      Object.freeze({ category: 'heart', kind: 'heart_red', weight: 0.1 }),
+      Object.freeze({ category: 'heart', kind: 'heart_soul', weight: 0.1 }),
+    ]),
+  });
+
+  function rollChestSingleDrop(chestKind, randFn) {
+    const table = CHEST_LOOT_TABLES[chestKind] || CHEST_LOOT_TABLES.chest_normal;
+    const r = Math.min(0.999999, Math.max(0, Number(randFn()) || 0));
+    let cursor = 0;
+    let picked = table[table.length - 1];
+    for (let i = 0; i < table.length; i += 1) {
+      cursor += table[i].weight;
+      if (r < cursor) {
+        picked = table[i];
+        break;
+      }
+    }
+    if (picked.category === 'coin') {
+      const sub = Math.min(0.999999, Math.max(0, Number(randFn()) || 0));
+      const coinKind =
+        chestKind === 'chest_golden'
+          ? sub < 0.1
+            ? 'dime'
+            : sub < 0.45
+              ? 'nickel'
+              : 'penny'
+          : sub < 0.18
+            ? 'nickel'
+            : 'penny';
+      return { category: 'coin', kind: coinKind, fromChest: true };
+    }
+    return {
+      category: picked.category,
+      kind: picked.kind,
+      fromChest: true,
+    };
+  }
+
+  /**
+   * 箱子掉落结算器（预留 hasMomsKey 扩展口，供后续「妈妈的钥匙」翻倍掉落数量）。
+   *   - 普通箱子：基础 1–3 件（25%/50%/25%），hasMomsKey 时翻倍上限 6 件（2–6 件）；
+   *   - 金箱子：基础 2–4 件（25%/50%/25%），hasMomsKey 时 ×2（4–8 件）；
+   *   - 全部产出物强制携带 fromChest: true，严防二次掉落套娃。
+   * @param {'chest_normal'|'chest_golden'|'normal'|'golden'|'locked'} kind
+   * @param {{ hasMomsKey?: boolean, random?: () => number }} [options]
+   */
+  function calcChestLoot(kind, options = null) {
+    const opts = options && typeof options === 'object' ? options : {};
+    const chestKind = CHEST_KIND_NORMALIZED[kind] || 'chest_normal';
+    const hasMomsKey = Boolean(opts.hasMomsKey);
+    const randFn = typeof opts.random === 'function' ? opts.random : Math.random;
+
+    const countRoll = Math.min(0.999999, Math.max(0, Number(randFn()) || 0));
+    const baseCount =
+      chestKind === 'chest_golden'
+        ? countRoll < 0.25
+          ? 2
+          : countRoll < 0.75
+            ? 3
+            : 4
+        : countRoll < 0.25
+          ? 1
+          : countRoll < 0.75
+            ? 2
+            : 3;
+
+    const lootMultiplier = hasMomsKey ? 2 : 1;
+    const maxCap = chestKind === 'chest_golden' ? 8 : 6;
+    const totalCount = hasMomsKey ? Math.min(maxCap, baseCount * 2) : baseCount;
+    const bonusCount = Math.max(0, totalCount - baseCount);
+
+    const drops = [];
+    for (let i = 0; i < totalCount; i += 1) {
+      drops.push(rollChestSingleDrop(chestKind, randFn));
+    }
+
+    return {
+      chestKind,
+      requiresKey: chestKind === 'chest_golden',
+      keyCost: chestKind === 'chest_golden' ? 1 : 0,
+      hasMomsKey,
+      baseCount,
+      bonusCount,
+      totalCount,
+      lootMultiplier,
+      drops,
+    };
+  }
+
+  /**
    * 模拟金硬币连续点击折算（每次 +1¢，随后 8% 概率消失 / 92% 继续，硬上限 30 枚）。
    * 用于关闭「桌面掉币」直接入账或热切关闭时清场结算。
    * @param {() => number} [randomFn=Math.random]
@@ -304,6 +471,7 @@
         (context.isBombKnockback === true ||
           context.fromCard === true ||
           context.fromPill === true ||
+          context.fromChest === true ||
           context.isReminder === true)
       ) {
         return {
@@ -415,6 +583,10 @@
     LUCK_MULTIPLIER_PER_POINT,
     GOLDEN_PENNY_DISAPPEAR_RATE,
     GOLDEN_PENNY_OFFLINE_MAX_COINS,
+    CHEST_NORMAL_RATE,
+    CHEST_GOLDEN_RATE,
+    CHEST_TOTAL_SHARE,
+    CHEST_LOOT_TABLES,
     SKILL_ACTIONS,
     IDLE_DROP_ACTIONS,
     HAPPY_DROP_ACTIONS,
@@ -429,6 +601,8 @@
     normalizeDropTable,
     computeDropRate,
     buildActionWheelIntervals,
+    computeWheelDistribution,
+    calcChestLoot,
     simulateGoldenPennyBurst,
     V102DropEngine,
   };

@@ -202,6 +202,7 @@
       collected: false,
       hovered: false,
       fromCard: false,
+      fromChest: false,
     };
   }
 
@@ -234,6 +235,7 @@
     slot.collected = false;
     slot.hovered = false;
     slot.fromCard = false;
+    slot.fromChest = false;
   }
 
   function createFloatSlot() {
@@ -617,6 +619,7 @@
       targetSlot.collected = false;
       targetSlot.hovered = false;
       targetSlot.fromCard = Boolean(spec.fromCard);
+      targetSlot.fromChest = Boolean(spec.fromChest);
 
       if (!reusedOldest) {
         this._activeCoinCount += 1;
@@ -630,6 +633,7 @@
           y: targetSlot.targetY,
           source: targetSlot.source,
           fromCard: targetSlot.fromCard,
+          fromChest: targetSlot.fromChest,
           timestamp: Number.isFinite(spec.timestamp) ? spec.timestamp : this._now(),
         });
       }

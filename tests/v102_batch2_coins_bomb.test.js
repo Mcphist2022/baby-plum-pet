@@ -227,7 +227,7 @@ test('Batch2-4: 统一掉落判定引擎（Batch 3 升级为全局单掉落互�
   assert.equal(v102Drops.computeLuckMultiplier(10), 1.5);
   assert.equal(v102Drops.computeLuckMultiplier(99), 1.5);
 
-  // 金硬币/幸运硬币/卡牌受幸运加成，红笑脸炸弹固定 10% 不受加成
+  // 金硬币/幸运硬币/卡牌受幸运加成（100% 保持原值不被稀释），红笑脸炸弹固定 10% 不受加成，箱子 3%/1% 仅从兜底区间扣除
   assert.ok(Math.abs(v102Drops.computeDropRate('golden_penny', 0) - 0.03) < 1e-9);
   assert.ok(Math.abs(v102Drops.computeDropRate('golden_penny', 10) - 0.045) < 1e-9);
   assert.ok(Math.abs(v102Drops.computeDropRate('lucky_penny', 0) - 0.05) < 1e-9);
@@ -236,6 +236,8 @@ test('Batch2-4: 统一掉落判定引擎（Batch 3 升级为全局单掉落互�
   assert.ok(Math.abs(v102Drops.computeDropRate('card', 10) - 0.075) < 1e-9);
   assert.ok(Math.abs(v102Drops.computeDropRate('mega_troll_bomb', 0) - 0.10) < 1e-9);
   assert.ok(Math.abs(v102Drops.computeDropRate('mega_troll_bomb', 10) - 0.10) < 1e-9);
+  assert.ok(Math.abs(v102Drops.computeDropRate('chest_normal', 0) - 0.03) < 1e-9);
+  assert.ok(Math.abs(v102Drops.computeDropRate('chest_golden', 0) - 0.01) < 1e-9);
 
   // Batch 3 卡牌开启、Batch 4B 药丸正式开启
   assert.equal(v102Drops.DEFAULT_DROP_TABLE.card.enabled, true);
@@ -647,9 +649,18 @@ test('Batch2.5-2: 全部 15 个 v102/sfx 槽位（含原版炸弹爆炸音 0/1 �
     'heart_red_pickup',
     'key_drop',
     'key_pickup',
+    'chest_drop',
+    'chest_open',
+    'pill_derp_0',
+    'pill_derp_1',
+    'pill_teleport_1',
+    'pill_teleport_2',
+    'pill_battery_charge',
+    'pill_powerup_spewer',
+    'pill_powerup_spewer_amp',
   ];
 
-  // 1. 清单 + 主进程 V102_SFX_SLOTS + 默认增益表全部 26 项零遗漏
+  // 1. 清单 + 主进程 V102_SFX_SLOTS + 默认增益表全部 35 项零遗漏
   const manifestSlots = isaacManifest.V102_SFX_ASSET_MAPPINGS.map((m) => m.slot);
   assert.deepEqual(manifestSlots, expected15);
   assert.deepEqual(Array.from(mainExports.V102_SFX_SLOTS), expected15);

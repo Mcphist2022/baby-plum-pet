@@ -723,16 +723,17 @@
       displayName: CARD_DISPLAY_NAMES[62],
       flipSfx: 'card_flip_dark',
       sfx: 'card_unholy',
-      feedbackText: '委屈掉血泊 · 顶出星光奖励 1 钥匙',
+      feedbackText: '消耗糖梅状态 · 随机点亮 1 件未收集道具',
       reward: null,
       aura: null,
       filter: null,
       action: Object.freeze({
         type: 'the_lovers_rev',
-        specialDropKind: 'key',
+        statusCost: Object.freeze({ vitality: 15, fullness: 15, mood: 10 }),
+        unlocksItem: true,
         fromCard: true,
       }),
-      particlePreset: 'stars',
+      particlePreset: 'star_shower',
     }),
     63: Object.freeze({
       id: 63,
@@ -763,7 +764,7 @@
       displayName: CARD_DISPLAY_NAMES[64],
       flipSfx: 'card_flip_dark',
       sfx: 'card_holy',
-      feedbackText: '金色闪烁光环 · 连续叮当蹦出金光硬币',
+      feedbackText: '在糖梅周围生成 2–4 个原版金箱子',
       reward: null,
       aura: 'golden_shimmer',
       filter: null,
@@ -771,7 +772,9 @@
         type: 'justice_rev',
         aura: 'golden_shimmer',
         durationMs: 4000,
-        burstCount: 3,
+        chestKind: 'chest_golden',
+        minChests: 2,
+        maxChests: 4,
         fromCard: true,
       }),
       particlePreset: 'star_shower',
@@ -1641,18 +1644,25 @@
       return { ok: true, cardId: 61, key: 'the_hierophant_rev', fromCard: true, aura: null };
     },
 
-    // 62: VI - 恋人？（委屈掉血泊 -> 头上顶出像素星光 -> 奖励 1 把地下室钥匙）
+    // 62: VI - 恋人？（消耗糖梅状态换取 1 件未收集道具；解锁播报统一对齐 XVII - 星星，全图鉴仅播金色星光）
     62(ctx) {
+      const statusCost = { vitality: 15, fullness: 15, mood: 10, reason: 'card_lovers_rev' };
       callIf(ctx, 'triggerExpression', 'shy_pout', 1600);
       callIf(ctx, 'spawnBloodStain');
-      scheduleStep(ctx, 450, () => {
-        callIf(ctx, 'spawnParticles', 'star_shower', 16, { offsetY: -32 });
-        const spawned = callIf(ctx, 'spawnSpecialDrop', 'key', { fromCard: true });
-        if (spawned === false) {
-          callIf(ctx, 'grantFallbackKey', 1);
-        }
+      callIf(ctx, 'consumePetStatus', statusCost);
+      scheduleStep(ctx, 420, () => {
+        callIf(ctx, 'spawnParticles', 'star_shower', 18, { offsetY: -32 });
+        callIf(ctx, 'unlockRandomItem');
       });
-      return { ok: true, cardId: 62, key: 'the_lovers_rev', fromCard: true, aura: null };
+      return {
+        ok: true,
+        cardId: 62,
+        key: 'the_lovers_rev',
+        fromCard: true,
+        aura: null,
+        statusCost: { vitality: 15, fullness: 15, mood: 10 },
+        unlocksItem: true,
+      };
     },
 
     // 63: VII - 战车？（灰白石像滤镜原地定身 4 秒 + 豆奶高频连发红泪弹朝鼠标狂射，到期解冻）
@@ -1678,17 +1688,27 @@
       return { ok: true, cardId: 63, key: 'the_chariot_rev', fromCard: true, aura: null };
     },
 
-    // 64: VIII - 正义？（原地连续叮当蹦出 3 枚金光粒子 + 少量硬币 + 金色闪烁光环）
+    // 64: VIII - 正义？（在糖梅周围生成 2–4 个原版金箱子，携带 fromCard: true）
     64(ctx) {
+      const rand = ctx && typeof ctx.random === 'function' ? ctx.random : Math.random;
+      const r = Number(rand());
+      const safeR = Number.isFinite(r) ? Math.min(0.999999, Math.max(0, r)) : 0.5;
+      const chestCount = 2 + Math.floor(safeR * 3); // 2, 3, or 4
       callIf(ctx, 'applyTempEffect', { aura: 'golden_shimmer', auraDurationMs: 4000 });
-      for (let i = 0; i < 3; i += 1) {
-        scheduleStep(ctx, i * 320, () => {
-          callIf(ctx, 'playSfx', 'penny_drop', { volumeScale: 0.9 });
-          callIf(ctx, 'spawnParticles', 'star_shower', 10);
-          callIf(ctx, 'spawnCoin', 'penny', { fromCard: true, source: 'card_justice_rev' });
-        });
-      }
-      return { ok: true, cardId: 64, key: 'justice_rev', fromCard: true, aura: 'golden_shimmer' };
+      callIf(ctx, 'spawnParticles', 'star_shower', 16);
+      callIf(ctx, 'spawnChests', 'chest_golden', chestCount, {
+        fromCard: true,
+        source: 'card_justice_rev',
+      });
+      return {
+        ok: true,
+        cardId: 64,
+        key: 'justice_rev',
+        fromCard: true,
+        aura: 'golden_shimmer',
+        chestKind: 'chest_golden',
+        chestCount,
+      };
     },
 
     // 65: IX - 隐者？（收银机清场：有闲置硬币吸干入账，无硬币则掏出 2 枚硬币）

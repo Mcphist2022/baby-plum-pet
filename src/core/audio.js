@@ -78,6 +78,17 @@
     heart_soul_pickup: 0.92,
     key_drop: 1.0,
     key_pickup: 1.0,
+    chest_drop: 1.15,
+    chest_open: 1.0,
+    pill_derp_0: 1.0,
+    pill_derp_1: 1.0,
+    pill_derp: 1.0,
+    pill_teleport_1: 0.95,
+    pill_teleport_2: 0.95,
+    pill_teleport: 0.95,
+    pill_battery_charge: 0.95,
+    pill_powerup_spewer: 0.95,
+    pill_powerup_spewer_amp: 0.9,
   });
 
   /**
@@ -94,6 +105,8 @@
    */
   const DEFAULT_SLOT_VARIANTS = Object.freeze({
     defeat: Object.freeze(['defeat_0', 'defeat_2']),
+    pill_derp: Object.freeze(['pill_derp_0', 'pill_derp_1']),
+    pill_teleport: Object.freeze(['pill_teleport_1', 'pill_teleport_2']),
   });
 
   /**
@@ -120,6 +133,17 @@
     heart_soul_pickup: Object.freeze(['card_holy', 'powerup_1', 'paper_in']),
     key_drop: Object.freeze(['penny_drop']),
     key_pickup: Object.freeze(['penny_pickup', 'powerup_1']),
+    chest_drop: Object.freeze(['penny_drop', 'key_drop']),
+    chest_open: Object.freeze(['unlock', 'powerup_1']),
+    pill_derp_0: Object.freeze(['pill_derp_1', 'beep']),
+    pill_derp_1: Object.freeze(['pill_derp_0', 'beep']),
+    pill_derp: Object.freeze(['pill_derp_0', 'pill_derp_1', 'beep']),
+    pill_teleport_1: Object.freeze(['pill_teleport_2', 'smoke_01']),
+    pill_teleport_2: Object.freeze(['pill_teleport_1', 'smoke_01']),
+    pill_teleport: Object.freeze(['pill_teleport_1', 'pill_teleport_2', 'smoke_01']),
+    pill_battery_charge: Object.freeze(['powerup_1', 'thumbs_up']),
+    pill_powerup_spewer: Object.freeze(['powerup_1', 'thumbs_up']),
+    pill_powerup_spewer_amp: Object.freeze(['pill_powerup_spewer', 'powerup_1', 'thumbs_up_amplified']),
   });
 
   function normalizeSfxVolume(value, fallback = DEFAULT_SFX_VOLUME) {
@@ -349,14 +373,24 @@
 
       const tasks = [];
       for (const [name, entry] of Object.entries(sfxBundle)) {
-        if (!name || !entry || typeof entry !== 'object') continue;
+        if (!name) continue;
+        // 热重载若某槽位变为空，清理旧缓存避免残留失效状态
+        if (!entry || typeof entry !== 'object') {
+          this._cache.delete(name);
+          this._decodedBuffers.delete(name);
+          this._rawBuffers.delete(name);
+          this._files.delete(name);
+          continue;
+        }
         if (typeof entry.url === 'string' && entry.url.length > 0) {
           this.register(name, entry.url);
         }
         if (entry.dataBase64) {
           const ab = toArrayBuffer(entry.dataBase64);
           if (ab && ab.byteLength > 0) {
+            // 热导入覆盖同名路径时强制失效旧缓存与旧解码缓冲，确保立刻使用新导入的 .wav
             this._cache.delete(name);
+            this._decodedBuffers.delete(name);
             this._rawBuffers.set(name, ab);
             tasks.push(
               this._decodeBufferSafe(name, ab).then((ok) => {

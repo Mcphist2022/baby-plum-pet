@@ -195,7 +195,7 @@ test('Batch3-1: 全局单掉落互斥轮盘（拖拽零掉落、招式/待机互
   assert.equal(probe(0.22, 'idle_action').drop, null);
   assert.equal(probe(0.10, 'idle_action').drop, 'card');
 
-  // 5. 喂食开心（happy）：100% 专属 50% 卡牌 / 50% 药丸（绝不掉硬币/炸弹；药丸占位不吞并成 100% 卡牌）
+  // 5. 喂食开心（happy）：无兜底区间，严格保持原 50% 卡牌 / 50% 药丸不变
   const happyCard = probe(0.499, 'happy', { dailyLuck: 10 });
   assert.equal(happyCard.drop, 'card');
   assert.equal(happyCard.suppressNormalCoin, true);

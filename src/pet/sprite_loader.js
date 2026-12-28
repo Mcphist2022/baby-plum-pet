@@ -1165,6 +1165,12 @@
         pillPickup: null,
         pickupHeart: null,
         pickupKey: null,
+        pickupChests: null,
+        flyOrbitalSheet: null,
+        gridPoopSheet: null,
+        poopSpawnSheet: null,
+        spiderSheet: null,
+        attackFlySheet: null,
         starFlash: null,
         uiHearts: null,
         hudPickups: null,
@@ -1247,6 +1253,15 @@
         heart_soul: parseSafe(xmls.pickupHeartSoul),
         key: parseSafe(xmls.pickupKey),
       };
+      this.companionAnm2 = {
+        chest_normal: parseSafe(xmls.chestNormal),
+        chest_golden: parseSafe(xmls.chestGolden),
+        pickup_bomb: parseSafe(xmls.pickupBomb),
+        fly_orbital: parseSafe(xmls.flyOrbital),
+        grid_poop: parseSafe(xmls.gridPoop),
+        blue_spider: parseSafe(xmls.blueSpider),
+        attack_fly: parseSafe(xmls.attackFly),
+      };
 
       const keys = [
         'babyplum',
@@ -1275,6 +1290,12 @@
         'pillPickup',
         'pickupHeart',
         'pickupKey',
+        'pickupChests',
+        'flyOrbitalSheet',
+        'gridPoopSheet',
+        'poopSpawnSheet',
+        'spiderSheet',
+        'attackFlySheet',
         'starFlash',
         'uiHearts',
         'hudPickups',
@@ -1453,6 +1474,29 @@
       );
     }
 
+    hasChestAssets() {
+      return Boolean(
+        this.companionAnm2 &&
+          this.companionAnm2.chest_normal &&
+          this.companionAnm2.chest_golden &&
+          this.images.pickupChests
+      );
+    }
+
+    hasCompanionAssets() {
+      return Boolean(
+        this.companionAnm2 &&
+          this.companionAnm2.fly_orbital &&
+          this.companionAnm2.grid_poop &&
+          this.companionAnm2.blue_spider &&
+          this.companionAnm2.attack_fly &&
+          this.images.flyOrbitalSheet &&
+          this.images.gridPoopSheet &&
+          this.images.spiderSheet &&
+          this.images.attackFlySheet
+      );
+    }
+
     /**
      * 采样糖梅宝宝原版 Boss 动画帧（向后兼容 M3/M4）。
      */
@@ -1553,6 +1597,17 @@
           key: this.images.pickupKey,
         },
         pickupAnm2: this.pickupAnm2,
+        companionImages: {
+          pickupChests: this.images.pickupChests,
+          bombPickup: this.images.bombPickup,
+          bombSpark: this.images.bombSpark,
+          flyOrbitalSheet: this.images.flyOrbitalSheet,
+          gridPoopSheet: this.images.gridPoopSheet,
+          poopSpawnSheet: this.images.poopSpawnSheet,
+          spiderSheet: this.images.spiderSheet,
+          attackFlySheet: this.images.attackFlySheet,
+        },
+        companionAnm2: this.companionAnm2,
         starFlashImage: this.images.starFlash,
         uiHeartsImage: this.images.uiHearts,
         hudPickupsImage: this.images.hudPickups,

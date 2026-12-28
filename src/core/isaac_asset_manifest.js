@@ -601,6 +601,75 @@ const V102_DIRECT_ASSET_MAPPINGS = Object.freeze([
     category: 'v102_pickups',
     sources: ['resources/gfx/items/pick ups/pickup_003_key.png'],
   },
+
+  // 6. 普通箱子 & 金箱子（锁箱）原版 .anm2 与共享精灵表（v1.0.2 Batch 6A，经 filelist.txt 精确核真：锁箱含空格 005.060_locked chest.anm2）
+  {
+    targetRel: 'v102/chests/005.050_chest.anm2',
+    category: 'v102_chests',
+    sources: ['resources/gfx/005.050_chest.anm2'],
+  },
+  {
+    targetRel: 'v102/chests/005.060_locked chest.anm2',
+    category: 'v102_chests',
+    sources: ['resources/gfx/005.060_locked chest.anm2'],
+  },
+  {
+    targetRel: 'v102/chests/pickup_005_chests.png',
+    category: 'v102_chests',
+    sources: ['resources/gfx/items/pick ups/pickup_005_chests.png'],
+  },
+
+  // 7. 药丸伴随物贴图与骨架动画（10 个，严格按 docs/PILL_EFFECTS_DESIGN_V102.md 一节与 filelist.txt 精确登记）
+  {
+    targetRel: 'v102/bombs/004.000_bomb.anm2',
+    category: 'v102_companions',
+    sources: ['resources/gfx/004.000_bomb.anm2'],
+  },
+  {
+    targetRel: 'v102/companions/003.033_fly orbital.anm2',
+    category: 'v102_companions',
+    sources: ['resources/gfx/003.033_fly orbital.anm2'],
+  },
+  {
+    targetRel: 'v102/companions/familiar_orbitals_04_haloofflies.png',
+    category: 'v102_companions',
+    sources: ['resources/gfx/familiar/familiar_orbitals_04_haloofflies.png'],
+  },
+  {
+    targetRel: 'v102/companions/grid_poop.anm2',
+    category: 'v102_companions',
+    sources: ['resources/gfx/grid/grid_poop.anm2'],
+  },
+  {
+    targetRel: 'v102/companions/grid_poop_1.png',
+    category: 'v102_companions',
+    sources: ['resources/gfx/grid/grid_poop_1.png'],
+  },
+  {
+    targetRel: 'v102/companions/effect_poopspawn.png',
+    category: 'v102_companions',
+    sources: ['resources/gfx/effects/effect_poopspawn.png'],
+  },
+  {
+    targetRel: 'v102/companions/003.073_blue spider.anm2',
+    category: 'v102_companions',
+    sources: ['resources/gfx/003.073_blue spider.anm2'],
+  },
+  {
+    targetRel: 'v102/companions/monster_080_spider.png',
+    category: 'v102_companions',
+    sources: ['resources/gfx/monsters/classic/monster_080_spider.png'],
+  },
+  {
+    targetRel: 'v102/companions/003.043_attack fly.anm2',
+    category: 'v102_companions',
+    sources: ['resources/gfx/003.043_attack fly.anm2'],
+  },
+  {
+    targetRel: 'v102/companions/familiar_other_06_attackflies.png',
+    category: 'v102_companions',
+    sources: ['resources/gfx/familiar/familiar_other_06_attackflies.png'],
+  },
 ]);
 
 /**
@@ -738,6 +807,53 @@ const V102_SFX_ASSET_MAPPINGS = Object.freeze([
     slot: 'key_pickup',
     targetRel: 'v102/sfx/key_pickup.wav',
     sources: ['resources/sfx/feedback/key pickup guantlet 4.wav'],
+  },
+  // 普通箱子 & 金箱子原版音效（开锁音 unlock 复用核心槽位 rooms/sfx/unlock.wav，零磁盘重复）
+  {
+    slot: 'chest_drop',
+    targetRel: 'v102/sfx/chest_drop.wav',
+    sources: ['resources/sfx/feedback/chest drop 1.wav'],
+  },
+  {
+    slot: 'chest_open',
+    targetRel: 'v102/sfx/chest_open.wav',
+    sources: ['resources/sfx/feedback/chest open 1.wav'],
+  },
+  // 药丸细分原版音效（7 个，标准 Repentance 全兼容，严禁引入 Rep+ 专属 undefined_teleport.wav）
+  {
+    slot: 'pill_derp_0',
+    targetRel: 'v102/sfx/pill_derp_0.wav',
+    sources: ['resources/sfx/player/derp 0.wav'],
+  },
+  {
+    slot: 'pill_derp_1',
+    targetRel: 'v102/sfx/pill_derp_1.wav',
+    sources: ['resources/sfx/player/derp 1.wav'],
+  },
+  {
+    slot: 'pill_teleport_1',
+    targetRel: 'v102/sfx/pill_teleport_1.wav',
+    sources: ['resources/sfx/feedback/hell portal.wav'],
+  },
+  {
+    slot: 'pill_teleport_2',
+    targetRel: 'v102/sfx/pill_teleport_2.wav',
+    sources: ['resources/sfx/feedback/hell portal 2.wav'],
+  },
+  {
+    slot: 'pill_battery_charge',
+    targetRel: 'v102/sfx/pill_battery_charge.wav',
+    sources: ['resources/sfx/feedback/battery charge.wav'],
+  },
+  {
+    slot: 'pill_powerup_spewer',
+    targetRel: 'v102/sfx/pill_powerup_spewer.wav',
+    sources: ['resources/sfx/feedback/power up spewer.wav'],
+  },
+  {
+    slot: 'pill_powerup_spewer_amp',
+    targetRel: 'v102/sfx/pill_powerup_spewer_amp.wav',
+    sources: ['resources/sfx/power up spewer amplified.wav'],
   },
 ]);
 

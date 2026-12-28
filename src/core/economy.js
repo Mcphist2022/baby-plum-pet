@@ -815,6 +815,46 @@
     };
   }
 
+  /**
+   * 消耗糖梅状态值（活力 / 饱食度 / 心情，供逆位「VI - 恋人？」等以状态换道具效果使用）。
+   * 各字段单次扣减严格夹紧在 [0, 50]，结果安全夹紧在 [stat_min, stat_max]，绝不为负。
+   */
+  function applyStatusCost(economy, cost = null, nowMs = Date.now(), rawConfig = null) {
+    const cfg = normalizeEconomyConfig(rawConfig);
+    const cur = resetDailyLuckIfNeeded(economy, nowMs, cfg);
+    const c = cost && typeof cost === 'object' ? cost : {};
+    const clampCost = (v) => {
+      const n = Number(v);
+      if (!Number.isFinite(n) || n <= 0) return 0;
+      return Math.min(50, Math.round(n));
+    };
+    const vitCost = clampCost(c.vitality);
+    const fullCost = clampCost(c.fullness);
+    const moodCost = clampCost(c.mood);
+    const safeNow = Number.isFinite(nowMs) ? Math.floor(nowMs) : Date.now();
+    const nextVitality = clampStat(cur.vitality - vitCost, cfg.stat_min, cfg.stat_max);
+    const nextFullness = clampStat(cur.fullness - fullCost, cfg.stat_min, cfg.stat_max);
+    const nextMood = clampStat(cur.mood - moodCost, cfg.stat_min, cfg.stat_max);
+    const nextEconomy = sanitizeEconomyState(
+      Object.assign({}, cur, {
+        vitality: nextVitality,
+        fullness: nextFullness,
+        mood: nextMood,
+        last_care_ts: safeNow,
+      }),
+      cfg
+    );
+    return {
+      ok: true,
+      costApplied: {
+        vitality: Math.max(0, cur.vitality - nextEconomy.vitality),
+        fullness: Math.max(0, cur.fullness - nextEconomy.fullness),
+        mood: Math.max(0, cur.mood - nextEconomy.mood),
+      },
+      economy: nextEconomy,
+    };
+  }
+
   function buildEconomyView(economy, nowMs = Date.now(), rawConfig = null) {
     const cfg = normalizeEconomyConfig(rawConfig);
     const e = resetDailyLuckIfNeeded(economy, nowMs, cfg);
@@ -867,6 +907,7 @@
     performDailyCheckin,
     applyCareSupply,
     applyFreeCareSupply,
+    applyStatusCost,
     addCoins,
     addLuckyPennyReward,
     spendCoins,

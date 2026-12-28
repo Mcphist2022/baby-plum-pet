@@ -152,6 +152,7 @@
       descriptionZh: '',
       crop: null,
       source: '',
+      fromChest: false,
       phase: 'appear', // 'appear' | 'idle' | 'collect'
       startX: 0,
       startY: 0,
@@ -185,6 +186,7 @@
     slot.descriptionZh = '';
     slot.crop = null;
     slot.source = '';
+    slot.fromChest = false;
     slot.phase = 'appear';
     slot.startX = 0;
     slot.startY = 0;
@@ -351,6 +353,7 @@
       targetSlot.descriptionZh = typeof card.description_zh === 'string' ? card.description_zh : '';
       targetSlot.crop = card.crop ? Object.assign({}, card.crop) : null;
       targetSlot.source = typeof spec.source === 'string' ? spec.source : '';
+      targetSlot.fromChest = Boolean(spec.fromChest);
       targetSlot.phase = 'appear';
       targetSlot.startX = clampedStart.x;
       targetSlot.startY = clampedStart.y;
@@ -380,6 +383,7 @@
           x: targetSlot.targetX,
           y: targetSlot.targetY,
           source: targetSlot.source,
+          fromChest: targetSlot.fromChest,
           timestamp: Number.isFinite(spec.timestamp) ? spec.timestamp : this._now(),
         });
       }

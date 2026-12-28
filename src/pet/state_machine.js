@@ -897,6 +897,7 @@
           this._startHappy(ts, {
             fromCard: Boolean(payload && payload.fromCard),
             fromPill: Boolean(payload && payload.fromPill),
+            fromChest: Boolean(payload && payload.fromChest),
             suppressSfx: Boolean(payload && payload.suppressSfx),
           });
         }),
@@ -1010,6 +1011,9 @@
       if (meta && meta.fromPill === true) {
         payload.fromPill = true;
       }
+      if (meta && meta.fromChest === true) {
+        payload.fromChest = true;
+      }
       if (meta && meta.isReminder === true) {
         payload.isReminder = true;
       }
@@ -1048,6 +1052,7 @@
       const durationMs = this._idleActions.feed_happy_duration_ms;
       const fromCard = Boolean(overrides && overrides.fromCard);
       const fromPill = Boolean(overrides && overrides.fromPill);
+      const fromChest = Boolean(overrides && overrides.fromChest);
       const suppressSfx = Boolean(overrides && overrides.suppressSfx);
 
       this._introDescendActive = false;
@@ -1065,12 +1070,17 @@
         flipX,
         fromCard,
         fromPill,
+        fromChest,
       };
       this._setAnimation('Idle', 0);
       if (!suppressSfx) {
         this._emitAudio(this._idleActions.feed_happy_sfx, timestamp);
       }
-      this._transition('happy', timestamp, fromCard || fromPill ? { fromCard, fromPill } : null);
+      this._transition(
+        'happy',
+        timestamp,
+        fromCard || fromPill || fromChest ? { fromCard, fromPill, fromChest } : null
+      );
     }
 
     _startSlam(timestamp, overrides = null) {
@@ -1641,7 +1651,7 @@
 
       if (
         this._onSpawnCoin &&
-        !(runtime && (runtime.fromCard || runtime.fromPill || runtime.isReminder || runtime.isBombKnockback))
+        !(runtime && (runtime.fromCard || runtime.fromPill || runtime.fromChest || runtime.isReminder || runtime.isBombKnockback))
       ) {
         this._onSpawnCoin({
           source: 'slam',
@@ -2032,6 +2042,7 @@
           this._onSpawnCoin &&
           !runtime.fromCard &&
           !runtime.fromPill &&
+          !runtime.fromChest &&
           !runtime.isReminder &&
           !runtime.isBombKnockback
         ) {
@@ -2135,6 +2146,7 @@
           !runtime.isBombKnockback &&
           !runtime.fromCard &&
           !runtime.fromPill &&
+          !runtime.fromChest &&
           !runtime.isReminder
         ) {
           runtime.coinDropsCount += 1;

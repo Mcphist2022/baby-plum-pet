@@ -2488,6 +2488,178 @@
     }
 
     /**
+     * 层 4C-2B：可复用临时伴随物与箱子实体（普通/金箱子、环绕苍蝇、蓝蜘蛛实时染蓝、便便、炸弹变钥匙）。
+     */
+    _drawCompanions(companions, assets) {
+      if (!Array.isArray(companions) || companions.length === 0) return;
+      const ctx = this.ctx;
+      const compImgs = assets && assets.companionImages ? assets.companionImages : null;
+      const shadowImg = assets && isDrawableImage(assets.shadowImage) ? assets.shadowImage : null;
+
+      for (let i = 0; i < companions.length; i += 1) {
+        const c = companions[i];
+        if (!c || !c.active) continue;
+        if (c.blinkVisible === false) continue;
+        const alpha = Number.isFinite(c.alpha) ? Math.min(1, Math.max(0, c.alpha)) : 1;
+        if (alpha <= 0.01) continue;
+
+        const scale = Number.isFinite(c.scale) && c.scale > 0 ? c.scale : 2;
+        const hoverScale = Number.isFinite(c.hoverScale) && c.hoverScale > 0 ? c.hoverScale : 1;
+        const hoverOffsetY = Number.isFinite(c.hoverOffsetY) ? c.hoverOffsetY : 0;
+        const shakeX = Number.isFinite(c.shakeOffsetX) ? c.shakeOffsetX : 0;
+        const effScale = scale * hoverScale;
+        const drawX = Math.round((Number.isFinite(c.x) ? c.x : 0) + shakeX);
+        const drawY = Math.round((Number.isFinite(c.y) ? c.y : 0) + hoverOffsetY);
+
+        ctx.save();
+        ctx.imageSmoothingEnabled = false;
+        ctx.globalAlpha = alpha;
+
+        // 1. 普通箱子 & 金箱子
+        if (c.kind === 'chest_normal' || c.kind === 'chest_golden') {
+          const isGolden = c.kind === 'chest_golden';
+          const isOpened = c.phase === 'opening' || c.phase === 'opened';
+          const chestSheet = compImgs && isDrawableImage(compImgs.pickupChests) ? compImgs.pickupChests : null;
+
+          // 地面柔影
+          if (shadowImg && typeof ctx.drawImage === 'function') {
+            ctx.save();
+            ctx.globalAlpha = alpha * 0.42;
+            ctx.drawImage(shadowImg, 0, 0, 120, 48, drawX - 24, drawY - 4, 48, 16);
+            ctx.restore();
+          }
+
+          let appearLiftY = 0;
+          let openSquashX = 1;
+          let openSquashY = 1;
+          if (c.phase === 'appear') {
+            const dropTick = Number.isFinite(c.dropSoundTick) && c.dropSoundTick > 0 ? c.dropSoundTick : 10;
+            const p = Math.min(1, Math.max(0, (Number(c.animTick) || 0) / dropTick));
+            appearLiftY = -Math.round((1 - p) * (1 - p) * 28);
+          } else if (c.phase === 'opening') {
+            const openTicks = Number.isFinite(c.openTicks) && c.openTicks > 0 ? c.openTicks : 20;
+            const op = Math.min(1, Math.max(0, (Number(c.animTick) || 0) / openTicks));
+            const pulse = Math.sin(op * Math.PI);
+            openSquashX = 1 + pulse * 0.14;
+            openSquashY = 1 - pulse * 0.1;
+          }
+
+          ctx.translate(drawX, drawY + appearLiftY);
+          const drawW = Math.round(32 * effScale * openSquashX);
+          const drawH = Math.round(32 * effScale * openSquashY);
+
+          if (chestSheet && typeof ctx.drawImage === 'function') {
+            const sx = isOpened ? 32 : 0;
+            const sy = isGolden ? 80 : 48;
+            ctx.drawImage(chestSheet, sx, sy, 32, 32, -Math.round(drawW / 2), -drawH + 8, drawW, drawH);
+          } else {
+            // 68 核心降级像素箱子（视觉中心同样严格对齐 y - 24）
+            ctx.fillStyle = isGolden ? '#eab308' : '#a16207';
+            ctx.fillRect(-20, -40, 40, 32);
+            ctx.strokeStyle = '#2b2420';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(-20, -40, 40, 32);
+            ctx.fillStyle = isGolden ? '#fef08a' : '#d4a373';
+            ctx.fillRect(-5, -27, 10, 8);
+          }
+          ctx.restore();
+          continue;
+        }
+
+        // 2. 漂亮苍蝇 / 友好蓝苍蝇
+        if (c.kind === 'fly_orbital' || c.kind === 'attack_fly') {
+          const isAttack = c.kind === 'attack_fly';
+          const sheet =
+            compImgs && isDrawableImage(isAttack ? compImgs.attackFlySheet : compImgs.flyOrbitalSheet)
+              ? isAttack
+                ? compImgs.attackFlySheet
+                : compImgs.flyOrbitalSheet
+              : null;
+          const frameIdx = Math.floor(Number(c.animTick) || 0) % 2;
+          const dw = Math.round(32 * effScale);
+          const dh = Math.round(32 * effScale);
+          ctx.translate(drawX, drawY);
+          if (sheet && typeof ctx.drawImage === 'function') {
+            ctx.drawImage(sheet, frameIdx * 32, 0, 32, 32, -Math.round(dw / 2), -Math.round(dh * 0.75), dw, dh);
+          } else {
+            ctx.fillStyle = isAttack ? '#38bdf8' : '#1e293b';
+            ctx.fillRect(-5, -5, 10, 10);
+          }
+          ctx.restore();
+          continue;
+        }
+
+        // 3. 友好蓝蜘蛛（按 003.073_blue spider.anm2 实时染蓝 monster_080_spider.png）
+        if (c.kind === 'blue_spider') {
+          const sheet = compImgs && isDrawableImage(compImgs.spiderSheet) ? compImgs.spiderSheet : null;
+          const frameIdx = Math.floor(Number(c.animTick) || 0) % 5;
+          const dw = Math.round(32 * effScale);
+          const dh = Math.round(16 * effScale);
+          ctx.translate(drawX, drawY);
+          if (sheet && typeof ctx.drawImage === 'function') {
+            ctx.save();
+            // 实时染蓝：先以蓝色色相滤镜绘制黑蜘蛛主体，再轻叠蓝色高光
+            if ('filter' in ctx) {
+              ctx.filter = 'sepia(1) saturate(5) hue-rotate(185deg) brightness(1.18)';
+            }
+            ctx.drawImage(sheet, frameIdx * 32, 0, 32, 16, -Math.round(dw / 2), -dh, dw, dh);
+            ctx.restore();
+          } else {
+            ctx.fillStyle = '#3b82f6';
+            ctx.fillRect(-8, -6, 16, 8);
+          }
+          ctx.restore();
+          continue;
+        }
+
+        // 4. 标准棕色便便（Appear 配 effect_poopspawn.png，完整态 State5=(128,0,32,32)）
+        if (c.kind === 'poop') {
+          const poopSheet = compImgs && isDrawableImage(compImgs.gridPoopSheet) ? compImgs.gridPoopSheet : null;
+          const spawnSheet = compImgs && isDrawableImage(compImgs.poopSpawnSheet) ? compImgs.poopSpawnSheet : null;
+          const dw = Math.round(32 * effScale);
+          const dh = Math.round(32 * effScale);
+          ctx.translate(drawX, drawY);
+          if (poopSheet && typeof ctx.drawImage === 'function') {
+            ctx.drawImage(poopSheet, 128, 0, 32, 32, -Math.round(dw / 2), -dh + 8, dw, dh);
+          } else {
+            ctx.fillStyle = '#78350f';
+            ctx.fillRect(-10, -14, 20, 14);
+          }
+          if (c.phase === 'appear' && spawnSheet && typeof ctx.drawImage === 'function') {
+            const pFrame = Math.min(7, Math.floor(((Number(c.animTick) || 0) / 20) * 8));
+            const sx = (pFrame % 4) * 64;
+            const sy = Math.floor(pFrame / 4) * 64;
+            ctx.drawImage(spawnSheet, sx, sy, 64, 64, -32, -48, 64, 64);
+          }
+          ctx.restore();
+          continue;
+        }
+
+        // 5. 炸弹变钥匙（004.000_bomb.anm2 虚晃脉冲）
+        if (c.kind === 'bomb_to_key') {
+          const bombSheet =
+            (compImgs && isDrawableImage(compImgs.bombPickup) && compImgs.bombPickup) ||
+            (assets && assets.bombImages && isDrawableImage(assets.bombImages.pickup) && assets.bombImages.pickup) ||
+            null;
+          const pulse = 1 + Math.sin((Number(c.ageMs) || 0) * 0.025) * 0.12;
+          const dw = Math.round(32 * effScale * pulse);
+          const dh = Math.round(32 * effScale * pulse);
+          ctx.translate(drawX, drawY);
+          if (bombSheet && typeof ctx.drawImage === 'function') {
+            ctx.drawImage(bombSheet, 0, 0, 32, 32, -Math.round(dw / 2), -Math.round(dh * 0.78), dw, dh);
+          } else {
+            ctx.fillStyle = '#334155';
+            ctx.fillRect(-12, -16, 24, 20);
+          }
+          ctx.restore();
+          continue;
+        }
+
+        ctx.restore();
+      }
+    }
+
+    /**
      * 层 4C-3：吞服药丸后的以撒风格紧凑单行羊皮纸横幅（[药丸 HUD 图标] [官中药丸效果名] + 首次纯红「新！」）。
      */
     _drawPillBanner(banner, pet, viewport, workArea, assets) {
@@ -3469,6 +3641,9 @@
       }
       if (frame.specialDrops && Array.isArray(frame.specialDrops)) {
         this._drawSpecialDrops(frame.specialDrops, assets);
+      }
+      if (frame.companions && Array.isArray(frame.companions)) {
+        this._drawCompanions(frame.companions, assets);
       }
       if (frame.fx && frame.fx.bombs) {
         this._drawBombs(frame.fx.bombs, assets);

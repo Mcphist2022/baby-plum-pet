@@ -179,6 +179,7 @@
       source: '',
       fromCard: true,
       fromPill: false,
+      fromChest: false,
       phase: 'appear', // 'appear' | 'idle' | 'collect'
       animName: 'Appear', // 'Appear' | 'Idle' | 'Collect'
       animTick: 0,
@@ -221,6 +222,7 @@
     slot.source = '';
     slot.fromCard = true;
     slot.fromPill = false;
+    slot.fromChest = false;
     slot.phase = 'appear';
     slot.animName = 'Appear';
     slot.animTick = 0;
@@ -327,8 +329,10 @@
 
       const hasExplicitPill = spec.fromPill === true;
       const hasExplicitCard = spec.fromCard === true;
+      const hasExplicitChest = spec.fromChest === true;
       const fromPill = hasExplicitPill;
-      const fromCard = hasExplicitCard || (!hasExplicitPill && spec.fromCard !== false);
+      const fromChest = hasExplicitChest;
+      const fromCard = hasExplicitCard || (!hasExplicitPill && !hasExplicitChest && spec.fromCard !== false);
 
       resetDropSlot(targetSlot);
       this._seq += 1;
@@ -349,6 +353,7 @@
       targetSlot.source = typeof spec.source === 'string' ? spec.source : '';
       targetSlot.fromCard = fromCard;
       targetSlot.fromPill = fromPill;
+      targetSlot.fromChest = fromChest;
       targetSlot.phase = 'appear';
       targetSlot.animName = 'Appear';
       targetSlot.animTick = 0;
@@ -385,6 +390,7 @@
           source: targetSlot.source,
           fromCard: targetSlot.fromCard,
           fromPill: targetSlot.fromPill,
+          fromChest: targetSlot.fromChest,
           timestamp: Number.isFinite(spec.timestamp) ? spec.timestamp : this._now(),
         });
       }
@@ -486,6 +492,7 @@
         source: slot.source,
         fromCard: slot.fromCard,
         fromPill: slot.fromPill,
+        fromChest: slot.fromChest,
         fromSpecialDrop: true,
         timestamp: ts,
       };

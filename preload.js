@@ -64,7 +64,9 @@ const CHANNELS = Object.freeze({
   BASEMENT_CLOSE_DICE: 'baby-plum:basement-close-dice',
   BASEMENT_QUERY_COLLECTION: 'baby-plum:basement-query-collection',
   BASEMENT_GRANT_KEY: 'baby-plum:basement-grant-key',
+  BASEMENT_SPEND_KEY: 'baby-plum:basement-spend-key',
   CARE_FEED_DROP: 'baby-plum:care-feed-drop',
+  CARE_CONSUME_STATUS: 'baby-plum:care-consume-status',
   SET_AUTO_START: 'baby-plum:set-auto-start',
   GET_STARTUP_STATE: 'baby-plum:get-startup-state',
   MAIN_WINDOW_SHOWN: 'baby-plum:main-window-shown',
@@ -646,6 +648,42 @@ const babyPlumApi = Object.freeze({
       return Promise.resolve({ ok: false, reason: 'invalid_amount' });
     }
     return ipcRenderer.invoke(CHANNELS.BASEMENT_GRANT_KEY, { amount: rawAmount });
+  },
+
+  /**
+   * 桌面金箱子开启消耗地下室钥匙（默认 1 把，范围 1..3）。
+   */
+  spendBasementKey(payload = null) {
+    const rawAmount =
+      payload && typeof payload === 'object' && 'amount' in payload ? Number(payload.amount) : 1;
+    if (!Number.isSafeInteger(rawAmount) || rawAmount < 1 || rawAmount > 3) {
+      return Promise.resolve({ ok: false, reason: 'invalid_amount' });
+    }
+    const reason =
+      payload && typeof payload === 'object' && typeof payload.reason === 'string'
+        ? payload.reason.slice(0, 64)
+        : 'chest_golden';
+    return ipcRenderer.invoke(CHANNELS.BASEMENT_SPEND_KEY, { amount: rawAmount, reason });
+  },
+
+  /**
+   * 消耗宠物状态值（活力/饱食度/心情，供逆位 VI - 恋人？等以状态换道具效果使用）。
+   */
+  consumePetStatus(payload = null) {
+    if (!payload || typeof payload !== 'object') {
+      return Promise.resolve({ ok: false, reason: 'invalid_payload' });
+    }
+    const clampCost = (v) => {
+      const n = Number(v);
+      return Number.isFinite(n) && n > 0 ? Math.min(50, Math.round(n)) : 0;
+    };
+    const reason = typeof payload.reason === 'string' ? payload.reason.slice(0, 64) : 'consume_pet_status';
+    return ipcRenderer.invoke(CHANNELS.CARE_CONSUME_STATUS, {
+      vitality: clampCost(payload.vitality),
+      fullness: clampCost(payload.fullness),
+      mood: clampCost(payload.mood),
+      reason,
+    });
   },
 
   /**

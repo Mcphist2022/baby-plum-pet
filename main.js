@@ -138,7 +138,9 @@ const CHANNELS = Object.freeze({
   BASEMENT_CLOSE_DICE: 'baby-plum:basement-close-dice',
   BASEMENT_QUERY_COLLECTION: 'baby-plum:basement-query-collection',
   BASEMENT_GRANT_KEY: 'baby-plum:basement-grant-key',
+  BASEMENT_SPEND_KEY: 'baby-plum:basement-spend-key',
   CARE_FEED_DROP: 'baby-plum:care-feed-drop',
+  CARE_CONSUME_STATUS: 'baby-plum:care-consume-status',
   UPDATE_GET_STATE: 'baby-plum:update-get-state',
   UPDATE_CHECK: 'baby-plum:update-check',
   UPDATE_ACTION: 'baby-plum:update-action',
@@ -271,6 +273,15 @@ const V102_SFX_SLOTS = Object.freeze([
   'heart_red_pickup',
   'key_drop',
   'key_pickup',
+  'chest_drop',
+  'chest_open',
+  'pill_derp_0',
+  'pill_derp_1',
+  'pill_teleport_1',
+  'pill_teleport_2',
+  'pill_battery_charge',
+  'pill_powerup_spewer',
+  'pill_powerup_spewer_amp',
 ]);
 
 const agentQuotaService = new AgentQuotaService();
@@ -592,6 +603,13 @@ function loadAssetBundleOnce() {
       pickupHeartRed: readRawTextIfExists('v102/pickups/005.011_heart.anm2'),
       pickupHeartSoul: readRawTextIfExists('v102/pickups/005.013_heart (soul).anm2'),
       pickupKey: readRawTextIfExists('v102/pickups/005.031_key.anm2'),
+      chestNormal: readRawTextIfExists('v102/chests/005.050_chest.anm2'),
+      chestGolden: readRawTextIfExists('v102/chests/005.060_locked chest.anm2'),
+      pickupBomb: readRawTextIfExists('v102/bombs/004.000_bomb.anm2'),
+      flyOrbital: readRawTextIfExists('v102/companions/003.033_fly orbital.anm2'),
+      gridPoop: readRawTextIfExists('v102/companions/grid_poop.anm2'),
+      blueSpider: readRawTextIfExists('v102/companions/003.073_blue spider.anm2'),
+      attackFly: readRawTextIfExists('v102/companions/003.043_attack fly.anm2'),
       optionsMenu: readRawTextIfExists('ui_theme/main_menu/optionsmenu.anm2'),
     },
     images: {
@@ -624,6 +642,12 @@ function loadAssetBundleOnce() {
       pillPickup: rawImageUrlIfExists('v102/pocket/pickup_007_pill.png'),
       pickupHeart: rawImageUrlIfExists('v102/pickups/pickup_001_heart.png'),
       pickupKey: rawImageUrlIfExists('v102/pickups/pickup_003_key.png'),
+      pickupChests: rawImageUrlIfExists('v102/chests/pickup_005_chests.png'),
+      flyOrbitalSheet: rawImageUrlIfExists('v102/companions/familiar_orbitals_04_haloofflies.png'),
+      gridPoopSheet: rawImageUrlIfExists('v102/companions/grid_poop_1.png'),
+      poopSpawnSheet: rawImageUrlIfExists('v102/companions/effect_poopspawn.png'),
+      spiderSheet: rawImageUrlIfExists('v102/companions/monster_080_spider.png'),
+      attackFlySheet: rawImageUrlIfExists('v102/companions/familiar_other_06_attackflies.png'),
       uiHearts: rawImageUrlIfExists('ui_theme/hearts/ui_hearts.png'),
       hudPickups: rawImageUrlIfExists('ui_theme/paper/hudpickups.png'),
       uiEmptyScreen: menuEmptyScreenUrl,
@@ -1794,6 +1818,108 @@ function handleGrantBasementKeyInMain(payload = null, deps = null) {
     maxed: res.pocketAdded === 0,
     economy: economyCore.buildEconomyView(savedEco, nowMs, ecoCfg),
     basement: basementCore.buildBasementView(latestCfg.basement, catalog, { nowMs }),
+  };
+}
+
+/**
+ * 桌面金箱子开启消耗地下室钥匙（默认 1 把，合法范围 1..3）：不足时零写盘返回 insufficient_keys。
+ */
+function handleSpendBasementKeyInMain(payload = null, deps = null) {
+  const opts = deps && typeof deps === 'object' ? deps : {};
+  const rawAmount =
+    payload && typeof payload === 'object' && 'amount' in payload ? Number(payload.amount) : 1;
+  if (!Number.isSafeInteger(rawAmount) || rawAmount < 1 || rawAmount > 3) {
+    return { ok: false, reason: 'invalid_amount' };
+  }
+
+  const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+  const ecoCfg = getEconomyConfig();
+  const cfg = opts.config ? sanitizeBusinessConfig(opts.config) : latestConfigCache || loadUserConfig();
+  const res = economyCore.spendKeys(cfg.economy, rawAmount, { nowMs, config: ecoCfg });
+  const catalog = opts.catalog || loadItemCatalogOnce();
+  if (!res.ok) {
+    return {
+      ok: false,
+      reason: res.reason || 'insufficient_keys',
+      spent: 0,
+      required: rawAmount,
+      keys: res.keys,
+      economy: economyCore.buildEconomyView(cfg.economy, nowMs, ecoCfg),
+      basement: basementCore.buildBasementView(cfg.basement, catalog, { nowMs }),
+    };
+  }
+
+  if (opts.dryRun) {
+    return {
+      ok: true,
+      reason: 'spent',
+      spent: res.spent,
+      keys: res.economy.keys,
+      economy: economyCore.buildEconomyView(res.economy, nowMs, ecoCfg),
+      basement: basementCore.buildBasementView(cfg.basement, catalog, { nowMs }),
+    };
+  }
+
+  const savedEco = persistEconomyLedger(res.economy);
+  broadcastEconomyAndPanel({
+    ok: true,
+    reason: 'chest_golden_key_spent',
+    skipCareNotice: true,
+  });
+  const latestCfg = latestConfigCache || cfg;
+  return {
+    ok: true,
+    reason: 'spent',
+    spent: res.spent,
+    keys: savedEco.keys,
+    economy: economyCore.buildEconomyView(savedEco, nowMs, ecoCfg),
+    basement: basementCore.buildBasementView(latestCfg.basement, catalog, { nowMs }),
+  };
+}
+
+/**
+ * 逆位「VI - 恋人？」等消耗宠物状态值（活力 / 饱食度 / 心情，安全夹紧至 >= 0）并持久化广播。
+ */
+function handleConsumePetStatusInMain(payload = null, deps = null) {
+  if (!payload || typeof payload !== 'object') {
+    return { ok: false, reason: 'invalid_payload' };
+  }
+  const opts = deps && typeof deps === 'object' ? deps : {};
+  const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+  const ecoCfg = getEconomyConfig();
+  const cfg = opts.config ? sanitizeBusinessConfig(opts.config) : latestConfigCache || loadUserConfig();
+  const res = economyCore.applyStatusCost(
+    cfg.economy,
+    {
+      vitality: payload.vitality,
+      fullness: payload.fullness,
+      mood: payload.mood,
+    },
+    nowMs,
+    ecoCfg
+  );
+  if (!res.ok) {
+    return { ok: false, reason: 'consume_status_failed' };
+  }
+
+  if (opts.dryRun) {
+    return {
+      ok: true,
+      costApplied: res.costApplied,
+      economy: economyCore.buildEconomyView(res.economy, nowMs, ecoCfg),
+    };
+  }
+
+  const savedEco = persistEconomyLedger(res.economy);
+  broadcastEconomyAndPanel({
+    ok: true,
+    reason: typeof payload.reason === 'string' && payload.reason ? payload.reason : 'consume_pet_status',
+    skipCareNotice: true,
+  });
+  return {
+    ok: true,
+    costApplied: res.costApplied,
+    economy: economyCore.buildEconomyView(savedEco, nowMs, ecoCfg),
   };
 }
 
@@ -4039,6 +4165,7 @@ function reloadRuntimeAssetsAfterImport(options = {}) {
   const assetBundle = options && options.resolveOpts
     ? Object.assign({}, loadAssetBundleOnce(), { sfx: scanSfxBundleOnce(skills, resolveOpts) })
     : loadAssetBundleOnce();
+  cachedAssetBundle = assetBundle;
   const itemCatalog = loadItemCatalogOnce();
   const pocketCatalog = loadPocketCatalogOnce(options && options.resolveOpts ? resolveOpts : null);
   const bmFontBytes = loadBmFontBytesOnce();
@@ -5728,6 +5855,115 @@ function dispatchDevSpecialDropTrigger(rawKind, options = null) {
   return okRes;
 }
 
+const DEV_CHEST_KIND_MAP = Object.freeze({
+  normal: 'chest_normal',
+  chest_normal: 'chest_normal',
+  golden: 'chest_golden',
+  locked: 'chest_golden',
+  chest_golden: 'chest_golden',
+});
+
+/**
+ * 开发态箱子定向触发口（仅 !app.isPackaged && BABY_PLUM_ENABLE_DEV_TRIGGERS=1 放行）：
+ *   GET /dev/trigger?type=chest&kind=normal|golden
+ */
+function dispatchDevChestTrigger(rawKind, options = null) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const logFn = typeof opts.log === 'function' ? opts.log : console.log;
+  const source = typeof opts.source === 'string' && opts.source ? opts.source : 'http';
+  const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+
+  if (!isDevTriggersAllowed(opts)) {
+    const res = {
+      ok: false,
+      dispatched: false,
+      blocked: true,
+      type: 'chest',
+      reason: 'dev_triggers_disabled',
+      source,
+      statusCode: 403,
+      timestamp: nowMs,
+    };
+    logFn(`[dev-trigger] chest (${source}) BLOCKED: ${JSON.stringify(res)}`);
+    return res;
+  }
+
+  const normalizedInput = typeof rawKind === 'string' ? rawKind.trim().toLowerCase() : '';
+  const mappedKind = DEV_CHEST_KIND_MAP[normalizedInput] || '';
+  if (!mappedKind) {
+    const res = {
+      ok: false,
+      dispatched: false,
+      blocked: false,
+      type: 'chest',
+      kind: normalizedInput,
+      reason: 'invalid_chest_kind',
+      source,
+      statusCode: 400,
+      timestamp: nowMs,
+    };
+    logFn(`[dev-trigger] chest (${source}) INVALID: ${JSON.stringify(res)}`);
+    return res;
+  }
+
+  const targetWindow = 'mainWindow' in opts ? opts.mainWindow : mainWindow;
+  const quitting = 'isQuitting' in opts ? Boolean(opts.isQuitting) : isQuitting;
+  const spared = 'spared' in opts ? Boolean(opts.spared) : Boolean(latestPanelState && latestPanelState.spared);
+
+  if (quitting || !targetWindow || (typeof targetWindow.isDestroyed === 'function' && targetWindow.isDestroyed())) {
+    const res = {
+      ok: false,
+      dispatched: false,
+      blocked: true,
+      type: 'chest',
+      kind: mappedKind,
+      reason: 'window_unavailable',
+      source,
+      timestamp: nowMs,
+    };
+    logFn(`[dev-trigger] chest:${mappedKind} (${source}) BLOCKED: ${JSON.stringify(res)}`);
+    return res;
+  }
+
+  if (spared) {
+    const res = {
+      ok: false,
+      dispatched: false,
+      blocked: true,
+      type: 'chest',
+      kind: mappedKind,
+      reason: 'spared',
+      source,
+      timestamp: nowMs,
+    };
+    logFn(`[dev-trigger] chest:${mappedKind} (${source}) BLOCKED: ${JSON.stringify(res)}`);
+    return res;
+  }
+
+  const payload = {
+    kind: mappedKind,
+    bypassKindCap: true,
+    accelerator: source,
+    source,
+    timestamp: nowMs,
+  };
+  targetWindow.webContents.send(CHANNELS.DEV_TRIGGER, payload);
+
+  const okRes = {
+    ok: true,
+    dispatched: true,
+    blocked: false,
+    type: 'chest',
+    kind: mappedKind,
+    channel: CHANNELS.DEV_TRIGGER,
+    reason: 'dispatched',
+    source,
+    timestamp: nowMs,
+  };
+  logFn(`[dev-trigger] chest:${mappedKind} (${source}) OK: ${JSON.stringify(okRes)}`);
+  return okRes;
+}
+
 const DEV_CARD_SHOWCASE_DEFAULT_INTERVAL_MS = 5000;
 const DEV_CARD_SHOWCASE_MIN_INTERVAL_MS = 1000;
 const DEV_CARD_SHOWCASE_MAX_INTERVAL_MS = 30000;
@@ -6082,6 +6318,10 @@ function createDevTriggerHttpServer(deps = null) {
     typeof opts.dispatchSpecialDrop === 'function'
       ? opts.dispatchSpecialDrop
       : (kind) => dispatchDevSpecialDropTrigger(kind, Object.assign({ source: 'http' }, opts));
+  const dispatchChestFn =
+    typeof opts.dispatchChest === 'function'
+      ? opts.dispatchChest
+      : (kind) => dispatchDevChestTrigger(kind, Object.assign({ source: 'http' }, opts));
   const showcaseController = opts.showcaseController || devCardShowcaseController;
   const dispatchCardShowcaseFn =
     typeof opts.dispatchCardShowcase === 'function'
@@ -6134,6 +6374,9 @@ function createDevTriggerHttpServer(deps = null) {
     } else if (type === 'special_drop') {
       const kind = parsedUrl.searchParams.get('kind');
       result = dispatchSpecialDropFn(kind);
+    } else if (type === 'chest') {
+      const kind = parsedUrl.searchParams.get('kind');
+      result = dispatchChestFn(kind);
     } else if (type === 'card_showcase') {
       const intervalMs = parsedUrl.searchParams.get('intervalMs');
       const start = parsedUrl.searchParams.get('start');
@@ -6344,8 +6587,14 @@ function registerIpcHandlers() {
   ipcMain.handle(CHANNELS.BASEMENT_GRANT_KEY, (_event, payload) =>
     handleGrantBasementKeyInMain(payload)
   );
+  ipcMain.handle(CHANNELS.BASEMENT_SPEND_KEY, (_event, payload) =>
+    handleSpendBasementKeyInMain(payload)
+  );
   ipcMain.handle(CHANNELS.CARE_FEED_DROP, (_event, payload) =>
     handleCareFeedDropInMain(payload)
+  );
+  ipcMain.handle(CHANNELS.CARE_CONSUME_STATUS, (_event, payload) =>
+    handleConsumePetStatusInMain(payload)
   );
   ipcMain.on(CHANNELS.DEV_TRIGGER_RESULT, (_event, payload) => {
     if (!payload || typeof payload !== 'object') return;
@@ -7069,6 +7318,7 @@ module.exports = {
   resolveDevTarotCardId,
   dispatchDevCardTrigger,
   dispatchDevSpecialDropTrigger,
+  dispatchDevChestTrigger,
   createDevCardShowcaseController,
   dispatchDevCardShowcaseTrigger,
   dispatchDevCardShowcaseStop,
@@ -7096,7 +7346,9 @@ module.exports = {
   handleCollectPocketPillInMain,
   handleUnlockRandomItemInMain,
   handleGrantBasementKeyInMain,
+  handleSpendBasementKeyInMain,
   handleCareFeedDropInMain,
+  handleConsumePetStatusInMain,
   bootstrapSingleInstance,
   sanitizeDisabledInteractiveIds,
   sanitizeBusinessConfig,
