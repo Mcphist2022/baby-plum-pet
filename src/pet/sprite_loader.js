@@ -27,6 +27,7 @@
     root.BabyPlum.SpriteLoader = api.SpriteLoader;
     root.BabyPlum.parseAnm2Xml = api.parseAnm2Xml;
     root.BabyPlum.sampleAnm2Animation = api.sampleAnm2Animation;
+    root.BabyPlum.sampleAnm2Layers = api.sampleAnm2Layers;
     root.BabyPlum.sampleSkinFrameFromData = api.sampleSkinFrameFromData;
     root.BabyPlum.collectAnm2Triggers = api.collectAnm2Triggers;
     root.BabyPlum.DEFAULT_SKINS_MANIFEST = api.DEFAULT_SKINS_MANIFEST;
@@ -439,6 +440,20 @@
       }
     }
 
+    // Layer definitions (LayerId -> SpritesheetId)
+    const layerDefs = {};
+    const layerDefRegex = /<Layer\b([^>]*?)\/?\s*>/gi;
+    while ((m = layerDefRegex.exec(xmlText)) !== null) {
+      const a = parseAttributes(m[1]);
+      if (a.Id !== undefined) {
+        layerDefs[String(a.Id)] = Object.freeze({
+          id: toNum(a.Id, 0),
+          name: a.Name || '',
+          spritesheetId: a.SpritesheetId !== undefined ? String(a.SpritesheetId) : '0',
+        });
+      }
+    }
+
     // DefaultAnimation
     const animsTagMatch = /<Animations\b([^>]*)>/i.exec(xmlText);
     const animsAttrs = animsTagMatch ? parseAttributes(animsTagMatch[1]) : {};
@@ -531,6 +546,7 @@
       fps,
       defaultAnimation,
       spritesheets: Object.freeze(spritesheets),
+      layerDefs: Object.freeze(layerDefs),
       events: Object.freeze(events),
       animationNames: Object.freeze(animOrder),
       animations: Object.freeze(animations),
@@ -541,22 +557,10 @@
     return a + (b - a) * t;
   }
 
-  /**
-   * 按浮点 tick 采样指定动画主图层的当前渲染帧（支持 Delay > 1 停留与 Interpolated 线性插值）。
-   * @param {object} anm2Data
-   * @param {string} animName
-   * @param {number} tickFloat
-   * @returns {object | null}
-   */
-  function sampleAnm2Animation(anm2Data, animName, tickFloat) {
-    if (!anm2Data || !anm2Data.animations) return null;
-    const anim = anm2Data.animations[animName];
-    if (!anim || !anim.layers || anim.layers.length === 0) return null;
+  function sampleAnm2Layer(anim, layer, tickFloat) {
+    if (!anim || !layer || !layer.visible || !layer.frames || layer.frames.length === 0) return null;
 
-    const layer = anim.layers[0];
-    if (!layer.visible || layer.frames.length === 0) return null;
-
-    const total = Math.max(1, anim.durationTicks);
+    const total = Math.max(1, layer.totalTicks > 0 ? layer.totalTicks : anim.durationTicks);
     let tick = Number.isFinite(tickFloat) ? tickFloat : 0;
     if (anim.loop) {
       tick = ((tick % total) + total) % total;
@@ -576,7 +580,6 @@
     const cur = frames[idx];
     if (!cur.visible) return null;
 
-    // 关键帧停留多 tick 且开启插值时，对位移/缩放/旋转/透明度做平滑插值
     const next = idx + 1 < frames.length ? frames[idx + 1] : anim.loop ? frames[0] : null;
     if (cur.interpolated && next && cur.delay > 1) {
       const localT = Math.min(1, Math.max(0, (tick - cur.startTick) / cur.delay));
@@ -601,6 +604,51 @@
     }
 
     return cur;
+  }
+
+  /**
+   * 按浮点 tick 采样指定动画全部可见图层（供多图层 .anm2 如炸弹本体+引信火花使用）。
+   * @param {object} anm2Data
+   * @param {string} animName
+   * @param {number} tickFloat
+   * @returns {Array<{ layerId: number, spritesheetId: string, spritesheetPath: string, frame: object }>}
+   */
+  function sampleAnm2Layers(anm2Data, animName, tickFloat) {
+    if (!anm2Data || !anm2Data.animations) return [];
+    const anim = anm2Data.animations[animName];
+    if (!anim || !anim.layers || anim.layers.length === 0) return [];
+
+    const out = [];
+    const layerDefs = anm2Data.layerDefs || {};
+    const sheets = anm2Data.spritesheets || {};
+    for (let i = 0; i < anim.layers.length; i += 1) {
+      const layer = anim.layers[i];
+      const frame = sampleAnm2Layer(anim, layer, tickFloat);
+      if (!frame || !frame.visible || frame.width <= 0 || frame.height <= 0) continue;
+      const def = layerDefs[String(layer.layerId)] || null;
+      const sheetId = def ? def.spritesheetId : '0';
+      out.push({
+        layerId: layer.layerId,
+        spritesheetId: sheetId,
+        spritesheetPath: sheets[sheetId] || '',
+        frame,
+      });
+    }
+    return out;
+  }
+
+  /**
+   * 按浮点 tick 采样指定动画主图层的当前渲染帧（支持 Delay > 1 停留与 Interpolated 线性插值）。
+   * @param {object} anm2Data
+   * @param {string} animName
+   * @param {number} tickFloat
+   * @returns {object | null}
+   */
+  function sampleAnm2Animation(anm2Data, animName, tickFloat) {
+    if (!anm2Data || !anm2Data.animations) return null;
+    const anim = anm2Data.animations[animName];
+    if (!anim || !anim.layers || anim.layers.length === 0) return null;
+    return sampleAnm2Layer(anim, anim.layers[0], tickFloat);
   }
 
   /**
@@ -1053,14 +1101,20 @@
       this.creepAnm2 = null;
       this.hushProjectileAnm2 = null;
       this.hushPoofAnm2 = null;
-      this.creepWhiteAnm2 = null;
       this.coinAnm2 = {
         penny: null,
         nickel: null,
         dime: null,
+        golden: null,
+        lucky: null,
+      };
+      this.bombAnm2 = {
+        bomb: null,
+        explosion: null,
+        crater: null,
       };
 
-      // 预加载至内存的精灵图对象（4 套皮肤 + 通用/变体弹幕 + 硬币 + UI 心形/拾取物）
+      // 预加载至内存的精灵图对象（4 套皮肤 + 通用/变体弹幕 + 硬币 + 炸弹 + UI 心形/拾取物）
       this.images = {
         babyplum: null,
         delirium: null,
@@ -1076,6 +1130,13 @@
         coinPenny: null,
         coinNickel: null,
         coinDime: null,
+        coinGolden: null,
+        coinLucky: null,
+        bombPickup: null,
+        bombSpark: null,
+        bombExplosion: null,
+        bombCrater: null,
+        starFlash: null,
         uiHearts: null,
         hudPickups: null,
         uiEmptyScreen: null,
@@ -1085,19 +1146,15 @@
         uiChallengeCustom: null,
         uiPromptRebirth: null,
         uiCharacterMenuBg: null,
-        uiSeedWidget: null,
         itemsAtlas: null,
         doorShop: null,
         doorTreasure: null,
         doorDice: null,
         doorDoubleLock: null,
-        gridLocks: null,
         restockMachine: null,
         shopkeepers: null,
         itemAltar: null,
-        questionMark: null,
         diceRoomProps: null,
-        minimapIcons: null,
       };
 
       // 启动期一次性离屏烘焙的乳白 / 梅紫三件套缓存（运行期零逐像素计算）
@@ -1140,11 +1197,17 @@
       this.creepAnm2 = parseSafe(xmls.creep);
       this.hushProjectileAnm2 = parseSafe(xmls.hushProjectile);
       this.hushPoofAnm2 = parseSafe(xmls.hushPoof);
-      this.creepWhiteAnm2 = parseSafe(xmls.creepWhite);
       this.coinAnm2 = {
         penny: parseSafe(xmls.coinPenny),
         nickel: parseSafe(xmls.coinNickel),
         dime: parseSafe(xmls.coinDime),
+        golden: parseSafe(xmls.coinGolden),
+        lucky: parseSafe(xmls.coinLucky),
+      };
+      this.bombAnm2 = {
+        bomb: parseSafe(xmls.megaTrollBomb),
+        explosion: parseSafe(xmls.bombExplosion),
+        crater: parseSafe(xmls.bombCrater),
       };
 
       const keys = [
@@ -1162,6 +1225,13 @@
         'coinPenny',
         'coinNickel',
         'coinDime',
+        'coinGolden',
+        'coinLucky',
+        'bombPickup',
+        'bombSpark',
+        'bombExplosion',
+        'bombCrater',
+        'starFlash',
         'uiHearts',
         'hudPickups',
         'uiEmptyScreen',
@@ -1171,19 +1241,15 @@
         'uiChallengeCustom',
         'uiPromptRebirth',
         'uiCharacterMenuBg',
-        'uiSeedWidget',
         'itemsAtlas',
         'doorShop',
         'doorTreasure',
         'doorDice',
         'doorDoubleLock',
-        'gridLocks',
         'restockMachine',
         'shopkeepers',
         'itemAltar',
-        'questionMark',
         'diceRoomProps',
-        'minimapIcons',
       ];
       const results = await Promise.all(
         keys.map((key) => (typeof urls[key] === 'string' && urls[key].length > 0 ? this._imageLoader(urls[key]) : null))
@@ -1297,6 +1363,27 @@
       return Boolean(this.images.plumflute);
     }
 
+    hasGoldenPennyAssets() {
+      return Boolean(this.coinAnm2 && this.coinAnm2.golden && this.images.coinGolden);
+    }
+
+    hasLuckyPennyAssets() {
+      return Boolean(this.coinAnm2 && this.coinAnm2.lucky && this.images.coinLucky);
+    }
+
+    hasMegaTrollBombAssets() {
+      return Boolean(
+        this.bombAnm2 &&
+          this.bombAnm2.bomb &&
+          this.bombAnm2.explosion &&
+          this.bombAnm2.crater &&
+          this.images.bombPickup &&
+          this.images.bombSpark &&
+          this.images.bombExplosion &&
+          this.images.bombCrater
+      );
+    }
+
     /**
      * 采样糖梅宝宝原版 Boss 动画帧（向后兼容 M3/M4）。
      */
@@ -1365,18 +1452,26 @@
         creepAnm2: this.creepAnm2,
         hushProjectileAnm2: this.hushProjectileAnm2,
         hushPoofAnm2: this.hushPoofAnm2,
-        creepWhiteAnm2: this.creepWhiteAnm2,
         coinImages: {
           penny: this.images.coinPenny,
           nickel: this.images.coinNickel,
           dime: this.images.coinDime,
+          golden: this.images.coinGolden,
+          lucky: this.images.coinLucky,
         },
         coinAnm2: this.coinAnm2,
+        bombImages: {
+          pickup: this.images.bombPickup,
+          spark: this.images.bombSpark,
+          explosion: this.images.bombExplosion,
+          crater: this.images.bombCrater,
+        },
+        bombAnm2: this.bombAnm2,
+        starFlashImage: this.images.starFlash,
         uiHeartsImage: this.images.uiHearts,
         hudPickupsImage: this.images.hudPickups,
         uiPromptRebirthImage: this.images.uiPromptRebirth,
         uiCharacterMenuBgImage: this.images.uiCharacterMenuBg,
-        uiSeedWidgetImage: this.images.uiSeedWidget,
       };
     }
   }
@@ -1385,6 +1480,7 @@
     SpriteLoader,
     parseAnm2Xml,
     sampleAnm2Animation,
+    sampleAnm2Layers,
     sampleSkinFrameFromData,
     collectAnm2Triggers,
     DEFAULT_SKINS_MANIFEST,

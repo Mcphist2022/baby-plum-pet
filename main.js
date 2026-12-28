@@ -77,6 +77,7 @@ const { DEFAULT_SFX_VOLUME, normalizeSfxVolume } = require('./src/core/audio.js'
 const remindersCore = require('./src/core/reminders.js');
 const economyCore = require('./src/core/economy.js');
 const itemCatalogCore = require('./src/core/item_catalog.js');
+const pocketCatalogCore = require('./src/core/pocket_catalog.js');
 const basementCore = require('./src/core/basement.js');
 const {
   AgentQuotaService,
@@ -145,6 +146,10 @@ const CHANNELS = Object.freeze({
   CONSUME_STARTUP_FLUTE: 'baby-plum:consume-startup-flute',
   REMINDER_HOURLY: 'baby-plum:reminder-hourly',
   REMINDER_SEDENTARY: 'baby-plum:reminder-sedentary',
+  GET_FULLSCREEN_STATUS: 'baby-plum:get-fullscreen-status',
+  DEV_TRIGGER: 'baby-plum:dev-trigger',
+  DEV_TRIGGER_RESULT: 'baby-plum:dev-trigger-result',
+  ASSETS_RELOADED: 'baby-plum:assets-reloaded',
 });
 
 const PANEL_WIDTH = 496;
@@ -214,6 +219,28 @@ const BASEMENT_SFX_SLOTS = Object.freeze([
   'powerup_1',
   'd6_roll',
 ]);
+/**
+ * 隔离调试热键绑定表（仅 BABY_PLUM_ENABLE_DEV_TRIGGERS=1 生效，生产默认零注册）。
+ */
+const DEV_TRIGGER_BINDINGS = Object.freeze([
+  Object.freeze({ accelerator: 'F6', kind: 'golden_penny' }),
+  Object.freeze({ accelerator: 'F7', kind: 'lucky_penny' }),
+  Object.freeze({ accelerator: 'F8', kind: 'mega_troll_bomb' }),
+]);
+
+const V102_SFX_SLOTS = Object.freeze([
+  'pickup_lucky',
+  'bomb_fuse_fizzle',
+  'bomb_explosion_0',
+  'bomb_explosion_1',
+  'devil_card',
+  'thumbs_up',
+  'thumbs_down',
+  'fart',
+  'pill_gulp',
+  'pill_vomit',
+  'moms_random_pill',
+]);
 
 const agentQuotaService = new AgentQuotaService();
 
@@ -276,6 +303,7 @@ let cachedSkillsConfig = null;
 let cachedSkinsConfig = null;
 let cachedAssetBundle = null;
 let cachedItemCatalog = null;
+let cachedPocketCatalog = undefined;
 let cachedBmFontBytes = undefined;
 let cachedAppIcon = null;
 const cachedSkinIcons = new Map();
@@ -292,6 +320,10 @@ let importState = {
   message: '',
   error: '',
   assetsMissing: false,
+  coreMissing: false,
+  extendedMissing: false,
+  missingTier: 'none',
+  extendedMissingCount: 0,
 };
 
 function readPackageVersion() {
@@ -373,6 +405,9 @@ function localFileUrlIfExists(relativePath) {
 }
 
 function getRelativeWorkArea() {
+  if (!screen || typeof screen.getPrimaryDisplay !== 'function') {
+    return { x: 0, y: 0, width: 1920, height: 1080 };
+  }
   const display = screen.getPrimaryDisplay();
   const bounds = display.bounds;
   const work = display.workArea;
@@ -385,10 +420,10 @@ function getRelativeWorkArea() {
 }
 
 /**
- * 启动期一次性扫描 24 个音效槽位（appRoot/assets/sfx/<slot>.wav 优先，缺失经三级解析器查 raw 音效目录）。
- * 存在的音频一次性读入内存转为 base64 并返回 file:// URL，缺失项为 null 触发渲染层静默跳过。
+ * 启动期一次性扫描全部音效槽位（appRoot/assets/sfx/<slot>.wav 优先，缺失经三级解析器查 raw 音效目录）。
+ * 存在的音频一次性读入内存转为 base64 并返回 file:// URL，缺失项（含老用户未补全的 v1.0.2 扩展音效）为 null 触发渲染层静默跳过。
  */
-function scanSfxBundleOnce(skillsConfig) {
+function scanSfxBundleOnce(skillsConfig, resolveOptsOverride = null) {
   const baseSlots =
     skillsConfig &&
     skillsConfig.sfx &&
@@ -396,8 +431,8 @@ function scanSfxBundleOnce(skillsConfig) {
     skillsConfig.sfx.slots.length > 0
       ? skillsConfig.sfx.slots.filter((s) => typeof s === 'string' && s.length > 0)
       : DEFAULT_SFX_SLOTS;
-  const slots = Array.from(new Set([...baseSlots, ...UI_SFX_SLOTS, ...BASEMENT_SFX_SLOTS]));
-  const resolveOpts = getRawAssetResolveOptions();
+  const slots = Array.from(new Set([...baseSlots, ...UI_SFX_SLOTS, ...BASEMENT_SFX_SLOTS, ...V102_SFX_SLOTS]));
+  const resolveOpts = resolveOptsOverride || getRawAssetResolveOptions();
 
   const sfx = {};
   for (let i = 0; i < slots.length; i += 1) {
@@ -408,6 +443,7 @@ function scanSfxBundleOnce(skillsConfig) {
 
     const rawCandidates = [
       `sfx/${slot}.wav`,
+      `v102/sfx/${slot}.wav`,
       `rooms/sfx/${slot}.wav`,
       `shop/sfx/${slot}.wav`,
       `ui_theme/main_menu/sfx/${slot}.wav`,
@@ -504,10 +540,19 @@ function loadAssetBundleOnce() {
       creep: readRawTextIfExists('tears/1000.022_creep (red).anm2'),
       hushProjectile: readRawTextIfExists('tears/variants/009.006_hush projectile.anm2'),
       hushPoof: readRawTextIfExists('tears/variants/1000.102_bullet poof_hush.anm2'),
-      creepWhite: readRawTextIfExists('tears/variants/1000.025_creep (white).anm2'),
       coinPenny: readRawTextIfExists('coins/005.021_penny.anm2'),
       coinNickel: readRawTextIfExists('coins/005.022_nickel.anm2'),
       coinDime: readRawTextIfExists('coins/005.023_dime.anm2'),
+      coinGolden: readRawTextIfExists('coins/005.027_golden penny.anm2'),
+      coinLucky: readRawTextIfExists('coins/005.026_lucky penny.anm2'),
+      megaTrollBomb: readRawTextIfExists('v102/bombs/004.004_megatroll bomb.anm2'),
+      bombExplosion: readRawTextIfExists('v102/bombs/1000.001_bomb explosion.anm2'),
+      bombCrater: readRawTextIfExists('v102/bombs/1000.018_bomb crater.anm2'),
+      tarotCard: readRawTextIfExists('v102/pocket/005.301_tarot card.anm2'),
+      reverseTarotCard: readRawTextIfExists('v102/pocket/005.300.14_reverse tarot card.anm2'),
+      uiCardfronts: readRawTextIfExists('v102/pocket/ui_cardfronts.anm2'),
+      uiCardspills: readRawTextIfExists('v102/pocket/ui_cardspills.anm2'),
+      pillPickup: readRawTextIfExists('v102/pocket/005.071_pill blue-blue.anm2'),
       optionsMenu: readRawTextIfExists('ui_theme/main_menu/optionsmenu.anm2'),
     },
     images: {
@@ -527,6 +572,17 @@ function loadAssetBundleOnce() {
       coinPenny: rawImageUrlIfExists('coins/pickup_002_coin.png'),
       coinNickel: rawImageUrlIfExists('coins/pickup_002_coinblack.png'),
       coinDime: rawImageUrlIfExists('coins/pickup_002_coinsilver.png'),
+      coinGolden: rawImageUrlIfExists('coins/golden_penny.png'),
+      coinLucky: rawImageUrlIfExists('coins/pickup_002_lucky_penny.png'),
+      bombPickup: rawImageUrlIfExists('v102/bombs/pickup_016_bomb.png'),
+      bombSpark: rawImageUrlIfExists('v102/bombs/bomb_spark.png'),
+      bombExplosion: rawImageUrlIfExists('v102/bombs/effect_029_explosion.png'),
+      bombCrater: rawImageUrlIfExists('v102/bombs/effect_017_bombradius.png'),
+      cardPickup: rawImageUrlIfExists('v102/pocket/pickup_017_card.png'),
+      uiCardfronts: rawImageUrlIfExists('v102/pocket/ui_cardfronts.png'),
+      uiCardspills: rawImageUrlIfExists('v102/pocket/ui_cardspills.png'),
+      starFlash: rawImageUrlIfExists('v102/pocket/effect_023_starflash.png'),
+      pillPickup: rawImageUrlIfExists('v102/pocket/pickup_007_pill.png'),
       uiHearts: rawImageUrlIfExists('ui_theme/hearts/ui_hearts.png'),
       hudPickups: rawImageUrlIfExists('ui_theme/paper/hudpickups.png'),
       uiEmptyScreen: menuEmptyScreenUrl,
@@ -539,19 +595,15 @@ function loadAssetBundleOnce() {
       uiChallengeCustom: rawImageUrlIfExists('ui_theme/main_menu/challengemenucustom.png'),
       uiPromptRebirth: rawImageUrlIfExists('ui_theme/main_menu/prompt_rebirthdata.png'),
       uiCharacterMenuBg: rawImageUrlIfExists('ui_theme/main_menu/charactermenubg.png'),
-      uiSeedWidget: rawImageUrlIfExists('ui_theme/main_menu/seedwidget.png'),
       itemsAtlas: rawImageUrlIfExists('items/items_atlas.png'),
       doorShop: rawImageUrlIfExists('rooms/doors/door_00_shopdoor.png'),
       doorTreasure: rawImageUrlIfExists('rooms/doors/door_02_treasureroomdoor.png'),
       doorDice: rawImageUrlIfExists('rooms/doors/door_00_diceroomdoor.png'),
       doorDoubleLock: rawImageUrlIfExists('rooms/doors/door_16_doublelock.png'),
-      gridLocks: rawImageUrlIfExists('rooms/doors/grid_locks.png'),
       restockMachine: rawImageUrlIfExists('shop/restock_machine/slot_010_restockmachine.png'),
       shopkeepers: rawImageUrlIfExists('shop/shopkeeper/effect_000_shopkeepers.png'),
       itemAltar: rawImageUrlIfExists('items/pedestal/levelitem_001_itemaltar.png'),
-      questionMark: rawImageUrlIfExists('items/pedestal/questionmark.png'),
       diceRoomProps: rawImageUrlIfExists('rooms/dice_room/diceroomprops.png'),
-      minimapIcons: rawImageUrlIfExists('rooms/minimap/minimap_icons.png'),
     },
     menuEmptyScreen: menuEmptyScreenUrl,
     menuOverlay: menuOverlayUrl,
@@ -597,6 +649,19 @@ function loadItemCatalogOnce() {
     rawAssetResolver: (relPath) => assetPaths.resolveRawAssetPath(relPath, resolveOpts),
   });
   return cachedItemCatalog;
+}
+
+function loadPocketCatalogOnce(resolveOptsOverride = null) {
+  if (!resolveOptsOverride && cachedPocketCatalog !== undefined) return cachedPocketCatalog;
+  const resolveOpts = resolveOptsOverride || getRawAssetResolveOptions();
+  const loaded = pocketCatalogCore.loadPocketCatalog({
+    appRootDir: __dirname,
+    rawAssetResolver: (relPath) => assetPaths.resolveRawAssetPath(relPath, resolveOpts),
+  });
+  if (!resolveOptsOverride) {
+    cachedPocketCatalog = loaded;
+  }
+  return loaded;
 }
 
 // ======================== 配置持久化（仅主进程经 storage.js 读写 config.json） ========================
@@ -852,7 +917,9 @@ function loadUserConfig() {
   const changed =
     decayedEconomy.vitality !== loaded.economy.vitality ||
     decayedEconomy.fullness !== loaded.economy.fullness ||
-    decayedEconomy.mood !== loaded.economy.mood;
+    decayedEconomy.mood !== loaded.economy.mood ||
+    decayedEconomy.daily_luck !== loaded.economy.daily_luck ||
+    decayedEconomy.daily_luck_date !== loaded.economy.daily_luck_date;
 
   loaded.economy = decayedEconomy;
   if (!hadPersistedFile) {
@@ -1138,10 +1205,35 @@ function handleEconomyEarnInMain(payload) {
   const nowMs = Date.now();
 
   if (payload.source === 'pickup' || payload.source === 'auto') {
-    const coinValues = getCoinValuesConfig();
-    const kind = payload.kind === 'dime' || payload.kind === 'nickel' ? payload.kind : 'penny';
-    const amount = coinValues[kind] || 1;
     const normalizedCfg = economyCore.normalizeEconomyConfig(ecoCfg);
+    if (payload.kind === 'lucky') {
+      const res = economyCore.addLuckyPennyReward(cfg.economy, {
+        count: 1,
+        xpGain: normalizedCfg.pickup_xp,
+        moodGain: 1,
+        nowMs,
+        config: ecoCfg,
+      });
+      if (res.ok) {
+        persistEconomyLedger(res.economy);
+        broadcastEconomyAndPanel({
+          ok: true,
+          reason: payload.source,
+          kind: 'lucky',
+          deltaCoins: res.added,
+          dailyLuckAfter: res.dailyLuckAfter,
+          dailyLuckMaxed: res.dailyLuckMaxed,
+        });
+      }
+      return;
+    }
+
+    const coinValues = getCoinValuesConfig();
+    const kind =
+      payload.kind === 'dime' || payload.kind === 'nickel' || payload.kind === 'golden'
+        ? payload.kind
+        : 'penny';
+    const amount = kind === 'golden' ? 1 : coinValues[kind] || 1;
     const res = economyCore.addCoins(cfg.economy, amount, {
       xpGain: normalizedCfg.pickup_xp,
       moodGain: 1,
@@ -1153,8 +1245,32 @@ function handleEconomyEarnInMain(payload) {
       broadcastEconomyAndPanel({
         ok: true,
         reason: payload.source,
+        kind,
         deltaCoins: res.added,
       });
+    }
+    return;
+  }
+
+  if (payload.source === 'golden_burst') {
+    const count = Number.isSafeInteger(payload.count) && payload.count > 0 ? Math.min(30, payload.count) : 0;
+    if (count > 0) {
+      const normalizedCfg = economyCore.normalizeEconomyConfig(ecoCfg);
+      const res = economyCore.addCoins(cfg.economy, count, {
+        xpGain: count * normalizedCfg.pickup_xp,
+        moodGain: Math.min(12, count),
+        nowMs,
+        config: ecoCfg,
+      });
+      if (res.ok) {
+        persistEconomyLedger(res.economy);
+        broadcastEconomyAndPanel({
+          ok: true,
+          reason: 'golden_burst',
+          kind: 'golden',
+          deltaCoins: res.added,
+        });
+      }
     }
     return;
   }
@@ -1164,27 +1280,56 @@ function handleEconomyEarnInMain(payload) {
     const pennyCount = Number.isSafeInteger(payload.penny) && payload.penny > 0 ? Math.min(24, payload.penny) : 0;
     const nickelCount = Number.isSafeInteger(payload.nickel) && payload.nickel > 0 ? Math.min(24, payload.nickel) : 0;
     const dimeCount = Number.isSafeInteger(payload.dime) && payload.dime > 0 ? Math.min(24, payload.dime) : 0;
-    const totalCount = pennyCount + nickelCount + dimeCount;
-    const totalAmount =
+    const goldenBurstCoins =
+      Number.isSafeInteger(payload.goldenBurstCoins) && payload.goldenBurstCoins > 0
+        ? Math.min(30, payload.goldenBurstCoins)
+        : 0;
+    const luckyCount = Number.isSafeInteger(payload.lucky) && payload.lucky > 0 ? Math.min(24, payload.lucky) : 0;
+    const normalCount = pennyCount + nickelCount + dimeCount + goldenBurstCoins;
+    const normalAmount =
       pennyCount * coinValues.penny +
       nickelCount * coinValues.nickel +
-      dimeCount * coinValues.dime;
-    if (totalAmount > 0) {
-      const normalizedCfg = economyCore.normalizeEconomyConfig(ecoCfg);
-      const res = economyCore.addCoins(cfg.economy, totalAmount, {
-        xpGain: totalCount * normalizedCfg.pickup_xp,
-        moodGain: Math.min(12, totalCount),
+      dimeCount * coinValues.dime +
+      goldenBurstCoins;
+
+    let nextEco = cfg.economy;
+    let totalAdded = 0;
+    const normalizedCfg = economyCore.normalizeEconomyConfig(ecoCfg);
+
+    if (normalAmount > 0) {
+      const res = economyCore.addCoins(nextEco, normalAmount, {
+        xpGain: normalCount * normalizedCfg.pickup_xp,
+        moodGain: Math.min(12, normalCount),
         nowMs,
         config: ecoCfg,
       });
       if (res.ok) {
-        persistEconomyLedger(res.economy);
-        broadcastEconomyAndPanel({
-          ok: true,
-          reason: 'flush',
-          deltaCoins: res.added,
-        });
+        nextEco = res.economy;
+        totalAdded += res.added;
       }
+    }
+
+    if (luckyCount > 0) {
+      const luckyRes = economyCore.addLuckyPennyReward(nextEco, {
+        count: luckyCount,
+        xpGain: luckyCount * normalizedCfg.pickup_xp,
+        moodGain: Math.min(12, luckyCount),
+        nowMs,
+        config: ecoCfg,
+      });
+      if (luckyRes.ok) {
+        nextEco = luckyRes.economy;
+        totalAdded += luckyRes.added;
+      }
+    }
+
+    if (totalAdded > 0) {
+      persistEconomyLedger(nextEco);
+      broadcastEconomyAndPanel({
+        ok: true,
+        reason: 'flush',
+        deltaCoins: totalAdded,
+      });
     }
     return;
   }
@@ -2874,23 +3019,366 @@ function getWin32QueryUserNotificationState() {
   return win32QueryUserNotificationState;
 }
 
+let win32FullscreenWindowApi = undefined;
+
+const WIN32_MONITOR_DEFAULTTONEAREST = 2;
+const WIN32_GWL_STYLE = -16;
+const WIN32_WS_CAPTION = 0x00c00000;
+const WIN32_WS_THICKFRAME = 0x00040000;
+const WIN32_SHELL_DESKTOP_CLASSES = Object.freeze(
+  new Set([
+    'progman',
+    'workerw',
+    'shell_traywnd',
+    'shell_secondarytraywnd',
+    'windows.ui.core.corewindow',
+    'notifyiconoverflowwindow',
+    'tasklistthumbnailwnd',
+    'multitaskingviewframe',
+    'foregroundstaging',
+    'applicationmanager_desktopshellwindow',
+    'xaml_windowedpopupclass',
+  ])
+);
+
+function getWin32FullscreenWindowApi() {
+  if (win32FullscreenWindowApi !== undefined) return win32FullscreenWindowApi;
+  if (process.platform !== 'win32') {
+    win32FullscreenWindowApi = null;
+    return null;
+  }
+  try {
+    const koffi = require('koffi');
+    const user32 = getWin32User32() || koffi.load('user32.dll');
+    const RECT = koffi.struct('BABY_PLUM_RECT', {
+      left: 'long',
+      top: 'long',
+      right: 'long',
+      bottom: 'long',
+    });
+    const MONITORINFO = koffi.struct('BABY_PLUM_MONITORINFO', {
+      cbSize: 'uint32',
+      rcMonitor: RECT,
+      rcWork: RECT,
+      dwFlags: 'uint32',
+    });
+    win32FullscreenWindowApi = {
+      getForegroundWindow: user32.func('uintptr_t __stdcall GetForegroundWindow()'),
+      getWindowThreadProcessId: user32.func(
+        'uint32 __stdcall GetWindowThreadProcessId(uintptr_t hWnd, _Out_ uint32 *lpdwProcessId)'
+      ),
+      isWindowVisible: user32.func('int __stdcall IsWindowVisible(uintptr_t hWnd)'),
+      isIconic: user32.func('int __stdcall IsIconic(uintptr_t hWnd)'),
+      isZoomed: user32.func('int __stdcall IsZoomed(uintptr_t hWnd)'),
+      getWindowLongW: user32.func('long __stdcall GetWindowLongW(uintptr_t hWnd, int nIndex)'),
+      getWindowRect: user32.func('int __stdcall GetWindowRect(uintptr_t hWnd, _Out_ BABY_PLUM_RECT *lpRect)'),
+      monitorFromWindow: user32.func('uintptr_t __stdcall MonitorFromWindow(uintptr_t hwnd, uint32 dwFlags)'),
+      getMonitorInfoW: user32.func(
+        'int __stdcall GetMonitorInfoW(uintptr_t hMonitor, _Inout_ BABY_PLUM_MONITORINFO *lpmi)'
+      ),
+      getClassNameW: user32.func('int __stdcall GetClassNameW(uintptr_t hWnd, _Out_ uint16 *lpClassName, int nMaxCount)'),
+      monitorInfoSize: koffi.sizeof(MONITORINFO),
+    };
+  } catch (_error) {
+    win32FullscreenWindowApi = null;
+  }
+  return win32FullscreenWindowApi;
+}
+
 /**
- * 纯只读检测当前 Windows 是否处于全屏独占/演示模式（QUNS_BUSY=2, QUNS_RUNNING_D3D_FULL_SCREEN=3, QUNS_PRESENTATION_MODE=4）。
+ * 纯函数判定外部前台窗口快照是否构成真实全屏（便于单元测试覆盖隐藏/最小化/最大化带边框/桌面壳窗口等全部边界）。
+ * 注：Electron 主进程在 Windows 为 Per-Monitor V2 DPI Aware，GetWindowRect 与 GetMonitorInfoW.rcMonitor
+ * 处于同一物理像素坐标系（严禁混用 DwmGetWindowAttribute 与逻辑坐标）。
  */
-function isFullscreenAppActive(deps = null) {
+function evaluateForegroundWindowFullscreen(snapshot, selfPid = process.pid) {
+  const s = snapshot && typeof snapshot === 'object' ? snapshot : {};
+  const fgPid = typeof s.fgPid === 'number' && Number.isFinite(s.fgPid) ? s.fgPid : null;
+  const fgClassName = typeof s.fgClassName === 'string' ? s.fgClassName : '';
+  const isVisible = Boolean(s.isVisible);
+  const isIconic = Boolean(s.isIconic);
+  const isZoomed = Boolean(s.isZoomed);
+  const fgRect = s.fgRect && typeof s.fgRect === 'object' ? s.fgRect : null;
+  const monitorRect = s.monitorRect && typeof s.monitorRect === 'object' ? s.monitorRect : null;
+  const base = {
+    fgPid,
+    fgClassName,
+    isVisible,
+    isIconic,
+    isZoomed,
+    fgRect,
+    monitorRect,
+  };
+
+  if (!s.hwnd) return Object.assign({ isFullscreen: false, reason: 'no_hwnd' }, base);
+  if (fgPid !== null && fgPid === selfPid) {
+    return Object.assign({ isFullscreen: false, reason: 'self_process' }, base);
+  }
+  if (!isVisible) {
+    return Object.assign({ isFullscreen: false, reason: 'not_visible' }, base);
+  }
+  if (isIconic) {
+    return Object.assign({ isFullscreen: false, reason: 'iconic_minimized' }, base);
+  }
+  if (fgClassName && WIN32_SHELL_DESKTOP_CLASSES.has(fgClassName.toLowerCase())) {
+    return Object.assign({ isFullscreen: false, reason: 'shell_class' }, base);
+  }
+
+  const style = typeof s.style === 'number' && Number.isFinite(s.style) ? s.style >>> 0 : 0;
+  const hasCaption =
+    typeof s.hasCaption === 'boolean' ? s.hasCaption : (style & WIN32_WS_CAPTION) === WIN32_WS_CAPTION;
+  const hasThickFrame =
+    typeof s.hasThickFrame === 'boolean' ? s.hasThickFrame : (style & WIN32_WS_THICKFRAME) !== 0;
+  // 带标准标题栏/可调边框的普通最大化窗口（即使任务栏自动隐藏导致覆盖整屏）绝不误判为全屏视频/游戏
+  if (isZoomed && hasCaption && hasThickFrame) {
+    return Object.assign({ isFullscreen: false, reason: 'maximized_framed_window' }, base);
+  }
+
+  if (
+    !fgRect ||
+    !monitorRect ||
+    !Number.isFinite(fgRect.left) ||
+    !Number.isFinite(fgRect.top) ||
+    !Number.isFinite(fgRect.right) ||
+    !Number.isFinite(fgRect.bottom) ||
+    !Number.isFinite(monitorRect.left) ||
+    !Number.isFinite(monitorRect.top) ||
+    !Number.isFinite(monitorRect.right) ||
+    !Number.isFinite(monitorRect.bottom)
+  ) {
+    return Object.assign({ isFullscreen: false, reason: 'invalid_rect' }, base);
+  }
+  if (fgRect.right <= fgRect.left || fgRect.bottom <= fgRect.top) {
+    return Object.assign({ isFullscreen: false, reason: 'empty_fg_rect' }, base);
+  }
+  if (monitorRect.right <= monitorRect.left || monitorRect.bottom <= monitorRect.top) {
+    return Object.assign({ isFullscreen: false, reason: 'empty_monitor_rect' }, base);
+  }
+
+  // 外部前台窗口完全覆盖整个显示器（含任务栏区域，允许 2px 边框容差）才认定为真实全屏视频/游戏
+  const tol = 2;
+  const coversMonitor =
+    fgRect.left <= monitorRect.left + tol &&
+    fgRect.top <= monitorRect.top + tol &&
+    fgRect.right >= monitorRect.right - tol &&
+    fgRect.bottom >= monitorRect.bottom - tol;
+
+  return Object.assign(
+    {
+      isFullscreen: coversMonitor,
+      reason: coversMonitor ? 'ok_fullscreen' : 'rect_not_covering_monitor',
+    },
+    base
+  );
+}
+
+/**
+ * 采样当前前台窗口的完整 Win32 状态并判定是否为「外部真正全屏覆盖整个显示器」的窗口，
+ * 排除本桌宠自身的全屏透明画布、桌面/任务栏壳窗口、隐藏/最小化残留窗口及带边框最大化浏览器窗口。
+ */
+function inspectExternalForegroundWindow(deps = null) {
+  const empty = {
+    isFullscreen: false,
+    reason: 'non_win32',
+    fgPid: null,
+    fgClassName: '',
+    isVisible: false,
+    isIconic: false,
+    isZoomed: false,
+    fgRect: null,
+    monitorRect: null,
+  };
   const platform = deps && typeof deps.platform === 'string' ? deps.platform : process.platform;
-  if (platform !== 'win32') return false;
+  if (platform !== 'win32') return empty;
+  const api = deps && 'windowApi' in deps ? deps.windowApi : getWin32FullscreenWindowApi();
+  if (!api) return Object.assign({}, empty, { reason: 'api_unavailable' });
+
+  try {
+    const hwnd = api.getForegroundWindow();
+    if (!hwnd) return Object.assign({}, empty, { reason: 'no_hwnd' });
+
+    const pidOut = [0];
+    api.getWindowThreadProcessId(hwnd, pidOut);
+    const fgPid = Number.isFinite(pidOut[0]) ? pidOut[0] : null;
+
+    let fgClassName = '';
+    try {
+      const classBuf = new Uint16Array(64);
+      const classLen = api.getClassNameW(hwnd, classBuf, 64);
+      if (classLen > 0) {
+        fgClassName = Buffer.from(classBuf.buffer, 0, classLen * 2).toString('utf16le');
+      }
+    } catch (_classErr) {
+      fgClassName = '';
+    }
+
+    const isVisible = typeof api.isWindowVisible === 'function' ? Boolean(api.isWindowVisible(hwnd)) : true;
+    const isIconic = typeof api.isIconic === 'function' ? Boolean(api.isIconic(hwnd)) : false;
+    const isZoomed = typeof api.isZoomed === 'function' ? Boolean(api.isZoomed(hwnd)) : false;
+    const style = typeof api.getWindowLongW === 'function' ? api.getWindowLongW(hwnd, WIN32_GWL_STYLE) >>> 0 : 0;
+
+    let fgRect = null;
+    const rawWinRect = { left: 0, top: 0, right: 0, bottom: 0 };
+    if (api.getWindowRect(hwnd, rawWinRect)) {
+      fgRect = {
+        left: rawWinRect.left,
+        top: rawWinRect.top,
+        right: rawWinRect.right,
+        bottom: rawWinRect.bottom,
+      };
+    }
+
+    let monitorRect = null;
+    const hMon = api.monitorFromWindow(hwnd, WIN32_MONITOR_DEFAULTTONEAREST);
+    if (hMon) {
+      const monInfo = {
+        cbSize: api.monitorInfoSize || 40,
+        rcMonitor: { left: 0, top: 0, right: 0, bottom: 0 },
+        rcWork: { left: 0, top: 0, right: 0, bottom: 0 },
+        dwFlags: 0,
+      };
+      if (api.getMonitorInfoW(hMon, monInfo)) {
+        monitorRect = {
+          left: monInfo.rcMonitor.left,
+          top: monInfo.rcMonitor.top,
+          right: monInfo.rcMonitor.right,
+          bottom: monInfo.rcMonitor.bottom,
+        };
+      }
+    }
+
+    const selfPid = deps && typeof deps.selfPid === 'number' ? deps.selfPid : process.pid;
+    return evaluateForegroundWindowFullscreen(
+      {
+        hwnd,
+        fgPid,
+        fgClassName,
+        isVisible,
+        isIconic,
+        isZoomed,
+        style,
+        fgRect,
+        monitorRect,
+      },
+      selfPid
+    );
+  } catch (_error) {
+    return Object.assign({}, empty, { reason: 'error' });
+  }
+}
+
+function isExternalForegroundWindowFullscreen(deps = null) {
+  return inspectExternalForegroundWindow(deps).isFullscreen;
+}
+
+/**
+ * 纯只读查询 Windows SHQueryUserNotificationState 原始枚举值与全屏判定：
+ *   - QUNS_RUNNING_D3D_FULL_SCREEN=3 / QUNS_PRESENTATION_MODE=4：直接判定全屏；
+ *   - QUNS_BUSY=2：由于本桌宠自身的全屏透明画布也会令 Windows 返回 QUNS_BUSY=2，
+ *     实机运行期必须进一步通过 inspectExternalForegroundWindow() 复核前台是否为外部真实全屏窗口，
+ *     同时检查 IsWindowVisible / IsIconic / 带边框最大化窗口 / 桌面壳窗口，
+ *     既彻底消除常规桌面与关闭/退出视频后的误判，又精准保留真实全屏视频/无边框全屏游戏防打扰拦截。
+ */
+function queryWin32QunsState(deps = null) {
+  const platform = deps && typeof deps.platform === 'string' ? deps.platform : process.platform;
+  if (platform !== 'win32') return { qunsState: null, fullscreenPaused: false, fgDiag: null };
   const fn = deps && 'queryFn' in deps ? deps.queryFn : getWin32QueryUserNotificationState();
-  if (typeof fn !== 'function') return false;
+  if (typeof fn !== 'function') return { qunsState: null, fullscreenPaused: false, fgDiag: null };
+  const hasCustomQueryOnly = Boolean(
+    deps && 'queryFn' in deps && !('isForegroundFullscreenFn' in deps) && !('inspectForegroundFn' in deps) && !('windowApi' in deps)
+  );
+  const sampleFgDiag = () => {
+    if (deps && typeof deps.inspectForegroundFn === 'function') {
+      return deps.inspectForegroundFn();
+    }
+    if (hasCustomQueryOnly) return null;
+    return inspectExternalForegroundWindow(deps);
+  };
   try {
     const out = [0];
     const hr = fn(out);
-    if (hr !== 0) return false;
+    if (hr !== 0) return { qunsState: null, fullscreenPaused: false, fgDiag: null };
     const state = Number(out[0]);
-    return state === 2 || state === 3 || state === 4;
+    if (!Number.isFinite(state)) return { qunsState: null, fullscreenPaused: false, fgDiag: null };
+    if (state === 3 || state === 4) {
+      return { qunsState: state, fullscreenPaused: true, fgDiag: sampleFgDiag() };
+    }
+    if (state === 2) {
+      if (deps && 'isForegroundFullscreenFn' in deps) {
+        const paused = Boolean(
+          typeof deps.isForegroundFullscreenFn === 'function' ? deps.isForegroundFullscreenFn() : false
+        );
+        return {
+          qunsState: state,
+          fullscreenPaused: paused,
+          fgDiag: deps && typeof deps.inspectForegroundFn === 'function' ? deps.inspectForegroundFn() : null,
+        };
+      }
+      if (hasCustomQueryOnly) {
+        return { qunsState: state, fullscreenPaused: true, fgDiag: null };
+      }
+      const fgDiag = sampleFgDiag();
+      return {
+        qunsState: state,
+        fullscreenPaused: Boolean(fgDiag && fgDiag.isFullscreen),
+        fgDiag,
+      };
+    }
+    return { qunsState: state, fullscreenPaused: false, fgDiag: sampleFgDiag() };
   } catch (_error) {
-    return false;
+    return { qunsState: null, fullscreenPaused: false, fgDiag: null };
   }
+}
+
+/**
+ * 纯只读检测当前 Windows 是否处于全屏独占/演示模式（QUNS_BUSY=2 需复核外部前景全屏窗口, QUNS_RUNNING_D3D_FULL_SCREEN=3, QUNS_PRESENTATION_MODE=4）。
+ */
+function isFullscreenAppActive(deps = null) {
+  return queryWin32QunsState(deps).fullscreenPaused;
+}
+
+const FULLSCREEN_STATUS_TTL_MS = 1000;
+let fullscreenStatusCache = {
+  fullscreenPaused: false,
+  qunsState: null,
+  fgDiag: null,
+  checkedAt: 0,
+};
+
+/**
+ * 1000ms TTL 轻量缓存全屏状态检测（避免高频 Win32 调用，支持 force 强制即时刷新供 F8 与退出全屏后立刻恢复）。
+ */
+function getFullscreenStatusCached(options = null) {
+  const nowMs =
+    options && typeof options.nowMs === 'number' && Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+  const ttlMs =
+    options && typeof options.ttlMs === 'number' && Number.isFinite(options.ttlMs) && options.ttlMs >= 0
+      ? options.ttlMs
+      : FULLSCREEN_STATUS_TTL_MS;
+  const force = Boolean(options && options.force);
+  const deps = options && options.deps ? options.deps : null;
+
+  if (!force && fullscreenStatusCache.checkedAt > 0 && nowMs - fullscreenStatusCache.checkedAt < ttlMs) {
+    return {
+      fullscreenPaused: fullscreenStatusCache.fullscreenPaused,
+      qunsState: fullscreenStatusCache.qunsState,
+      fgDiag: fullscreenStatusCache.fgDiag,
+      checkedAt: fullscreenStatusCache.checkedAt,
+    };
+  }
+
+  const queried = queryWin32QunsState(deps);
+  fullscreenStatusCache = {
+    fullscreenPaused: queried.fullscreenPaused,
+    qunsState: queried.qunsState,
+    fgDiag: queried.fgDiag || null,
+    checkedAt: nowMs,
+  };
+  return {
+    fullscreenPaused: queried.fullscreenPaused,
+    qunsState: queried.qunsState,
+    fgDiag: queried.fgDiag || null,
+    checkedAt: nowMs,
+  };
 }
 
 function stopReminderScheduler() {
@@ -3022,12 +3510,130 @@ function getActiveAssetsStatusOnce(forceRefresh = false) {
 
 function getImportStateSnapshot() {
   const assetsStatus = getActiveAssetsStatusOnce(false);
+  const coreMissing = Boolean(assetsStatus.coreMissing);
+  const extendedMissing = Boolean(assetsStatus.extendedMissing);
+  const missingTier =
+    typeof assetsStatus.missingTier === 'string'
+      ? assetsStatus.missingTier
+      : coreMissing
+        ? 'core'
+        : extendedMissing
+          ? 'extended'
+          : 'none';
+  const extendedMissingCount =
+    assetsStatus.extended && Array.isArray(assetsStatus.extended.missing)
+      ? assetsStatus.extended.missing.length
+      : 0;
   return Object.assign({}, importState, {
-    assetsMissing: !assetsStatus.complete,
+    assetsMissing: coreMissing,
+    coreMissing,
+    extendedMissing,
+    missingTier,
+    extendedMissingCount,
     missingCount: assetsStatus.missing.length,
     totalAssets: assetsStatus.total,
   });
 }
+
+/**
+ * 导入/补全素材校验通过后的免重启热重载链路：
+ *   1. 彻底失效主进程素材/音效/道具/口袋图鉴/BMFont/托盘皮肤图标缓存；
+ *   2. 重新扫描加载最新 cachedAssetBundle（含 sfxBundle）、itemCatalog、pocketCatalog 与 activeAssetsStatus；
+ *   3. 刷新托盘图标与菜单，并向主画布与控制面板广播 ASSETS_RELOADED，触发渲染进程实时刷新 sprite_loader 与 audioManager。
+ */
+function reloadRuntimeAssetsAfterImport(options = {}) {
+  const resolveOpts = options && options.resolveOpts ? options.resolveOpts : getRawAssetResolveOptions(options);
+  cachedAssetBundle = null;
+  cachedItemCatalog = null;
+  cachedPocketCatalog = undefined;
+  cachedBmFontBytes = undefined;
+  cachedAssetsStatus = null;
+  cachedSkinIcons.clear();
+
+  cachedAssetsStatus = isaacManifest.inspectActiveAssetsStatus((rel) =>
+    assetPaths.resolveRawAssetPath(rel, resolveOpts)
+  );
+  const skills = loadSkillsConfigOnce();
+  const assetBundle = options && options.resolveOpts
+    ? Object.assign({}, loadAssetBundleOnce(), { sfx: scanSfxBundleOnce(skills, resolveOpts) })
+    : loadAssetBundleOnce();
+  const itemCatalog = loadItemCatalogOnce();
+  const pocketCatalog = loadPocketCatalogOnce(options && options.resolveOpts ? resolveOpts : null);
+  const bmFontBytes = loadBmFontBytesOnce();
+
+  try {
+    if (tray && !tray.isDestroyed()) {
+      preloadSkinTrayIconsOnce();
+      const trayIcon = getTrayIconForSkin(currentTraySkin);
+      if (trayIcon && !trayIcon.isEmpty()) {
+        tray.setImage(trayIcon);
+      }
+      updateTrayMenu();
+    }
+  } catch (_trayErr) {
+    /* 托盘刷新异常静默隔离 */
+  }
+
+  const payload = {
+    reason: typeof options.reason === 'string' && options.reason ? options.reason : 'import_completed',
+    timestamp: Date.now(),
+    missingTier: cachedAssetsStatus.missingTier,
+    totalAssets: cachedAssetsStatus.total,
+    presentAssets: cachedAssetsStatus.present,
+  };
+
+  const targetMainWin = options && 'mainWindow' in options ? options.mainWindow : mainWindow;
+  const targetPanelWin = options && 'panelWindow' in options ? options.panelWindow : panelWindow;
+  let notifiedMain = false;
+  let notifiedPanel = false;
+
+  try {
+    if (
+      targetMainWin &&
+      (typeof targetMainWin.isDestroyed !== 'function' || !targetMainWin.isDestroyed()) &&
+      targetMainWin.webContents &&
+      typeof targetMainWin.webContents.send === 'function'
+    ) {
+      targetMainWin.webContents.send(CHANNELS.ASSETS_RELOADED, payload);
+      notifiedMain = true;
+    }
+  } catch (_err) {
+    /* 忽略 */
+  }
+
+  try {
+    if (
+      targetPanelWin &&
+      (typeof targetPanelWin.isDestroyed !== 'function' || !targetPanelWin.isDestroyed()) &&
+      targetPanelWin.webContents &&
+      typeof targetPanelWin.webContents.send === 'function'
+    ) {
+      targetPanelWin.webContents.send(CHANNELS.ASSETS_RELOADED, payload);
+      notifiedPanel = true;
+    }
+  } catch (_err) {
+    /* 忽略 */
+  }
+
+  const sfxLoadedSlots =
+    assetBundle && assetBundle.sfx
+      ? Object.keys(assetBundle.sfx).filter((k) => Boolean(assetBundle.sfx[k]))
+      : [];
+
+  return {
+    ok: true,
+    assetsStatus: cachedAssetsStatus,
+    sfxLoadedCount: sfxLoadedSlots.length,
+    sfxLoadedSlots,
+    itemCount: itemCatalog && Array.isArray(itemCatalog.items) ? itemCatalog.items.length : 0,
+    pocketMeta: pocketCatalog && pocketCatalog.meta ? pocketCatalog.meta : null,
+    bmFontLoaded: Boolean(bmFontBytes),
+    notifiedMain,
+    notifiedPanel,
+  };
+}
+
+let importDoneResetTimer = null;
 
 function setImportState(patch) {
   importState = Object.assign({}, importState, patch);
@@ -3145,33 +3751,55 @@ async function triggerIsaacAssetImport(options = {}) {
       },
     });
 
-    setImportState({
-      status: 'done',
-      running: true,
-      message: importerApi.STAGE_LABELS.done,
-      error: '',
-      assetsMissing: false,
+    // 校验通过后立即执行免重启热重载：刷新主进程资源/音效/口袋图鉴缓存并通知双窗口实时重载
+    const reloaded = reloadRuntimeAssetsAfterImport({
+      reason: 'import_completed',
+      env: options.env,
+      app: appApi,
+      mainWindow: 'mainWindow' in options ? options.mainWindow : mainWindow,
+      panelWindow: 'panelWindow' in options ? options.panelWindow : panelWindow,
     });
 
-    // 短暂展示「导入完成，正在重启...」后安全重启生效
-    if (!options.skipRelaunch) {
-      setTimeout(() => {
-        try {
-          prepareForUpdateQuitAndInstall();
-          if (appApi && typeof appApi.relaunch === 'function') {
-            appApi.relaunch();
-          }
-          if (appApi && typeof appApi.exit === 'function') {
-            appApi.exit(0);
-          }
-        } catch (relaunchErr) {
-          console.error('[main] 导入完成后自动重启失败:', relaunchErr);
-          quitCleanly();
+    const refreshedStatus = reloaded.assetsStatus || getActiveAssetsStatusOnce(true);
+    const refreshedExtMissingCount =
+      refreshedStatus.extended && Array.isArray(refreshedStatus.extended.missing)
+        ? refreshedStatus.extended.missing.length
+        : 0;
+
+    setImportState({
+      status: 'done',
+      running: false,
+      message: importerApi.STAGE_LABELS.done,
+      error: '',
+      assetsMissing: Boolean(refreshedStatus.coreMissing),
+      coreMissing: Boolean(refreshedStatus.coreMissing),
+      extendedMissing: Boolean(refreshedStatus.extendedMissing),
+      missingTier: refreshedStatus.missingTier || 'none',
+      extendedMissingCount: refreshedExtMissingCount,
+    });
+
+    if (importDoneResetTimer !== null) {
+      clearTimeout(importDoneResetTimer);
+      importDoneResetTimer = null;
+    }
+    if (!options.skipDoneReset) {
+      importDoneResetTimer = setTimeout(() => {
+        importDoneResetTimer = null;
+        if (!isQuitting && importState.status === 'done' && !importState.running) {
+          setImportState({
+            status: 'idle',
+            running: false,
+            message: '',
+            error: '',
+          });
         }
-      }, 600);
+      }, 2200);
+      if (importDoneResetTimer && typeof importDoneResetTimer.unref === 'function') {
+        importDoneResetTimer.unref();
+      }
     }
 
-    return { ok: true, result };
+    return { ok: true, result, reloaded, state: getImportStateSnapshot() };
   } catch (err) {
     const errMsg = err && err.message ? err.message : '导入过程发生未知错误';
     setImportState({
@@ -4168,6 +4796,37 @@ function registerGlobalHotkeys() {
   } catch (error) {
     console.warn('[main] 全局快捷键 F9 注册异常，已安全降级继续运行:', error);
   }
+
+  // 隔离调试触发开关：仅当环境变量 BABY_PLUM_ENABLE_DEV_TRIGGERS=1 时注册 F6/F7/F8，生产默认完全不注册、零副作用
+  if (process.env.BABY_PLUM_ENABLE_DEV_TRIGGERS === '1') {
+    for (let i = 0; i < DEV_TRIGGER_BINDINGS.length; i += 1) {
+      const binding = DEV_TRIGGER_BINDINGS[i];
+      let registered = false;
+      try {
+        registered = Boolean(
+          globalShortcut.register(binding.accelerator, () => {
+            if (!mainWindow || mainWindow.isDestroyed()) {
+              console.log(
+                `[dev-trigger] ${binding.accelerator} (${binding.kind}) skipped: mainWindow unavailable`
+              );
+              return;
+            }
+            console.log(`[dev-trigger] ${binding.accelerator} pressed -> dispatch ${binding.kind}`);
+            mainWindow.webContents.send(CHANNELS.DEV_TRIGGER, {
+              kind: binding.kind,
+              accelerator: binding.accelerator,
+              timestamp: Date.now(),
+            });
+          })
+        );
+      } catch (err) {
+        console.warn(`[dev-trigger] globalShortcut.register(${binding.accelerator}) error:`, err);
+      }
+      console.log(
+        `[dev-trigger] globalShortcut.register(${binding.accelerator}) => ${registered} (${binding.kind})`
+      );
+    }
+  }
 }
 
 function registerIpcHandlers() {
@@ -4203,6 +4862,56 @@ function registerIpcHandlers() {
       agents: [],
       updatedAt: Date.now(),
     }));
+  });
+  ipcMain.handle(CHANNELS.GET_FULLSCREEN_STATUS, (_event, options) => {
+    const force = Boolean(options && typeof options === 'object' && options.force);
+    return getFullscreenStatusCached({ force });
+  });
+  ipcMain.on(CHANNELS.DEV_TRIGGER_RESULT, (_event, payload) => {
+    if (!payload || typeof payload !== 'object') return;
+    const key = typeof payload.accelerator === 'string' && payload.accelerator ? payload.accelerator : 'dev';
+    const kind = typeof payload.kind === 'string' ? payload.kind : 'unknown';
+    if (payload.ok) {
+      const coord =
+        Number.isFinite(payload.x) && Number.isFinite(payload.y)
+          ? ` at (${Math.round(payload.x)}, ${Math.round(payload.y)})`
+          : '';
+      const extra = typeof payload.reason === 'string' && payload.reason ? ` [${payload.reason}]` : '';
+      console.log(`[dev-trigger] ${key} (${kind}) OK${coord}${extra}`);
+    } else {
+      const reason = typeof payload.reason === 'string' && payload.reason ? payload.reason : 'unknown';
+      const fallbackFs = getFullscreenStatusCached({ force: false });
+      const fg = fallbackFs && fallbackFs.fgDiag ? fallbackFs.fgDiag : null;
+      const diag = {
+        reason,
+        qunsState:
+          payload.qunsState !== null && payload.qunsState !== undefined
+            ? payload.qunsState
+            : fallbackFs.qunsState,
+        fullscreenPaused:
+          typeof payload.fullscreenPaused === 'boolean'
+            ? payload.fullscreenPaused
+            : Boolean(fallbackFs.fullscreenPaused),
+        fgPid: payload.fgPid !== null && payload.fgPid !== undefined ? payload.fgPid : fg ? fg.fgPid : null,
+        fgClassName:
+          typeof payload.fgClassName === 'string' && payload.fgClassName.length > 0
+            ? payload.fgClassName
+            : fg
+              ? fg.fgClassName
+              : '',
+        isVisible:
+          typeof payload.isVisible === 'boolean' ? payload.isVisible : fg ? Boolean(fg.isVisible) : null,
+        isIconic:
+          typeof payload.isIconic === 'boolean' ? payload.isIconic : fg ? Boolean(fg.isIconic) : null,
+        fgRect: payload.fgRect || (fg ? fg.fgRect : null),
+        monitorRect: payload.monitorRect || (fg ? fg.monitorRect : null),
+        activeBombs:
+          typeof payload.activeBombs === 'number' && Number.isFinite(payload.activeBombs)
+            ? payload.activeBombs
+            : null,
+      };
+      console.log(`[dev-trigger] ${key} (${kind}) BLOCKED: ${JSON.stringify(diag)}`);
+    }
   });
   ipcMain.on(CHANNELS.ECONOMY_EARN, (_event, payload) => {
     handleEconomyEarnInMain(payload);
@@ -4858,7 +5567,13 @@ module.exports = {
   dirHasVisibleFiles,
   openExternalRawAssetsDir,
   triggerIsaacAssetImport,
+  reloadRuntimeAssetsAfterImport,
   getImportStateSnapshot,
+  loadAssetBundleOnce,
+  scanSfxBundleOnce,
+  V102_SFX_SLOTS,
+  DEV_TRIGGER_BINDINGS,
+  loadPocketCatalogOnce,
   createDesktopShortcut,
   prepareForUpdateQuitAndInstall,
   buildTrayMenuTemplate,
@@ -4867,6 +5582,10 @@ module.exports = {
   presentMainWindowOnReady,
   consumeStartupFluteOnce,
   isFullscreenAppActive,
+  evaluateForegroundWindowFullscreen,
+  inspectExternalForegroundWindow,
+  getFullscreenStatusCached,
+  handleEconomyEarnInMain,
   bootstrapSingleInstance,
   sanitizeDisabledInteractiveIds,
   sanitizeBusinessConfig,

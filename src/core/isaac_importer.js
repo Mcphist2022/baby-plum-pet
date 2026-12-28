@@ -51,7 +51,7 @@ const STAGE_LABELS = Object.freeze({
   copying: '提取素材...',
   rebuilding: '生成图集...',
   cleaning: '清理临时文件...',
-  done: '导入完成，正在重启...',
+  done: '导入完成，已生效',
   error: '导入失败',
 });
 
@@ -367,16 +367,30 @@ function validateRepentanceGameDir(gameDir, deps = {}) {
  */
 function isUnpackedFastPathReady(gameDir, deps = {}) {
   const fsApi = deps.fs || fs;
-  // 1. 校验全部直接拷贝素材（不含 delirium 兜底）
-  for (let i = 0; i < manifest.DIRECT_ASSET_MAPPINGS.length; i += 1) {
-    if (!manifest.resolveExtractedSourcePath(gameDir, manifest.DIRECT_ASSET_MAPPINGS[i].sources, fsApi)) {
-      return false;
+  // 1. 校验全部直接拷贝素材（核心 + v1.0.2 扩展，不含 delirium 兜底）
+  const directGroups = [
+    manifest.DIRECT_ASSET_MAPPINGS,
+    manifest.V102_DIRECT_ASSET_MAPPINGS || [],
+  ];
+  for (let g = 0; g < directGroups.length; g += 1) {
+    const group = directGroups[g];
+    for (let i = 0; i < group.length; i += 1) {
+      if (!manifest.resolveExtractedSourcePath(gameDir, group[i].sources, fsApi)) {
+        return false;
+      }
     }
   }
-  // 2. 校验 21 个音效
-  for (let i = 0; i < manifest.SFX_ASSET_MAPPINGS.length; i += 1) {
-    if (!manifest.resolveExtractedSourcePath(gameDir, manifest.SFX_ASSET_MAPPINGS[i].sources, fsApi)) {
-      return false;
+  // 2. 校验全部音效（核心 21 + v1.0.2 扩展 9）
+  const sfxGroups = [
+    manifest.SFX_ASSET_MAPPINGS,
+    manifest.V102_SFX_ASSET_MAPPINGS || [],
+  ];
+  for (let g = 0; g < sfxGroups.length; g += 1) {
+    const group = sfxGroups[g];
+    for (let i = 0; i < group.length; i += 1) {
+      if (!manifest.resolveExtractedSourcePath(gameDir, group[i].sources, fsApi)) {
+        return false;
+      }
     }
   }
   // 3. 校验重建必需源文件与 collectibles 图标目录
@@ -385,6 +399,22 @@ function isUnpackedFastPathReady(gameDir, deps = {}) {
   if (!manifest.resolveExtractedSourcePath(gameDir, reqSources.itemsMetadataXml, fsApi)) return false;
   if (!manifest.resolveExtractedSourcePath(gameDir, reqSources.stringtableSta, fsApi)) return false;
   if (!manifest.resolveExtractedSourcePath(gameDir, reqSources.plumFluteCollectible, fsApi)) return false;
+  if (reqSources.pocketitemsXml && !manifest.resolveExtractedSourcePath(gameDir, reqSources.pocketitemsXml, fsApi)) {
+    return false;
+  }
+  if (reqSources.uiCardfrontsAnm2 && !manifest.resolveExtractedSourcePath(gameDir, reqSources.uiCardfrontsAnm2, fsApi)) {
+    return false;
+  }
+  if (reqSources.uiCardspillsAnm2 && !manifest.resolveExtractedSourcePath(gameDir, reqSources.uiCardspillsAnm2, fsApi)) {
+    return false;
+  }
+  if (Array.isArray(reqSources.pillColorAnm2s)) {
+    for (let i = 0; i < reqSources.pillColorAnm2s.length; i += 1) {
+      if (!manifest.resolveExtractedSourcePath(gameDir, reqSources.pillColorAnm2s[i].sources, fsApi)) {
+        return false;
+      }
+    }
+  }
 
   const collectibleDirs = reqSources.collectiblesDirs.map((rel) => path.join(gameDir, ...rel.split('/')));
   const iconIndex = rebuilders.indexCollectibleIconFiles(collectibleDirs, fsApi);
@@ -812,8 +842,10 @@ function buildActiveExtractorFilelist(filelistText) {
 
   const mappingGroups = [
     manifest.DIRECT_ASSET_MAPPINGS,
+    manifest.V102_DIRECT_ASSET_MAPPINGS || [],
     manifest.DELIRIUM_SKIN_MAPPINGS,
     manifest.SFX_ASSET_MAPPINGS,
+    manifest.V102_SFX_ASSET_MAPPINGS || [],
   ];
   for (let g = 0; g < mappingGroups.length; g += 1) {
     const group = mappingGroups[g];
@@ -828,6 +860,14 @@ function buildActiveExtractorFilelist(filelistText) {
   addSourceList(req.itemsMetadataXml);
   addSourceList(req.stringtableSta);
   addSourceList(req.plumFluteCollectible);
+  addSourceList(req.pocketitemsXml);
+  addSourceList(req.uiCardfrontsAnm2);
+  addSourceList(req.uiCardspillsAnm2);
+  if (Array.isArray(req.pillColorAnm2s)) {
+    for (let i = 0; i < req.pillColorAnm2s.length; i += 1) {
+      addSourceList(req.pillColorAnm2s[i] && req.pillColorAnm2s[i].sources);
+    }
+  }
   const collectibleDirs = Array.isArray(req.collectiblesDirs) ? req.collectiblesDirs : [];
   for (let i = 0; i < collectibleDirs.length; i += 1) {
     const dir = normalize(collectibleDirs[i]);
@@ -1245,9 +1285,13 @@ function extractAndRebuildToStaging(gameDir, stagingDir, options = {}) {
   let derivedSkinsCount = 0;
   const missingSources = [];
 
-  // 1. 直接拷贝活跃素材（.anm2 / PNG / BMFont）
-  for (let i = 0; i < manifest.DIRECT_ASSET_MAPPINGS.length; i += 1) {
-    const item = manifest.DIRECT_ASSET_MAPPINGS[i];
+  // 1. 直接拷贝活跃素材（核心 + v1.0.2 扩展：.anm2 / PNG / BMFont）
+  const allDirectMappings = [
+    ...manifest.DIRECT_ASSET_MAPPINGS,
+    ...(manifest.V102_DIRECT_ASSET_MAPPINGS || []),
+  ];
+  for (let i = 0; i < allDirectMappings.length; i += 1) {
+    const item = allDirectMappings[i];
     const srcAbs = manifest.resolveExtractedSourcePath(gameDir, item.sources, fsApi);
     if (!srcAbs) {
       missingSources.push(item.targetRel);
@@ -1278,10 +1322,14 @@ function extractAndRebuildToStaging(gameDir, stagingDir, options = {}) {
     }
   }
 
-  // 3. 21 个运行时活跃音效
+  // 3. 运行时活跃音效（核心 21 + v1.0.2 扩展 9）
   let sfxCount = 0;
-  for (let i = 0; i < manifest.SFX_ASSET_MAPPINGS.length; i += 1) {
-    const sfx = manifest.SFX_ASSET_MAPPINGS[i];
+  const allSfxMappings = [
+    ...manifest.SFX_ASSET_MAPPINGS,
+    ...(manifest.V102_SFX_ASSET_MAPPINGS || []),
+  ];
+  for (let i = 0; i < allSfxMappings.length; i += 1) {
+    const sfx = allSfxMappings[i];
     const srcAbs = resolveBestSfxSourcePath(gameDir, sfx, fsApi);
     if (!srcAbs) {
       missingSources.push(sfx.targetRel);
@@ -1299,7 +1347,7 @@ function extractAndRebuildToStaging(gameDir, stagingDir, options = {}) {
     );
   }
 
-  // 4. 纯代码重建 items_catalog.json、items_atlas.png 与 plumflute_clean.png
+  // 4. 纯代码重建 items_catalog.json、items_atlas.png、plumflute_clean.png 与 v1.0.2 pocket_catalog.json
   emitProgress('rebuilding');
 
   const req = manifest.REBUILD_SOURCE_FILES;
@@ -1315,10 +1363,12 @@ function extractAndRebuildToStaging(gameDir, stagingDir, options = {}) {
     );
   }
 
+  const stringtableStaText = fsApi.readFileSync(stringtablePath, 'utf8');
+
   const catalog = rebuilders.buildItemsCatalog({
     itemsXml: fsApi.readFileSync(itemsXmlPath, 'utf8'),
     metadataXml: fsApi.readFileSync(metadataXmlPath, 'utf8'),
-    stringtableSta: fsApi.readFileSync(stringtablePath, 'utf8'),
+    stringtableSta: stringtableStaText,
   });
 
   const collectibleDirs = req.collectiblesDirs.map((rel) => path.join(gameDir, ...rel.split('/')));
@@ -1350,14 +1400,56 @@ function extractAndRebuildToStaging(gameDir, stagingDir, options = {}) {
   fsApi.writeFileSync(atlasOutPath, atlasResult.pngBuffer);
   fsApi.writeFileSync(fluteOutPath, rebuilders.buildPlumFluteCleanPng(fsApi.readFileSync(fluteSrcPath)));
 
+  // 4B. 重建 v1.0.2 口袋图鉴 pocket_catalog.json
+  const pocketitemsXmlPath = manifest.resolveExtractedSourcePath(gameDir, req.pocketitemsXml, fsApi);
+  const uiCardfrontsPath = manifest.resolveExtractedSourcePath(gameDir, req.uiCardfrontsAnm2, fsApi);
+  const uiCardspillsPath = manifest.resolveExtractedSourcePath(gameDir, req.uiCardspillsAnm2, fsApi);
+  if (!pocketitemsXmlPath || !uiCardfrontsPath || !uiCardspillsPath) {
+    throw new ImporterError(
+      'missing_pocket_rebuild_sources',
+      '缺少口袋图鉴重建源文件（pocketitems.xml / ui_cardfronts.anm2 / ui_cardspills.anm2）'
+    );
+  }
+  const pillColorAnm2s = [];
+  const pillSpecs = Array.isArray(req.pillColorAnm2s) ? req.pillColorAnm2s : [];
+  for (let i = 0; i < pillSpecs.length; i += 1) {
+    const spec = pillSpecs[i];
+    const pPath = manifest.resolveExtractedSourcePath(gameDir, spec.sources, fsApi);
+    if (!pPath) {
+      throw new ImporterError(
+        'missing_pocket_rebuild_sources',
+        `缺少药丸颜色动画源文件：${spec.sources[0]}`
+      );
+    }
+    pillColorAnm2s.push({
+      colorId: spec.colorId,
+      key: spec.key,
+      nameZh: spec.nameZh,
+      xml: fsApi.readFileSync(pPath, 'utf8'),
+    });
+  }
+
+  const pocketCatalog = rebuilders.rebuildPocketCatalog({
+    pocketitemsXml: fsApi.readFileSync(pocketitemsXmlPath, 'utf8'),
+    stringtableSta: stringtableStaText,
+    uiCardfrontsAnm2: fsApi.readFileSync(uiCardfrontsPath, 'utf8'),
+    uiCardspillsAnm2: fsApi.readFileSync(uiCardspillsPath, 'utf8'),
+    pillColorAnm2s,
+  });
+
+  const pocketCatalogOutPath = path.join(stagingDir, 'v102', 'pocket', 'pocket_catalog.json');
+  fsApi.mkdirSync(path.dirname(pocketCatalogOutPath), { recursive: true });
+  fsApi.writeFileSync(pocketCatalogOutPath, `${JSON.stringify(pocketCatalog, null, 2)}\n`, 'utf8');
+
   return {
     copiedCount,
     derivedSkinsCount,
     sfxCount,
-    rebuiltCount: 3,
+    rebuiltCount: 4,
     catalogItemCount: catalog.items.length,
     atlasWidth: atlasResult.width,
     atlasHeight: atlasResult.height,
+    pocketMeta: pocketCatalog.meta,
   };
 }
 
@@ -1370,9 +1462,10 @@ function validateStagingDir(stagingDir, deps = {}) {
   const fsApi = deps.fs || fs;
   const missing = [];
   const empty = [];
+  const requiredFiles = manifest.ALL_ACTIVE_FILES || manifest.REQUIRED_ACTIVE_FILES;
 
-  for (let i = 0; i < manifest.REQUIRED_ACTIVE_FILES.length; i += 1) {
-    const rel = manifest.REQUIRED_ACTIVE_FILES[i];
+  for (let i = 0; i < requiredFiles.length; i += 1) {
+    const rel = requiredFiles[i];
     const abs = path.join(stagingDir, ...rel.split('/'));
     try {
       if (!fsApi.existsSync(abs)) {
@@ -1420,9 +1513,26 @@ function validateStagingDir(stagingDir, deps = {}) {
     return { ok: false, missing: [], empty: [], message: '校验重建 PNG 头失败' };
   }
 
+  try {
+    const pocketCat = JSON.parse(
+      fsApi.readFileSync(path.join(stagingDir, 'v102', 'pocket', 'pocket_catalog.json'), 'utf8')
+    );
+    if (
+      !pocketCat ||
+      !Array.isArray(pocketCat.tarot_cards) ||
+      pocketCat.tarot_cards.length === 0 ||
+      !Array.isArray(pocketCat.pill_effects) ||
+      pocketCat.pill_effects.length === 0
+    ) {
+      return { ok: false, missing: [], empty: [], message: '重建的 pocket_catalog.json 内容不完整' };
+    }
+  } catch (_err) {
+    return { ok: false, missing: [], empty: [], message: '重建的 pocket_catalog.json JSON 格式非法' };
+  }
+
   return {
     ok: true,
-    verifiedCount: manifest.REQUIRED_ACTIVE_FILES.length,
+    verifiedCount: requiredFiles.length,
     missing: [],
     empty: [],
     message: '',

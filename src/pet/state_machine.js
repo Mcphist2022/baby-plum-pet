@@ -638,6 +638,10 @@
       });
     }
 
+    setAnm2Data(anm2Data) {
+      this._anm2 = anm2Data && typeof anm2Data === 'object' ? anm2Data : null;
+    }
+
     _getFps() {
       return this._anm2 && Number.isFinite(this._anm2.fps) && this._anm2.fps > 0
         ? this._anm2.fps
@@ -978,7 +982,7 @@
       );
     }
 
-    _transition(nextState, timestamp) {
+    _transition(nextState, timestamp, meta = null) {
       if (this._state === nextState) return false;
       if (nextState !== 'idle') {
         this._clearMicroExpression();
@@ -988,11 +992,15 @@
       }
       const from = this._state;
       this._state = nextState;
-      this._eventBus.emit('pet:state_change', {
+      const payload = {
         from,
         to: nextState,
         timestamp: Number.isFinite(timestamp) ? timestamp : this._now(),
-      });
+      };
+      if (meta && meta.isBombKnockback === true) {
+        payload.isBombKnockback = true;
+      }
+      this._eventBus.emit('pet:state_change', payload);
       return true;
     }
 
@@ -1274,7 +1282,52 @@
       this._facingFlipX = vx < 0;
       this._movingUp = vy < 0;
       this._setAnimation(windupAnim, startTick);
-      this._transition('bounce', timestamp);
+      this._transition('bounce', timestamp, {
+        isBombKnockback: Boolean(overrides && overrides.isBombKnockback),
+      });
+    }
+
+    /**
+     * 被超级即爆炸弹炸飞的滑稽弹飞彩蛋（不扣状态、不产币、不二次触发炸弹防套娃）。
+     */
+    triggerBombKnockback(spec = {}, timestamp = this._now()) {
+      if (!this._skillsEnabled || !this.isPetInteractive() || !this._petVisible) return false;
+      const ts = Number.isFinite(timestamp) ? timestamp : this._now();
+      const petPos = this._safePetCenter();
+      const fromX = Number.isFinite(spec.bombX) ? spec.bombX : petPos.x;
+      const fromY = Number.isFinite(spec.bombY) ? spec.bombY : petPos.y;
+      let dx = petPos.x - fromX;
+      let dy = petPos.y - fromY;
+      let dist = Math.hypot(dx, dy);
+      if (dist < 1e-2) {
+        const angle = this._rand01() * Math.PI * 2;
+        dx = Math.cos(angle);
+        dy = Math.sin(angle);
+        dist = 1;
+      }
+      const speed =
+        typeof spec.speedPxS === 'number' && Number.isFinite(spec.speedPxS) && spec.speedPxS > 0
+          ? spec.speedPxS
+          : 540;
+      const durationMs =
+        typeof spec.durationMs === 'number' && Number.isFinite(spec.durationMs) && spec.durationMs > 0
+          ? spec.durationMs
+          : 1400;
+
+      this._clearSkillRuntime();
+      this._startBounce(
+        { vx: (dx / dist) * speed, vy: (dy / dist) * speed },
+        ts,
+        {
+          durationMs,
+          fastStart: true,
+          isBombKnockback: true,
+        }
+      );
+      if (this._skillRuntime && this._skillRuntime.kind === 'bounce') {
+        this._skillRuntime.isBombKnockback = true;
+      }
+      return true;
     }
 
     _startPomodoroAlert(timestamp) {
@@ -1703,6 +1756,11 @@
                 durationMs,
                 flipX: this._rand01() < 0.5,
               };
+              this._eventBus.emit('pet:idle_action', {
+                actionId,
+                durationMs,
+                timestamp: now,
+              });
             }
           }
         } else if (this._microExpression) {

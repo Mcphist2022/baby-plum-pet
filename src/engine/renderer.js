@@ -337,7 +337,12 @@
 
   function findFirstFrame(anm2Data, animName, tickFloat = 0) {
     if (!anm2Data || !anm2Data.animations) return null;
-    const anim = anm2Data.animations[animName];
+    const anim =
+      anm2Data.animations[animName] ||
+      (anm2Data.defaultAnimation ? anm2Data.animations[anm2Data.defaultAnimation] : null) ||
+      (Array.isArray(anm2Data.animationNames) && anm2Data.animationNames.length > 0
+        ? anm2Data.animations[anm2Data.animationNames[0]]
+        : null);
     if (!anim || !anim.layers || anim.layers.length === 0) return null;
     const frames = anim.layers[0].frames;
     if (!frames || frames.length === 0) return null;
@@ -351,6 +356,47 @@
       if (tick < frames[i].endTick) return frames[i];
     }
     return frames[frames.length - 1];
+  }
+
+  function findAllLayerFrames(anm2Data, animName, tickFloat = 0) {
+    if (!anm2Data || !anm2Data.animations) return [];
+    const anim =
+      anm2Data.animations[animName] ||
+      (anm2Data.defaultAnimation ? anm2Data.animations[anm2Data.defaultAnimation] : null) ||
+      (Array.isArray(anm2Data.animationNames) && anm2Data.animationNames.length > 0
+        ? anm2Data.animations[anm2Data.animationNames[0]]
+        : null);
+    if (!anim || !anim.layers || anim.layers.length === 0) return [];
+
+    const layerDefs = anm2Data.layerDefs || {};
+    const sheets = anm2Data.spritesheets || {};
+    const out = [];
+
+    for (let li = 0; li < anim.layers.length; li += 1) {
+      const layer = anim.layers[li];
+      if (!layer || !layer.visible || !layer.frames || layer.frames.length === 0) continue;
+      const total = Math.max(1, layer.totalTicks > 0 ? layer.totalTicks : anim.durationTicks);
+      const tick = anim.loop
+        ? ((tickFloat % total) + total) % total
+        : Math.max(0, Math.min(total - 0.0001, tickFloat));
+      let frame = layer.frames[layer.frames.length - 1];
+      for (let fi = 0; fi < layer.frames.length; fi += 1) {
+        if (tick < layer.frames[fi].endTick) {
+          frame = layer.frames[fi];
+          break;
+        }
+      }
+      if (!frame || !frame.visible || frame.width <= 0 || frame.height <= 0) continue;
+      const def = layerDefs[String(layer.layerId)] || null;
+      const sheetId = def ? def.spritesheetId : '0';
+      out.push({
+        layerId: layer.layerId,
+        spritesheetId: sheetId,
+        spritesheetPath: sheets[sheetId] || '',
+        frame,
+      });
+    }
+    return out;
   }
 
   /**
@@ -990,35 +1036,48 @@
         if (!c || !c.active || !Number.isFinite(c.x) || !Number.isFinite(c.y)) continue;
         if (c.blinkHidden || c.alpha <= 0.01) continue;
 
-        const kind = c.kind === 'dime' || c.kind === 'nickel' ? c.kind : 'penny';
+        const kind =
+          c.kind === 'dime' || c.kind === 'nickel' || c.kind === 'golden' || c.kind === 'lucky'
+            ? c.kind
+            : 'penny';
+        const isV102ExtendedCoin = kind === 'golden' || kind === 'lucky';
         const coinScale = Number.isFinite(c.scale) && c.scale > 0 ? c.scale : 2;
         const animName = c.phase === 'appear' ? 'Appear' : c.phase === 'collect' ? 'Collect' : 'Idle';
 
-        // 地面小椭圆阴影（Collect 消散阶段隐藏）
-        if (c.phase !== 'collect') {
-          this._drawGroundShadow(c.x, c.y + 3, 10 * (coinScale / 2), 4.2 * (coinScale / 2), 0.28 * c.alpha, assets);
-        }
-
         const img = coinImages ? coinImages[kind] : null;
         const anm2 = coinAnm2 ? coinAnm2[kind] : null;
+
+        // 老用户 68 项核心态缺扩展素材时：金硬币/幸运硬币静默跳过绘制，零白块
+        if (isV102ExtendedCoin && (!canDraw || !img || !anm2)) {
+          continue;
+        }
+
         if (canDraw && img && anm2) {
           const cf = findFirstFrame(anm2, animName, c.animTick || 0);
-          if (cf && cf.visible) {
-            ctx.save();
-            ctx.imageSmoothingEnabled = false;
-            ctx.globalAlpha = Math.min(1, Math.max(0, c.alpha * (cf.alphaTint / 255)));
-            ctx.translate(Math.round(c.x), Math.round(c.y));
-            ctx.translate(cf.xPosition * coinScale, cf.yPosition * coinScale);
-            if (cf.rotation !== 0) {
-              ctx.rotate((cf.rotation * Math.PI) / 180);
-            }
-            ctx.scale((cf.xScale / 100) * coinScale, (cf.yScale / 100) * coinScale);
-            ctx.drawImage(img, cf.xCrop, cf.yCrop, cf.width, cf.height, -cf.xPivot, -cf.yPivot, cf.width, cf.height);
-            ctx.restore();
+          // Appear 首 7 帧 Visible=false 时保持原版隐身节奏（绝不漏绘阴影或占位椭圆）
+          if (!cf || !cf.visible) {
             continue;
           }
-          // Appear 首 7 帧 Visible=false 时保持原版隐身节奏
-          if (cf === null && c.phase === 'appear') continue;
+          if (c.phase !== 'collect') {
+            this._drawGroundShadow(c.x, c.y + 3, 10 * (coinScale / 2), 4.2 * (coinScale / 2), 0.28 * c.alpha, assets);
+          }
+          ctx.save();
+          ctx.imageSmoothingEnabled = false;
+          ctx.globalAlpha = Math.min(1, Math.max(0, c.alpha * (cf.alphaTint / 255)));
+          ctx.translate(Math.round(c.x), Math.round(c.y));
+          ctx.translate(cf.xPosition * coinScale, cf.yPosition * coinScale);
+          if (cf.rotation !== 0) {
+            ctx.rotate((cf.rotation * Math.PI) / 180);
+          }
+          ctx.scale((cf.xScale / 100) * coinScale, (cf.yScale / 100) * coinScale);
+          ctx.drawImage(img, cf.xCrop, cf.yCrop, cf.width, cf.height, -cf.xPivot, -cf.yPivot, cf.width, cf.height);
+          ctx.restore();
+          continue;
+        }
+
+        // 地面小椭圆阴影（缺图兜底路径，Collect 消散阶段隐藏）
+        if (c.phase !== 'collect') {
+          this._drawGroundShadow(c.x, c.y + 3, 10 * (coinScale / 2), 4.2 * (coinScale / 2), 0.28 * c.alpha, assets);
         }
 
         // 缺图安全回退：对应铜/灰/银像素占位硬币
@@ -1046,6 +1105,255 @@
 
         ctx.fillStyle = style.highlight;
         ctx.fillRect(Math.round(c.x - 4), Math.round(c.y - 8), 3, 2);
+        ctx.restore();
+      }
+    }
+
+    /**
+     * 层 4A-1：金硬币旧位瞬态收集特效（Collect 动画 + 金色星芒粒子）与新位出现十字星芒闪光（优先 effect_023_starflash.png）。
+     */
+    _drawCoinFx(coinFx, assets) {
+      if (!Array.isArray(coinFx) || coinFx.length === 0) return;
+
+      const ctx = this.ctx;
+      const canDraw = typeof ctx.drawImage === 'function';
+      const coinImages = assets && assets.coinImages ? assets.coinImages : null;
+      const coinAnm2 = assets && assets.coinAnm2 ? assets.coinAnm2 : null;
+      const starFlashImg = assets && assets.starFlashImage ? assets.starFlashImage : null;
+
+      for (let i = 0; i < coinFx.length; i += 1) {
+        const fx = coinFx[i];
+        if (!fx || !fx.active || !Number.isFinite(fx.x) || !Number.isFinite(fx.y)) continue;
+        const progress = Math.min(1, Math.max(0, fx.ageMs / Math.max(1, fx.durationMs)));
+        const alpha = Math.max(0, 1 - progress);
+        if (alpha <= 0.01) continue;
+
+        const scale = Number.isFinite(fx.scale) && fx.scale > 0 ? fx.scale : 2;
+
+        if (fx.type === 'collect_burst') {
+          // 1. 旧位原版 Collect 闪光动画（14 帧 64x64 金色星芒爆发）
+          if (!fx.sparklesOnly && canDraw && coinImages && coinImages.golden && coinAnm2 && coinAnm2.golden) {
+            const cf = findFirstFrame(coinAnm2.golden, 'Collect', fx.animTick || 0);
+            if (cf && cf.visible && cf.width > 0 && cf.height > 0) {
+              ctx.save();
+              ctx.imageSmoothingEnabled = false;
+              ctx.globalAlpha = Math.min(1, Math.max(0, alpha * (cf.alphaTint / 255)));
+              ctx.translate(Math.round(fx.x), Math.round(fx.y));
+              ctx.translate(cf.xPosition * scale, cf.yPosition * scale);
+              if (cf.rotation !== 0) ctx.rotate((cf.rotation * Math.PI) / 180);
+              ctx.scale((cf.xScale / 100) * scale, (cf.yScale / 100) * scale);
+              ctx.drawImage(
+                coinImages.golden,
+                cf.xCrop,
+                cf.yCrop,
+                cf.width,
+                cf.height,
+                -cf.xPivot,
+                -cf.yPivot,
+                cf.width,
+                cf.height
+              );
+              ctx.restore();
+            }
+          }
+
+          // 2. 金色星芒粒子散开（6 颗十字小星芒向外辐射淡出）
+          const particleCount = 6;
+          const easeOut = 1 - (1 - progress) * (1 - progress);
+          const radius = (8 + easeOut * 24) * (scale / 2);
+          ctx.save();
+          ctx.globalAlpha = Math.min(1, alpha * 1.15);
+          for (let p = 0; p < particleCount; p += 1) {
+            const ang = (fx.seed || 0) + (p * Math.PI * 2) / particleCount;
+            const px = Math.round(fx.x + Math.cos(ang) * radius);
+            const py = Math.round(fx.y - 4 * (scale / 2) + Math.sin(ang) * radius * 0.78);
+            const arm = Math.max(2, Math.round((4.5 - progress * 2.5) * (scale / 2)));
+            ctx.fillStyle = p % 2 === 0 ? '#fef08a' : '#facc15';
+            ctx.fillRect(px - arm, py - 1, arm * 2 + 1, 2);
+            ctx.fillRect(px - 1, py - arm, 2, arm * 2 + 1);
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(px - 1, py - 1, 2, 2);
+          }
+          ctx.restore();
+        } else if (fx.type === 'appear_flash') {
+          // 新位置：金色/白色十字星芒 + 水平拉伸闪光（优先 effect_023_starflash.png）
+          const flashY = Math.round(fx.y - 6 * (scale / 2));
+          const flashX = Math.round(fx.x);
+          const burstAlpha = progress < 0.25 ? progress / 0.25 : Math.max(0, 1 - (progress - 0.25) / 0.75);
+          const stretchX = 1.65 - progress * 0.85;
+          const stretchY = 0.55 + Math.sin(progress * Math.PI) * 0.85;
+
+          if (canDraw && isDrawableImage(starFlashImg)) {
+            const sw = typeof starFlashImg.naturalWidth === 'number' && starFlashImg.naturalWidth > 0 ? starFlashImg.naturalWidth : 32;
+            const sh = typeof starFlashImg.naturalHeight === 'number' && starFlashImg.naturalHeight > 0 ? starFlashImg.naturalHeight : 32;
+            const tileW = sw >= 64 ? 32 : sw;
+            const tileH = sh >= 64 ? 32 : sh;
+            const frameCols = Math.max(1, Math.floor(sw / tileW));
+            const frameIdx = Math.min(frameCols - 1, Math.floor(progress * frameCols));
+            ctx.save();
+            ctx.imageSmoothingEnabled = false;
+            ctx.globalAlpha = Math.min(1, burstAlpha * 0.95);
+            ctx.translate(flashX, flashY);
+            ctx.scale(scale * stretchX, scale * stretchY);
+            ctx.drawImage(
+              starFlashImg,
+              frameIdx * tileW,
+              0,
+              tileW,
+              tileH,
+              -tileW / 2,
+              -tileH / 2,
+              tileW,
+              tileH
+            );
+            ctx.restore();
+          }
+
+          // 叠加清晰金色/白色十字星芒与水平拉伸高光束（增强辨识度且在缺 starFlash 图时作像素兜底）
+          const hArm = Math.max(4, Math.round((22 * (1 - progress * 0.55)) * (scale / 2)));
+          const vArm = Math.max(3, Math.round((14 * Math.sin(Math.min(1, progress * 1.15) * Math.PI)) * (scale / 2)));
+          ctx.save();
+          ctx.globalAlpha = Math.min(1, burstAlpha * 0.92);
+          ctx.fillStyle = '#fde047';
+          ctx.fillRect(flashX - hArm, flashY - 2, hArm * 2, 4);
+          ctx.fillRect(flashX - 2, flashY - vArm, 4, vArm * 2);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(flashX - Math.round(hArm * 0.65), flashY - 1, Math.round(hArm * 1.3), 2);
+          ctx.fillRect(flashX - 1, flashY - Math.round(vArm * 0.7), 2, Math.round(vArm * 1.4));
+          ctx.restore();
+        }
+      }
+    }
+
+    /**
+     * 层 1B：超级即爆炸弹地面焦痕（3000ms 线性淡出，缺素材静默跳过零白块）。
+     */
+    _drawBombCraters(craters, assets) {
+      if (!Array.isArray(craters) || craters.length === 0) return;
+      const ctx = this.ctx;
+      if (typeof ctx.drawImage !== 'function') return;
+      const img = assets && assets.bombImages ? assets.bombImages.crater : null;
+      const anm2 = assets && assets.bombAnm2 ? assets.bombAnm2.crater : null;
+      if (!img || !anm2) return;
+
+      const cf = findFirstFrame(anm2, anm2.defaultAnimation || 'Idle', 0);
+      if (!cf || !cf.visible || cf.width <= 0 || cf.height <= 0) return;
+
+      for (let i = 0; i < craters.length; i += 1) {
+        const cr = craters[i];
+        if (!cr || !cr.active || !Number.isFinite(cr.x) || !Number.isFinite(cr.y)) continue;
+        const alpha = Number.isFinite(cr.alpha) ? Math.min(1, Math.max(0, cr.alpha)) : 0;
+        if (alpha <= 0.01) continue;
+
+        const scale = Number.isFinite(cr.scale) && cr.scale > 0 ? cr.scale : 2;
+        ctx.save();
+        ctx.imageSmoothingEnabled = false;
+        ctx.globalAlpha = alpha * (cf.alphaTint / 255);
+        ctx.translate(Math.round(cr.x), Math.round(cr.y));
+        ctx.translate(cf.xPosition * scale, cf.yPosition * scale);
+        if (cf.rotation !== 0) ctx.rotate((cf.rotation * Math.PI) / 180);
+        ctx.scale((cf.xScale / 100) * scale, (cf.yScale / 100) * scale);
+        ctx.drawImage(img, cf.xCrop, cf.yCrop, cf.width, cf.height, -cf.xPivot, -cf.yPivot, cf.width, cf.height);
+        ctx.restore();
+      }
+    }
+
+    /**
+     * 层 4A-2：超级即爆炸弹（红笑脸，多图层：炸弹本体 + 引信火花，缺素材静默跳过零白块）。
+     */
+    _drawBombs(bombs, assets) {
+      if (!Array.isArray(bombs) || bombs.length === 0) return;
+      const ctx = this.ctx;
+      if (typeof ctx.drawImage !== 'function') return;
+      const bombImages = assets && assets.bombImages ? assets.bombImages : null;
+      const anm2 = assets && assets.bombAnm2 ? assets.bombAnm2.bomb : null;
+      if (!bombImages || !bombImages.pickup || !anm2) return;
+
+      const animName =
+        (anm2.animations && (anm2.animations.Pulse ? 'Pulse' : anm2.animations.Idle ? 'Idle' : anm2.defaultAnimation)) ||
+        'Pulse';
+
+      for (let i = 0; i < bombs.length; i += 1) {
+        const b = bombs[i];
+        if (!b || !b.active || !Number.isFinite(b.x) || !Number.isFinite(b.y)) continue;
+
+        const baseScale = Number.isFinite(b.scale) && b.scale > 0 ? b.scale : 2;
+        const pulse = Number.isFinite(b.pulseScale) && b.pulseScale > 0 ? b.pulseScale : 1;
+        const drawScale = baseScale * pulse;
+
+        this._drawGroundShadow(b.x, b.y + 4, 14 * (baseScale / 2), 5.5 * (baseScale / 2), 0.34, assets);
+
+        const layers = findAllLayerFrames(anm2, animName, b.animTick || 0);
+        if (layers.length === 0) continue;
+
+        ctx.save();
+        ctx.imageSmoothingEnabled = false;
+        ctx.translate(Math.round(b.x), Math.round(b.y));
+        if (b.facingFlipX) ctx.scale(-1, 1);
+
+        for (let li = 0; li < layers.length; li += 1) {
+          const item = layers[li];
+          const cf = item.frame;
+          const isSpark =
+            /spark/i.test(item.spritesheetPath) || (item.spritesheetId !== '0' && Boolean(bombImages.spark));
+          const sheetImg = isSpark ? bombImages.spark : bombImages.pickup;
+          if (!sheetImg) continue;
+
+          ctx.save();
+          ctx.globalAlpha = Math.min(1, Math.max(0, cf.alphaTint / 255));
+          ctx.translate(cf.xPosition * drawScale, cf.yPosition * drawScale);
+          if (cf.rotation !== 0) ctx.rotate((cf.rotation * Math.PI) / 180);
+          ctx.scale((cf.xScale / 100) * drawScale, (cf.yScale / 100) * drawScale);
+          if (!isSpark && b.flashRatio > 0.05 && typeof ctx.filter === 'string') {
+            const bright = Math.round(100 + b.flashRatio * 115);
+            ctx.filter = `brightness(${bright}%)`;
+          }
+          ctx.drawImage(
+            sheetImg,
+            cf.xCrop,
+            cf.yCrop,
+            cf.width,
+            cf.height,
+            -cf.xPivot,
+            -cf.yPivot,
+            cf.width,
+            cf.height
+          );
+          ctx.restore();
+        }
+        ctx.restore();
+      }
+    }
+
+    /**
+     * 层 4D：超级即爆炸弹引爆烟雾特效（缺素材静默跳过零白块）。
+     */
+    _drawBombExplosions(explosions, assets) {
+      if (!Array.isArray(explosions) || explosions.length === 0) return;
+      const ctx = this.ctx;
+      if (typeof ctx.drawImage !== 'function') return;
+      const img = assets && assets.bombImages ? assets.bombImages.explosion : null;
+      const anm2 = assets && assets.bombAnm2 ? assets.bombAnm2.explosion : null;
+      if (!img || !anm2) return;
+
+      const animName =
+        (anm2.animations && (anm2.animations.Explosion ? 'Explosion' : anm2.defaultAnimation)) || 'Explosion';
+
+      for (let i = 0; i < explosions.length; i += 1) {
+        const ex = explosions[i];
+        if (!ex || !ex.active || !Number.isFinite(ex.x) || !Number.isFinite(ex.y)) continue;
+        const cf = findFirstFrame(anm2, animName, ex.animTick || 0);
+        if (!cf || !cf.visible || cf.width <= 0 || cf.height <= 0) continue;
+
+        const scale = Number.isFinite(ex.scale) && ex.scale > 0 ? ex.scale : 2;
+        ctx.save();
+        ctx.imageSmoothingEnabled = false;
+        ctx.globalAlpha = Math.min(1, Math.max(0, cf.alphaTint / 255));
+        ctx.translate(Math.round(ex.x), Math.round(ex.y));
+        ctx.translate(cf.xPosition * scale, cf.yPosition * scale);
+        if (cf.rotation !== 0) ctx.rotate((cf.rotation * Math.PI) / 180);
+        ctx.scale((cf.xScale / 100) * scale, (cf.yScale / 100) * scale);
+        ctx.drawImage(img, cf.xCrop, cf.yCrop, cf.width, cf.height, -cf.xPivot, -cf.yPivot, cf.width, cf.height);
         ctx.restore();
       }
     }
@@ -1134,7 +1442,7 @@
     /**
      * 层 4B：糖梅宝宝本体（优先原版 babyplum.png + .anm2 Q 弹果冻渲染；缺图回退像素占位圆）。
      */
-    _drawPet(pet, assets) {
+    _drawPet(pet, assets, options = null) {
       if (!pet || pet.visible === false || !Number.isFinite(pet.x) || !Number.isFinite(pet.y)) return;
 
       const ctx = this.ctx;
@@ -1221,8 +1529,14 @@
         }
       }
 
-      // 轻量占位视觉脉冲反馈（手势触发瞬间外扩光环）
-      if (pet.feedback && typeof pet.feedback.color === 'string' && Number.isFinite(pet.feedback.progress)) {
+      // 轻量视觉脉冲反馈（手势触发瞬间外扩光环；仅在 F9 调试 HUD 开启时渲染）
+      const showGestureFeedback = Boolean(options && options.debugHudVisible);
+      if (
+        showGestureFeedback &&
+        pet.feedback &&
+        typeof pet.feedback.color === 'string' &&
+        Number.isFinite(pet.feedback.progress)
+      ) {
         const baseRadius = Number.isFinite(pet.bodyRadius) && pet.bodyRadius > 0 ? pet.bodyRadius : 24;
         const progress = Math.min(1, Math.max(0, pet.feedback.progress));
         const ringRadius = baseRadius + 4 + progress * 14;
@@ -1568,9 +1882,12 @@
       const petScale = frame.pet && Number.isFinite(frame.pet.scale) ? frame.pet.scale : 2;
       const assets = frame.assets && typeof frame.assets === 'object' ? frame.assets : null;
 
-      // 1. 地面红血泊（最底）
+      // 1. 地面红血泊与爆炸焦痕（最底）
       if (frame.fx && frame.fx.stains) {
         this._drawWaterStains(frame.fx.stains, petScale, assets);
+      }
+      if (frame.fx && frame.fx.bombCraters) {
+        this._drawBombCraters(frame.fx.bombCraters, assets);
       }
 
       // 2. 地面阴影（泪弹阴影 + 宠物阴影）
@@ -1594,15 +1911,28 @@
         }
       }
 
-      // 4. 实体交互层（桌面硬币 → 溜溜笛 → 糖梅宝宝 .anm2 本体 → 头顶轻提醒提示 → 双击纯穿透小羊皮纸）
+      const debugHudVisible =
+        Boolean(debugHud && typeof debugHud.isVisible === 'function' && debugHud.isVisible()) ||
+        Boolean(frame.debugHudVisible);
+
+      // 4. 实体交互层（桌面硬币 → 硬币瞬态星芒特效 → 红笑脸炸弹 → 溜溜笛 → 糖梅宝宝 .anm2 本体 → 爆炸烟雾 → 头顶轻提醒提示 → 双击纯穿透小羊皮纸）
       if (frame.coins && Array.isArray(frame.coins)) {
         this._drawCoins(frame.coins, assets);
+      }
+      if (frame.fx && frame.fx.coinFx) {
+        this._drawCoinFx(frame.fx.coinFx, assets);
+      }
+      if (frame.fx && frame.fx.bombs) {
+        this._drawBombs(frame.fx.bombs, assets);
       }
       if (frame.flute && frame.flute.visible) {
         this._drawFlute(frame.flute, assets);
       }
       if (frame.pet) {
-        this._drawPet(frame.pet, assets);
+        this._drawPet(frame.pet, assets, { debugHudVisible });
+      }
+      if (frame.fx && frame.fx.bombExplosions) {
+        this._drawBombExplosions(frame.fx.bombExplosions, assets);
       }
       if (frame.reminderHint && frame.reminderHint.active) {
         this._drawReminderHint(frame.reminderHint, frame.pet, frame.viewport, frame.workArea, assets);

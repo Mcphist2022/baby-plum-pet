@@ -47,9 +47,11 @@
     <script src="./src/core/audio.js"></script>
     <script src="./src/core/economy.js"></script>
     <script src="./src/core/reminders.js"></script>
+    <script src="./src/core/v102_drops.js"></script>
     <script src="./src/engine/renderer.js"></script>
     <script src="./src/engine/bullet_pool.js"></script>
     <script src="./src/engine/coin_pool.js"></script>
+    <script src="./src/engine/bomb_pool.js"></script>
     <script src="./src/engine/debug_hud.js"></script>
     <script src="./src/pet/sprite_loader.js"></script>
     <script src="./src/pet/input_router.js"></script>
@@ -60,7 +62,7 @@
     <script src="./src/app.js"></script>
     <script>
       if (window.BabyPlum && typeof window.BabyPlum.startApp === 'function') {
-        window.BabyPlum.startApp();
+        window.BabyPlum.appPromise = window.BabyPlum.startApp();
       }
     </script>
   </body>

@@ -19,7 +19,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 const VALID_SCALES = [1, 1.5, 2, 3];
 const VALID_SKINS = ['classic', 'delirium', 'fruity', 'delirium_fruity'];
-const VALID_COIN_KINDS = ['penny', 'nickel', 'dime'];
+const VALID_COIN_KINDS = ['penny', 'nickel', 'dime', 'golden', 'lucky'];
 const VALID_TIMER_MODES = ['test', '25m', '45m', 'custom'];
 
 const CHANNELS = Object.freeze({
@@ -69,6 +69,10 @@ const CHANNELS = Object.freeze({
   CONSUME_STARTUP_FLUTE: 'baby-plum:consume-startup-flute',
   REMINDER_HOURLY: 'baby-plum:reminder-hourly',
   REMINDER_SEDENTARY: 'baby-plum:reminder-sedentary',
+  GET_FULLSCREEN_STATUS: 'baby-plum:get-fullscreen-status',
+  DEV_TRIGGER: 'baby-plum:dev-trigger',
+  DEV_TRIGGER_RESULT: 'baby-plum:dev-trigger-result',
+  ASSETS_RELOADED: 'baby-plum:assets-reloaded',
 });
 
 /**
@@ -233,8 +237,8 @@ const babyPlumApi = Object.freeze({
   },
 
   /**
-   * 向主进程单一账本上报硬币拾取、关闭掉币时的自动入账/清屏折算或定时完成发币事件（由主进程校验金额并原子落盘）。
-   * @param {{ source: 'pickup' | 'auto' | 'flush' | 'timer', kind?: string, penny?: number, nickel?: number, dime?: number, mode?: string, minutes?: number | null }} payload
+   * 向主进程单一账本上报硬币拾取、金硬币折算、关闭掉币时的自动入账/清屏折算或定时完成发币事件（由主进程校验金额并原子落盘）。
+   * @param {{ source: 'pickup' | 'auto' | 'golden_burst' | 'flush' | 'timer', kind?: string, count?: number, penny?: number, nickel?: number, dime?: number, goldenBurstCoins?: number, lucky?: number, mode?: string, minutes?: number | null }} payload
    */
   earnCoins(payload) {
     if (!payload || typeof payload !== 'object') return;
@@ -243,13 +247,29 @@ const babyPlumApi = Object.freeze({
       ipcRenderer.send(CHANNELS.ECONOMY_EARN, { source: payload.source, kind });
       return;
     }
+    if (payload.source === 'golden_burst') {
+      const count = Number.isSafeInteger(payload.count) && payload.count > 0 ? Math.min(30, payload.count) : 0;
+      if (count > 0) {
+        ipcRenderer.send(CHANNELS.ECONOMY_EARN, { source: 'golden_burst', count });
+      }
+      return;
+    }
     if (payload.source === 'flush') {
-      const clampCount = (n) => (Number.isSafeInteger(n) && n > 0 ? Math.min(24, n) : 0);
+      const clampCount = (n, max = 24) => (Number.isSafeInteger(n) && n > 0 ? Math.min(max, n) : 0);
       const penny = clampCount(payload.penny);
       const nickel = clampCount(payload.nickel);
       const dime = clampCount(payload.dime);
-      if (penny + nickel + dime > 0) {
-        ipcRenderer.send(CHANNELS.ECONOMY_EARN, { source: 'flush', penny, nickel, dime });
+      const goldenBurstCoins = clampCount(payload.goldenBurstCoins, 30);
+      const lucky = clampCount(payload.lucky);
+      if (penny + nickel + dime + goldenBurstCoins + lucky > 0) {
+        ipcRenderer.send(CHANNELS.ECONOMY_EARN, {
+          source: 'flush',
+          penny,
+          nickel,
+          dime,
+          goldenBurstCoins,
+          lucky,
+        });
       }
       return;
     }
@@ -530,6 +550,73 @@ const babyPlumApi = Object.freeze({
    */
   onReminderSedentary(callback) {
     return subscribe(CHANNELS.REMINDER_SEDENTARY, callback);
+  },
+
+  /**
+   * 查询主进程缓存（1000ms TTL，支持 force 强制即时刷新）的系统全屏独占/演示状态与前台窗口诊断信息。
+   * @param {{ force?: boolean }} [options]
+   * @returns {Promise<{ fullscreenPaused: boolean, qunsState: number | null, checkedAt: number, fgDiag?: object | null }>}
+   */
+  getFullscreenStatus(options) {
+    const force = Boolean(options && typeof options === 'object' && options.force);
+    return ipcRenderer.invoke(CHANNELS.GET_FULLSCREEN_STATUS, { force });
+  },
+
+  /**
+   * 监听主进程素材导入/补全完成后的免重启热重载通知。
+   */
+  onAssetsReloaded(callback) {
+    return subscribe(CHANNELS.ASSETS_RELOADED, callback);
+  },
+
+  /**
+   * 监听主进程隔离调试触发事件（仅当 BABY_PLUM_ENABLE_DEV_TRIGGERS=1 时主进程才会派发）。
+   */
+  onDevTrigger(callback) {
+    return subscribe(CHANNELS.DEV_TRIGGER, callback);
+  },
+
+  /**
+   * 向主进程回传隔离调试热键（F6/F7/F8）执行结果，确保 stdout 明确打印坐标或结构化拦截诊断。
+   */
+  reportDevTriggerResult(result) {
+    if (!result || typeof result !== 'object') return;
+    const sanitizeRect = (r) =>
+      r &&
+      typeof r === 'object' &&
+      Number.isFinite(r.left) &&
+      Number.isFinite(r.top) &&
+      Number.isFinite(r.right) &&
+      Number.isFinite(r.bottom)
+        ? {
+            left: Math.round(r.left),
+            top: Math.round(r.top),
+            right: Math.round(r.right),
+            bottom: Math.round(r.bottom),
+          }
+        : null;
+    ipcRenderer.send(CHANNELS.DEV_TRIGGER_RESULT, {
+      kind: typeof result.kind === 'string' ? result.kind.slice(0, 32) : 'unknown',
+      accelerator: typeof result.accelerator === 'string' ? result.accelerator.slice(0, 16) : '',
+      ok: Boolean(result.ok),
+      reason: typeof result.reason === 'string' ? result.reason.slice(0, 96) : '',
+      x: Number.isFinite(result.x) ? Math.round(result.x) : null,
+      y: Number.isFinite(result.y) ? Math.round(result.y) : null,
+      qunsState:
+        typeof result.qunsState === 'number' && Number.isFinite(result.qunsState) ? result.qunsState : null,
+      fullscreenPaused:
+        typeof result.fullscreenPaused === 'boolean' ? result.fullscreenPaused : null,
+      fgPid: typeof result.fgPid === 'number' && Number.isFinite(result.fgPid) ? result.fgPid : null,
+      fgClassName: typeof result.fgClassName === 'string' ? result.fgClassName.slice(0, 128) : '',
+      isVisible: typeof result.isVisible === 'boolean' ? result.isVisible : null,
+      isIconic: typeof result.isIconic === 'boolean' ? result.isIconic : null,
+      fgRect: sanitizeRect(result.fgRect),
+      monitorRect: sanitizeRect(result.monitorRect),
+      activeBombs:
+        typeof result.activeBombs === 'number' && Number.isFinite(result.activeBombs)
+          ? Math.max(0, Math.floor(result.activeBombs))
+          : null,
+    });
   },
 
   /**

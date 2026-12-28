@@ -6,7 +6,7 @@
  *     官方解包相对路径、多级候选路径（优先 Repentance+ resources-dlc3 / resources.zh / resources，
  *     纯 Repentance 次候选命中 resources-dlc3.zh 字体与 SlotSpawn 原生音效）与重建目标。
  *   - 纯代码静态清单，不读写任何外部二进制资产，供 isaac_importer.js 与单测复用。
- *   - 21 音效与 47 直拷映射已按真值库全量 SHA-256/PCM 反查校准；跨版本差异项保持“首候选忏悔+ 真值、
+ *   - 21 音效与 42 直拷映射已按真值库全量 SHA-256/PCM 反查校准；跨版本差异项保持“首候选忏悔+ 真值、
  *     次候选纯忏悔原生路径”，导入器绝不回退读取仓库或外置 assets/raw。
  */
 'use strict';
@@ -20,7 +20,7 @@ const path = require('node:path');
  * sources: 相对于游戏根目录的官方解包候选路径（按 Repentance 优先顺序）
  */
 const DIRECT_ASSET_MAPPINGS = Object.freeze([
-  // 1. 宠物、弹幕、金币与选项条 .anm2（12）
+  // 1. 宠物、弹幕、金币与选项条 .anm2（11）
   {
     targetRel: '908.000_baby plum.anm2',
     category: 'pet',
@@ -55,11 +55,6 @@ const DIRECT_ASSET_MAPPINGS = Object.freeze([
     targetRel: 'tears/variants/1000.102_bullet poof_hush.anm2',
     category: 'tears',
     sources: ['resources/gfx/1000.102_bullet poof_hush.anm2'],
-  },
-  {
-    targetRel: 'tears/variants/1000.025_creep (white).anm2',
-    category: 'tears',
-    sources: ['resources/gfx/1000.025_creep (white).anm2'],
   },
   {
     targetRel: 'coins/005.021_penny.anm2',
@@ -171,7 +166,7 @@ const DIRECT_ASSET_MAPPINGS = Object.freeze([
     ],
   },
 
-  // 4. 控制面板与地下室 UI 贴图（21）
+  // 4. 控制面板与地下室 UI 贴图（17）
   {
     targetRel: 'ui_theme/hearts/ui_hearts.png',
     category: 'ui',
@@ -218,11 +213,6 @@ const DIRECT_ASSET_MAPPINGS = Object.freeze([
     sources: ['resources-dlc3/gfx/ui/main menu/charactermenubg.png', 'resources/gfx/ui/main menu/charactermenubg.png'],
   },
   {
-    targetRel: 'ui_theme/main_menu/seedwidget.png',
-    category: 'ui',
-    sources: ['resources/gfx/ui/main menu/seedwidget.png'],
-  },
-  {
     targetRel: 'rooms/doors/door_00_shopdoor.png',
     category: 'basement',
     sources: ['resources/gfx/grid/door_00_shopdoor.png'],
@@ -243,11 +233,6 @@ const DIRECT_ASSET_MAPPINGS = Object.freeze([
     sources: ['resources/gfx/grid/door_16_doublelock.png'],
   },
   {
-    targetRel: 'rooms/doors/grid_locks.png',
-    category: 'basement',
-    sources: ['resources/gfx/grid/grid_locks.png'],
-  },
-  {
     targetRel: 'shop/restock_machine/slot_010_restockmachine.png',
     category: 'basement',
     sources: ['resources/gfx/items/slots/slot_010_restockmachine.png'],
@@ -263,19 +248,9 @@ const DIRECT_ASSET_MAPPINGS = Object.freeze([
     sources: ['resources-dlc3/gfx/items/levelitem_001_itemaltar.png', 'resources/gfx/items/levelitem_001_itemaltar.png'],
   },
   {
-    targetRel: 'items/pedestal/questionmark.png',
-    category: 'basement',
-    sources: ['resources/gfx/items/collectibles/questionmark.png'],
-  },
-  {
     targetRel: 'rooms/dice_room/diceroomprops.png',
     category: 'basement',
     sources: ['resources/gfx/effects/diceroomprops.png'],
-  },
-  {
-    targetRel: 'rooms/minimap/minimap_icons.png',
-    category: 'basement',
-    sources: ['resources-dlc3/gfx/ui/minimap_icons.png', 'resources/gfx/ui/minimap_icons.png'],
   },
 ]);
 
@@ -438,7 +413,26 @@ const REBUILT_ASSET_TARGETS = Object.freeze([
 ]);
 
 /**
- * 重建道具目录/图集/溜溜笛所需源文件路径（优先 Repentance resources-dlc3）
+ * 13 色药丸官方 .anm2 清单（用于重建 pocket_catalog.json 的 13 色桌面裁切框）
+ */
+const PILL_COLOR_ANM2_SPECS = Object.freeze([
+  { colorId: 1, key: 'blue-blue', nameZh: '蓝-蓝', sources: ['resources/gfx/005.071_pill blue-blue.anm2'] },
+  { colorId: 2, key: 'white-blue', nameZh: '白-蓝', sources: ['resources/gfx/005.072_pill white-blue.anm2'] },
+  { colorId: 3, key: 'orange-orange', nameZh: '橙-橙', sources: ['resources/gfx/005.073_pill orange-orange.anm2'] },
+  { colorId: 4, key: 'white-white', nameZh: '白-白', sources: ['resources/gfx/005.074_pill white-white.anm2'] },
+  { colorId: 5, key: 'dots-red', nameZh: '红斑-红', sources: ['resources/gfx/005.075_pill dots-red.anm2'] },
+  { colorId: 6, key: 'pink-red', nameZh: '粉-红', sources: ['resources/gfx/005.076_pill pink-red.anm2'] },
+  { colorId: 7, key: 'blue-cadetblue', nameZh: '蓝-灰蓝', sources: ['resources/gfx/005.077_pill blue-cadetblue.anm2'] },
+  { colorId: 8, key: 'yellow-orange', nameZh: '黄-橙', sources: ['resources/gfx/005.078_pill yellow-orange.anm2'] },
+  { colorId: 9, key: 'dots-white', nameZh: '白斑-白', sources: ['resources/gfx/005.079_pill dots-white.anm2'] },
+  { colorId: 10, key: 'white-azure', nameZh: '白-天蓝', sources: ['resources/gfx/005.080_pill white-azure.anm2'] },
+  { colorId: 11, key: 'black-yellow', nameZh: '黑-黄', sources: ['resources/gfx/005.081_pill black-yellow.anm2'] },
+  { colorId: 12, key: 'white-black', nameZh: '白-黑', sources: ['resources/gfx/005.082_pill white-black.anm2'] },
+  { colorId: 13, key: 'white-yellow', nameZh: '白-黄', sources: ['resources/gfx/005.083_pill white-yellow.anm2'] },
+]);
+
+/**
+ * 重建道具目录/图集/溜溜笛/v1.0.2 口袋图鉴所需源文件路径（优先 Repentance resources-dlc3）
  */
 const REBUILD_SOURCE_FILES = Object.freeze({
   itemsXml: ['resources-dlc3/items.xml', 'resources/items.xml'],
@@ -446,12 +440,204 @@ const REBUILD_SOURCE_FILES = Object.freeze({
   stringtableSta: ['resources-dlc3/stringtable.sta', 'resources/stringtable.sta'],
   plumFluteCollectible: ['resources/gfx/items/collectibles/collectibles_650_plumflute.png'],
   collectiblesDirs: ['resources-dlc3/gfx/items/collectibles', 'resources/gfx/items/collectibles'],
+  pocketitemsXml: ['resources-dlc3/pocketitems.xml', 'resources/pocketitems.xml'],
+  uiCardfrontsAnm2: ['resources/gfx/ui/ui_cardfronts.anm2'],
+  uiCardspillsAnm2: ['resources/gfx/ui/ui_cardspills.anm2'],
+  pillColorAnm2s: PILL_COLOR_ANM2_SPECS,
 });
 
 /**
- * 全量活跃运行文件清单（用于 staging 完整性校验与缺素材标记检测）。
+ * v1.0.2 扩展直接拷贝素材（金/幸运硬币、超级即爆炸弹、塔罗牌、药丸）
  */
-const REQUIRED_ACTIVE_FILES = Object.freeze(
+const V102_DIRECT_ASSET_MAPPINGS = Object.freeze([
+  // 1. 金硬币 & 幸运硬币（4）
+  {
+    targetRel: 'coins/golden_penny.png',
+    category: 'v102_coins',
+    sources: ['resources/gfx/items/pick ups/golden_penny.png'],
+  },
+  {
+    targetRel: 'coins/005.027_golden penny.anm2',
+    category: 'v102_coins',
+    sources: ['resources/gfx/005.027_golden penny.anm2'],
+  },
+  {
+    targetRel: 'coins/pickup_002_lucky_penny.png',
+    category: 'v102_coins',
+    sources: ['resources/gfx/items/pick ups/pickup_002_lucky_penny.png'],
+  },
+  {
+    targetRel: 'coins/005.026_lucky penny.anm2',
+    category: 'v102_coins',
+    sources: ['resources/gfx/005.026_lucky penny.anm2'],
+  },
+
+  // 2. 超级即爆炸弹 Mega Troll Bomb（7：已按 .anm2 <Spritesheets> 闭环审计剔除未引用的 pickup_016_bomb2.png，补齐 bomb_spark.png）
+  {
+    targetRel: 'v102/bombs/004.004_megatroll bomb.anm2',
+    category: 'v102_bombs',
+    sources: ['resources/gfx/004.004_megatroll bomb.anm2'],
+  },
+  {
+    targetRel: 'v102/bombs/1000.001_bomb explosion.anm2',
+    category: 'v102_bombs',
+    sources: ['resources/gfx/1000.001_bomb explosion.anm2'],
+  },
+  {
+    targetRel: 'v102/bombs/1000.018_bomb crater.anm2',
+    category: 'v102_bombs',
+    sources: ['resources/gfx/1000.018_bomb crater.anm2'],
+  },
+  {
+    targetRel: 'v102/bombs/pickup_016_bomb.png',
+    category: 'v102_bombs',
+    sources: ['resources/gfx/items/pick ups/pickup_016_bomb.png'],
+  },
+  {
+    targetRel: 'v102/bombs/bomb_spark.png',
+    category: 'v102_bombs',
+    sources: ['resources/gfx/items/pick ups/bomb_spark.png'],
+  },
+  {
+    targetRel: 'v102/bombs/effect_029_explosion.png',
+    category: 'v102_bombs',
+    sources: ['resources/gfx/effects/effect_029_explosion.png'],
+  },
+  {
+    targetRel: 'v102/bombs/effect_017_bombradius.png',
+    category: 'v102_bombs',
+    sources: ['resources/gfx/effects/effect_017_bombradius.png'],
+  },
+
+  // 3. 塔罗牌正/逆位（8：含卡牌/药丸共享星光贴图 effect_023_starflash.png）
+  {
+    targetRel: 'v102/pocket/005.301_tarot card.anm2',
+    category: 'v102_pocket',
+    sources: ['resources/gfx/005.301_tarot card.anm2'],
+  },
+  {
+    targetRel: 'v102/pocket/005.300.14_reverse tarot card.anm2',
+    category: 'v102_pocket',
+    sources: ['resources/gfx/005.300.14_reverse tarot card.anm2'],
+  },
+  {
+    targetRel: 'v102/pocket/pickup_017_card.png',
+    category: 'v102_pocket',
+    sources: ['resources/gfx/items/pick ups/pickup_017_card.png'],
+  },
+  {
+    targetRel: 'v102/pocket/ui_cardfronts.anm2',
+    category: 'v102_pocket',
+    sources: ['resources/gfx/ui/ui_cardfronts.anm2'],
+  },
+  {
+    targetRel: 'v102/pocket/ui_cardfronts.png',
+    category: 'v102_pocket',
+    sources: ['resources/gfx/ui/ui_cardfronts.png'],
+  },
+  {
+    targetRel: 'v102/pocket/ui_cardspills.anm2',
+    category: 'v102_pocket',
+    sources: ['resources/gfx/ui/ui_cardspills.anm2'],
+  },
+  {
+    targetRel: 'v102/pocket/ui_cardspills.png',
+    category: 'v102_pocket',
+    sources: ['resources/gfx/ui/ui_cardspills.png'],
+  },
+  {
+    targetRel: 'v102/pocket/effect_023_starflash.png',
+    category: 'v102_pocket',
+    sources: ['resources/gfx/effects/effect_023_starflash.png'],
+  },
+
+  // 4. 药丸（贴图 + 通用骨架 .anm2；13 色裁切框由 rebuildPocketCatalog 写入 pocket_catalog.json）
+  {
+    targetRel: 'v102/pocket/pickup_007_pill.png',
+    category: 'v102_pocket',
+    sources: ['resources/gfx/items/pick ups/pickup_007_pill.png'],
+  },
+  {
+    targetRel: 'v102/pocket/005.071_pill blue-blue.anm2',
+    category: 'v102_pocket',
+    sources: ['resources/gfx/005.071_pill blue-blue.anm2'],
+  },
+]);
+
+/**
+ * v1.0.2 扩展音效映射（11 个，全部在 Batch 2–4 有明确消费方）
+ * 注：经游戏原版 sounds.xml 核真，标准炸弹/超级即爆炸弹引爆音为 SOUND_BOSS1_EXPLOSIONS（id=182）
+ * 对应的 boss explosions 0.wav / boss explosions 1.wav（而非 id=184 explosion_strong1.wav）。
+ */
+const V102_SFX_ASSET_MAPPINGS = Object.freeze([
+  {
+    slot: 'pickup_lucky',
+    targetRel: 'v102/sfx/pickup_lucky.wav',
+    sources: ['resources/sfx/v2/pickup_lucky_02.wav'],
+  },
+  {
+    slot: 'bomb_fuse_fizzle',
+    targetRel: 'v102/sfx/bomb_fuse_fizzle.wav',
+    sources: ['resources/sfx/bomb_fuse_fizzle.wav'],
+  },
+  {
+    slot: 'bomb_explosion_0',
+    targetRel: 'v102/sfx/bomb_explosion_0.wav',
+    sources: ['resources/sfx/boss explosions 0.wav'],
+  },
+  {
+    slot: 'bomb_explosion_1',
+    targetRel: 'v102/sfx/bomb_explosion_1.wav',
+    sources: ['resources/sfx/boss explosions 1.wav'],
+  },
+  {
+    slot: 'devil_card',
+    targetRel: 'v102/sfx/devil_card.wav',
+    sources: ['resources/sfx/devil_card.wav'],
+  },
+  {
+    slot: 'thumbs_up',
+    targetRel: 'v102/sfx/thumbs_up.wav',
+    sources: ['resources/sfx/feedback/thumbs up.wav'],
+  },
+  {
+    slot: 'thumbs_down',
+    targetRel: 'v102/sfx/thumbs_down.wav',
+    sources: ['resources/sfx/feedback/thumbs down.wav'],
+  },
+  {
+    slot: 'fart',
+    targetRel: 'v102/sfx/fart.wav',
+    sources: ['resources/sfx/fart.wav'],
+  },
+  {
+    slot: 'pill_gulp',
+    targetRel: 'v102/sfx/pill_gulp.wav',
+    sources: ['resources/sfx/megafatty/megafatty_gulp.wav'],
+  },
+  {
+    slot: 'pill_vomit',
+    targetRel: 'v102/sfx/pill_vomit.wav',
+    sources: ['resources/sfx/megafatty/megafatty_vomit.wav'],
+  },
+  {
+    slot: 'moms_random_pill',
+    targetRel: 'v102/sfx/moms_random_pill.wav',
+    sources: ['resources/sfx/moms_random_pill.wav'],
+  },
+]);
+
+/**
+ * v1.0.2 扩展重建产物（1 个）
+ */
+const V102_REBUILT_ASSET_TARGETS = Object.freeze([
+  'v102/pocket/pocket_catalog.json',
+]);
+
+/**
+ * 基础核心活跃运行文件清单（68 项，缺失任意一项触发阻断型 coreMissing 提示）。
+ */
+const CORE_REQUIRED_FILES = Object.freeze(
   Array.from(
     new Set([
       ...DIRECT_ASSET_MAPPINGS.map((m) => m.targetRel),
@@ -461,6 +647,28 @@ const REQUIRED_ACTIVE_FILES = Object.freeze(
     ])
   )
 );
+
+/**
+ * v1.0.2 版本扩展活跃文件清单（缺失时仅触发温和增量补全提示，绝不触发老用户热更新红标）。
+ */
+const V102_EXTENDED_FILES = Object.freeze(
+  Array.from(
+    new Set([
+      ...V102_DIRECT_ASSET_MAPPINGS.map((m) => m.targetRel),
+      ...V102_SFX_ASSET_MAPPINGS.map((m) => m.targetRel),
+      ...V102_REBUILT_ASSET_TARGETS,
+    ])
+  )
+);
+
+/**
+ * 全量活跃运行文件清单（核心 + 扩展全集；用于导入器全量提取与 staging 完整性校验）。
+ * REQUIRED_ACTIVE_FILES 保持向后兼容别名导出。
+ */
+const ALL_ACTIVE_FILES = Object.freeze(
+  Array.from(new Set([...CORE_REQUIRED_FILES, ...V102_EXTENDED_FILES]))
+);
+const REQUIRED_ACTIVE_FILES = ALL_ACTIVE_FILES;
 
 /**
  * 为给定的官方解包相对路径扩展 Repentance 多目录候选顺序：
@@ -525,24 +733,65 @@ function resolveExtractedSourcePath(gameDir, sources, fsApi = fs) {
 }
 
 /**
- * 检测当前运行期外置素材是否完整存在（用于设置页轻量化缺失标记，不弹打扰窗）。
+ * 检测当前运行期外置素材是否完整存在（支持核心 / 扩展分级检测，老用户热更新缺扩展素材时不触发阻断红标）。
  * @param {(relPath: string) => string | null} resolveAssetFn
- * @returns {{ complete: boolean, total: number, present: number, missing: string[] }}
+ * @param {{ coreFiles?: readonly string[], extendedFiles?: readonly string[] }} [options]
+ * @returns {{
+ *   complete: boolean,
+ *   total: number,
+ *   present: number,
+ *   missing: string[],
+ *   core: { complete: boolean, total: number, present: number, missing: string[] },
+ *   extended: { complete: boolean, total: number, present: number, missing: string[] },
+ *   coreMissing: boolean,
+ *   extendedMissing: boolean,
+ *   missingTier: 'none' | 'extended' | 'core',
+ * }}
  */
-function inspectActiveAssetsStatus(resolveAssetFn) {
-  const missing = [];
-  for (let i = 0; i < REQUIRED_ACTIVE_FILES.length; i += 1) {
-    const rel = REQUIRED_ACTIVE_FILES[i];
-    const hit = typeof resolveAssetFn === 'function' ? resolveAssetFn(rel) : null;
-    if (!hit) {
-      missing.push(rel);
+function inspectActiveAssetsStatus(resolveAssetFn, options = null) {
+  const coreList =
+    options && Array.isArray(options.coreFiles) ? options.coreFiles : CORE_REQUIRED_FILES;
+  const extendedList =
+    options && Array.isArray(options.extendedFiles) ? options.extendedFiles : V102_EXTENDED_FILES;
+
+  const inspectGroup = (files) => {
+    const missing = [];
+    for (let i = 0; i < files.length; i += 1) {
+      const rel = files[i];
+      const hit = typeof resolveAssetFn === 'function' ? resolveAssetFn(rel) : null;
+      if (!hit) {
+        missing.push(rel);
+      }
     }
-  }
+    return {
+      complete: missing.length === 0,
+      total: files.length,
+      present: files.length - missing.length,
+      missing,
+    };
+  };
+
+  const core = inspectGroup(coreList);
+  const extended = inspectGroup(extendedList);
+
+  const allFiles = Array.from(new Set([...coreList, ...extendedList]));
+  const missingSet = new Set([...core.missing, ...extended.missing]);
+  const missing = allFiles.filter((rel) => missingSet.has(rel));
+
+  const coreMissing = !core.complete;
+  const extendedMissing = core.complete && !extended.complete;
+  const missingTier = coreMissing ? 'core' : extendedMissing ? 'extended' : 'none';
+
   return {
     complete: missing.length === 0,
-    total: REQUIRED_ACTIVE_FILES.length,
-    present: REQUIRED_ACTIVE_FILES.length - missing.length,
+    total: allFiles.length,
+    present: allFiles.length - missing.length,
     missing,
+    core,
+    extended,
+    coreMissing,
+    extendedMissing,
+    missingTier,
   };
 }
 
@@ -551,7 +800,14 @@ module.exports = {
   DELIRIUM_SKIN_MAPPINGS,
   SFX_ASSET_MAPPINGS,
   REBUILT_ASSET_TARGETS,
+  PILL_COLOR_ANM2_SPECS,
   REBUILD_SOURCE_FILES,
+  V102_DIRECT_ASSET_MAPPINGS,
+  V102_SFX_ASSET_MAPPINGS,
+  V102_REBUILT_ASSET_TARGETS,
+  CORE_REQUIRED_FILES,
+  V102_EXTENDED_FILES,
+  ALL_ACTIVE_FILES,
   REQUIRED_ACTIVE_FILES,
   expandResourceCandidates,
   resolveExtractedSourcePath,

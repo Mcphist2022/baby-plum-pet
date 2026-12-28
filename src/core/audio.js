@@ -28,6 +28,8 @@
     root.BabyPlum.DEFAULT_SFX_VOLUME = api.DEFAULT_SFX_VOLUME;
     root.BabyPlum.MIN_SFX_VOLUME = api.MIN_SFX_VOLUME;
     root.BabyPlum.MAX_SFX_VOLUME = api.MAX_SFX_VOLUME;
+    root.BabyPlum.DEFAULT_SLOT_GAINS = api.DEFAULT_SLOT_GAINS;
+    root.BabyPlum.DEFAULT_SLOT_FALLBACKS = api.DEFAULT_SLOT_FALLBACKS;
     root.BabyPlum.normalizeSfxVolume = api.normalizeSfxVolume;
     root.BabyPlum.computeSfxGain = api.computeSfxGain;
   }
@@ -37,6 +39,36 @@
   const DEFAULT_SFX_VOLUME = 3;
   const MIN_SFX_VOLUME = 0;
   const MAX_SFX_VOLUME = 10;
+
+  /**
+   * 全部 11 个 v1.0.2 扩展音效槽位的默认增益平衡表：
+   *   - pickup_lucky 原版音频响度略轻于 pickup_penny_02，给予 1.25x 适度提亮保持清晰平衡；
+   *   - bomb_explosion_0 / bomb_explosion_1 为经 sounds.xml 核实的原版 SOUND_BOSS1_EXPLOSIONS（id=182），
+   *     给予 1.0x 基准增益并由 BombPool 温和缩放至 0.72，保留原版厚重爆破听感且不爆麦；
+   *   - 其余槽位明确登记 1.0x，确保全链路零漏注册。
+   */
+  const DEFAULT_SLOT_GAINS = Object.freeze({
+    pickup_lucky: 1.25,
+    bomb_fuse_fizzle: 1.0,
+    bomb_explosion_0: 1.0,
+    bomb_explosion_1: 1.0,
+    devil_card: 1.0,
+    thumbs_up: 1.0,
+    thumbs_down: 1.0,
+    fart: 1.0,
+    pill_gulp: 1.0,
+    pill_vomit: 1.0,
+    moms_random_pill: 1.0,
+  });
+
+  /**
+   * 扩展音效降级兜底映射：当扩展音效尚未导入或尚未解码就绪时，自动回退播放核心已有音效，避免有画无声。
+   */
+  const DEFAULT_SLOT_FALLBACKS = Object.freeze({
+    pickup_lucky: Object.freeze(['penny_pickup']),
+    bomb_explosion_0: Object.freeze(['bomb_explosion_1', 'explosion_strong1']),
+    bomb_explosion_1: Object.freeze(['bomb_explosion_0', 'explosion_strong1']),
+  });
 
   function normalizeSfxVolume(value, fallback = DEFAULT_SFX_VOLUME) {
     const safeFallback =
@@ -130,6 +162,7 @@
         muted = false,
         sfxVolume,
         volume,
+        slotGains = null,
       } = options;
 
       this.basePath = basePath.endsWith('/') ? basePath : `${basePath}/`;
@@ -139,10 +172,13 @@
       this._muted = Boolean(muted);
       const rawVolume = sfxVolume !== undefined ? sfxVolume : volume;
       this._sfxVolume = normalizeSfxVolume(rawVolume, DEFAULT_SFX_VOLUME);
+      this._slotGains = Object.assign({}, DEFAULT_SLOT_GAINS, slotGains && typeof slotGains === 'object' ? slotGains : null);
       /** @type {Map<string, string>} */
       this._files = new Map();
       /** @type {Map<string, object>} */
       this._cache = new Map();
+      /** @type {Map<string, number>} */
+      this._playCounts = new Map();
 
       // Web Audio 低延迟预解码缓存与活跃节点追踪
       this._audioCtx = null;
@@ -265,6 +301,7 @@
         if (entry.dataBase64) {
           const ab = toArrayBuffer(entry.dataBase64);
           if (ab && ab.byteLength > 0) {
+            this._cache.delete(name);
             this._rawBuffers.set(name, ab);
             tasks.push(
               this._decodeBufferSafe(name, ab).then((ok) => {
@@ -318,6 +355,39 @@
 
     has(name) {
       return this._files.has(name) || this._decodedBuffers.has(name) || this._rawBuffers.has(name);
+    }
+
+    getSlotGain(name) {
+      if (typeof name !== 'string' || name.length === 0) return 1;
+      const g = this._slotGains && this._slotGains[name];
+      return typeof g === 'number' && Number.isFinite(g) && g >= 0 ? Math.min(2, g) : 1;
+    }
+
+    getPlayCount(name) {
+      return this._playCounts.get(name) || 0;
+    }
+
+    getDecodedSlotInfo(name) {
+      const buf = this._decodedBuffers.get(name) || null;
+      const durationSec = buf && typeof buf.duration === 'number' && Number.isFinite(buf.duration) ? buf.duration : 0;
+      return {
+        hasFile: this._files.has(name),
+        hasRawBuffer: this._rawBuffers.has(name),
+        decoded: Boolean(buf && durationSec > 0),
+        durationSec: Number(durationSec.toFixed(4)),
+        slotGain: this.getSlotGain(name),
+      };
+    }
+
+    getDecodedSlotStats(slotNames = null) {
+      const names = Array.isArray(slotNames)
+        ? slotNames
+        : Array.from(new Set([...this._files.keys(), ...this._rawBuffers.keys(), ...this._decodedBuffers.keys()]));
+      const out = {};
+      for (let i = 0; i < names.length; i += 1) {
+        out[names[i]] = this.getDecodedSlotInfo(names[i]);
+      }
+      return out;
     }
 
     isMuted() {
@@ -402,14 +472,15 @@
         const source = ctx.createBufferSource();
         source.buffer = buffer;
         const target = this._masterGain || ctx.destination;
-        const safeScale =
+        const baseScale =
           typeof volumeScale === 'number' && Number.isFinite(volumeScale)
-            ? Math.min(1, Math.max(0, volumeScale))
+            ? Math.min(2, Math.max(0, volumeScale))
             : 1;
-        if (safeScale < 1 && target && typeof ctx.createGain === 'function' && typeof source.connect === 'function') {
+        const combinedScale = Math.min(2, Math.max(0, baseScale * this.getSlotGain(name)));
+        if (Math.abs(combinedScale - 1) > 1e-4 && target && typeof ctx.createGain === 'function' && typeof source.connect === 'function') {
           const localGain = ctx.createGain();
           if (localGain && localGain.gain) {
-            localGain.gain.value = safeScale;
+            localGain.gain.value = combinedScale;
           }
           source.connect(localGain);
           localGain.connect(target);
@@ -421,36 +492,38 @@
           this._activeSources.delete(source);
         };
         source.start(0);
+        this._playCounts.set(name, (this._playCounts.get(name) || 0) + 1);
         return true;
       } catch (_error) {
         return false;
       }
     }
 
-    /**
-     * 播放音效。加载 / 播放路径的任何同步失败都静默返回 false，绝不抛出异常。
-     * 成功调用实例的 play() 即返回 true；其返回的 rejected Promise 会在内部吞掉。
-     * @param {string} name
-     * @param {{ volumeScale?: number }} [options]
-     * @returns {boolean} 是否成功发起播放
-     */
-    play(name, options = null) {
-      const gain = this.getGain();
-      const volumeScale =
-        options && typeof options === 'object' && typeof options.volumeScale === 'number' && Number.isFinite(options.volumeScale)
-          ? Math.min(1, Math.max(0, options.volumeScale))
-          : 1;
-      const effectiveGain = Math.min(1, Math.max(0, gain * volumeScale));
-      if (this._muted || effectiveGain <= 0) return false;
-
-      // 1. 优先走预解码 Web Audio Buffer（并发叠音零延迟）
-      if (this._decodedBuffers.has(name)) {
-        if (this._playDecodedBuffer(name, volumeScale)) return true;
+    _collectFallbackSlots(name, options = null) {
+      const candidates = [];
+      const seen = new Set([name]);
+      const push = (slot) => {
+        if (typeof slot === 'string' && slot.length > 0 && !seen.has(slot)) {
+          seen.add(slot);
+          candidates.push(slot);
+        }
+      };
+      if (options && typeof options === 'object') {
+        if (typeof options.fallback === 'string') {
+          push(options.fallback);
+        } else if (Array.isArray(options.fallback)) {
+          for (let i = 0; i < options.fallback.length; i += 1) push(options.fallback[i]);
+        }
       }
+      const defaults = DEFAULT_SLOT_FALLBACKS[name];
+      if (Array.isArray(defaults)) {
+        for (let i = 0; i < defaults.length; i += 1) push(defaults[i]);
+      }
+      return candidates;
+    }
 
+    _playHtmlFallback(name, effectiveGain) {
       if (!this._files.has(name)) return false;
-
-      // 2. 回退 HTMLAudioElement / 注入工厂
       try {
         let instance = this._cache.get(name);
         if (!instance) {
@@ -478,10 +551,69 @@
         if (result && typeof result.catch === 'function') {
           result.catch(() => {});
         }
+        this._playCounts.set(name, (this._playCounts.get(name) || 0) + 1);
         return true;
       } catch (_error) {
         return false;
       }
+    }
+
+    /**
+     * 播放音效。加载 / 播放路径的任何同步失败都静默返回 false，绝不抛出异常。
+     * 若主槽位尚未解码就绪或缺失，自动按 DEFAULT_SLOT_FALLBACKS / options.fallback 回退到可用槽位。
+     * 成功调用实例的 play() 即返回 true；其返回的 rejected Promise 会在内部吞掉。
+     * @param {string} name
+     * @param {{ volumeScale?: number, fallback?: string | string[] }} [options]
+     * @returns {boolean} 是否成功发起播放
+     */
+    play(name, options = null) {
+      const gain = this.getGain();
+      const volumeScale =
+        options && typeof options === 'object' && typeof options.volumeScale === 'number' && Number.isFinite(options.volumeScale)
+          ? Math.min(2, Math.max(0, options.volumeScale))
+          : 1;
+      if (this._muted || gain <= 0 || volumeScale <= 0) return false;
+
+      const slotGain = this.getSlotGain(name);
+      const effectiveGain = Math.min(1, Math.max(0, gain * volumeScale * slotGain));
+      if (effectiveGain <= 0) return false;
+
+      // 1. 主槽位已预解码 Web Audio Buffer -> 零延迟播放
+      if (this._decodedBuffers.has(name)) {
+        if (this._playDecodedBuffer(name, volumeScale)) return true;
+      }
+
+      const fallbacks = this._collectFallbackSlots(name, options);
+
+      // 2. 若已启用 Web Audio 且主槽位尚未解码就绪，优先回退到已解码的核心兜底槽位（如 pickup_lucky -> penny_pickup）
+      if (this._audioCtx && fallbacks.length > 0) {
+        for (let i = 0; i < fallbacks.length; i += 1) {
+          const fb = fallbacks[i];
+          if (this._decodedBuffers.has(fb) && this._playDecodedBuffer(fb, volumeScale)) {
+            return true;
+          }
+        }
+      }
+
+      // 3. 回退主槽位 HTMLAudioElement / 注入工厂
+      if (this._playHtmlFallback(name, effectiveGain)) {
+        return true;
+      }
+
+      // 4. 依次尝试降级兜底槽位（Web Audio -> HTMLAudio）
+      for (let i = 0; i < fallbacks.length; i += 1) {
+        const fb = fallbacks[i];
+        const fbGain = Math.min(1, Math.max(0, gain * volumeScale * this.getSlotGain(fb)));
+        if (fbGain <= 0) continue;
+        if (this._decodedBuffers.has(fb) && this._playDecodedBuffer(fb, volumeScale)) {
+          return true;
+        }
+        if (this._playHtmlFallback(fb, fbGain)) {
+          return true;
+        }
+      }
+
+      return false;
     }
 
     /**
@@ -523,6 +655,8 @@
     DEFAULT_SFX_VOLUME,
     MIN_SFX_VOLUME,
     MAX_SFX_VOLUME,
+    DEFAULT_SLOT_GAINS,
+    DEFAULT_SLOT_FALLBACKS,
     normalizeSfxVolume,
     computeSfxGain,
     AudioManager,

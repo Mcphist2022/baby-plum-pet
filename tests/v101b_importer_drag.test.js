@@ -786,7 +786,7 @@ test('v1.0.1-B-6 官方解包器真实参数/隔离工作目录/双回车解锁�
 });
 
 test('v1.0.1-B.2-1 真值哈希校准映射：fixture 音效/Repentance UI 路径与容器尾随垃圾裁剪', () => {
-  // 1. 21 音效 + 47 直拷映射按真值库校准的关键条目
+  // 1. 21 音效 + 42 直拷映射按真值库校准的关键条目（已剔除 5 项零渲染死素材）
   const sfxBySlot = new Map(manifest.SFX_ASSET_MAPPINGS.map((m) => [m.slot, m]));
   assert.deepEqual(sfxBySlot.get('flute').sources, ['resources/sfx/flute1.wav']);
   assert.equal(sfxBySlot.get('flute').expectedSizeBytes, 56954);
@@ -806,10 +806,18 @@ test('v1.0.1-B.2-1 真值哈希校准映射：fixture 音效/Repentance UI 路�
     'resources-dlc3/gfx/ui/hudpickups.png',
     'resources/gfx/ui/hudpickups.png',
   ]);
-  assert.deepEqual(directByTarget.get('rooms/minimap/minimap_icons.png').sources, [
-    'resources-dlc3/gfx/ui/minimap_icons.png',
-    'resources/gfx/ui/minimap_icons.png',
-  ]);
+  assert.equal(manifest.DIRECT_ASSET_MAPPINGS.length, 42);
+  assert.equal(manifest.CORE_REQUIRED_FILES.length, 68);
+  for (const deadRel of [
+    'items/pedestal/questionmark.png',
+    'ui_theme/main_menu/seedwidget.png',
+    'rooms/doors/grid_locks.png',
+    'rooms/minimap/minimap_icons.png',
+    'tears/variants/1000.025_creep (white).anm2',
+  ]) {
+    assert.equal(directByTarget.has(deadRel), false, `dead asset must be removed: ${deadRel}`);
+    assert.equal(manifest.CORE_REQUIRED_FILES.includes(deadRel), false, `dead asset must not be in CORE_REQUIRED_FILES: ${deadRel}`);
+  }
   // 官方 filelist 未列 resources-dlc3 时也必须由裁剪器合成高优先别名
   const lines = importer
     .buildActiveExtractorFilelist('resources/gfx/ui/ui_hearts.png\nresources/gfx/ui/hudpickups.png\n')
@@ -1026,6 +1034,37 @@ test('v1.0.1-B.3-2 已解包学习版免 exe 校验直拷通道、resources-dlc3
     for (const sfx of manifest.SFX_ASSET_MAPPINGS) {
       writeFileDeep(path.join(gameDir, ...firstCandidate(sfx.sources).split('/')), `SFX:${sfx.slot}`);
     }
+    // 同步放入 v1.0.2 扩展资产与口袋图鉴重建最小 fixture
+    const minimalPocketXml = `
+<pocketitems>
+  <card id="1" type="tarot" name="#CARD_FOOL" description="#CARD_FOOL_DESC" />
+  <card id="56" type="tarot_reverse" name="#CARD_FOOL_REV" description="#CARD_FOOL_REV_DESC" />
+  <pilleffect id="0" name="#PILL_GOOD" class="1+" />
+  <pilleffect id="1" name="#PILL_BAD" class="2-" />
+</pocketitems>
+`;
+    const minimalCardfrontsAnm2 = `<AnimatedActor><Animations><Animation Name="00_TheFool"><LayerAnimations><LayerAnimation><Frame XCrop="0" YCrop="0" Width="16" Height="24" Visible="true"/></LayerAnimation></LayerAnimations></Animation></Animations></AnimatedActor>`;
+    const minimalCardspillsAnm2 = `<AnimatedActor><Animations><Animation Name="CardFronts"><LayerAnimations><LayerAnimation><Frame XCrop="0" YCrop="0" Width="16" Height="24" Visible="true"/></LayerAnimation></LayerAnimations></Animation></Animations></AnimatedActor>`;
+    const minimalPillAnm2 = `<AnimatedActor><Animations><Animation Name="Idle"><LayerAnimations><LayerAnimation><Frame XCrop="0" YCrop="0" Width="32" Height="32" Visible="true"/></LayerAnimation></LayerAnimations></Animation></Animations></AnimatedActor>`;
+    writeFileDeep(path.join(gameDir, 'resources-dlc3', 'pocketitems.xml'), minimalPocketXml);
+    for (const item of manifest.V102_DIRECT_ASSET_MAPPINGS) {
+      const rel = firstCandidate(item.sources);
+      if (item.targetRel.endsWith('ui_cardfronts.anm2')) {
+        writeFileDeep(path.join(gameDir, ...rel.split('/')), minimalCardfrontsAnm2);
+      } else if (item.targetRel.endsWith('ui_cardspills.anm2')) {
+        writeFileDeep(path.join(gameDir, ...rel.split('/')), minimalCardspillsAnm2);
+      } else if (item.targetRel.endsWith('.anm2')) {
+        writeFileDeep(path.join(gameDir, ...rel.split('/')), minimalPillAnm2);
+      } else {
+        writeFileDeep(path.join(gameDir, ...rel.split('/')), `V102:${item.targetRel}`);
+      }
+    }
+    for (const pillSpec of manifest.REBUILD_SOURCE_FILES.pillColorAnm2s) {
+      writeFileDeep(path.join(gameDir, ...firstCandidate(pillSpec.sources).split('/')), minimalPillAnm2);
+    }
+    for (const sfx of manifest.V102_SFX_ASSET_MAPPINGS) {
+      writeFileDeep(path.join(gameDir, ...firstCandidate(sfx.sources).split('/')), `V102_SFX:${sfx.slot}`);
+    }
 
     // resources-dlc3 优先于 resources 读取；默认校验在已解包快速通道下自动免查 exe
     assert.equal(
@@ -1053,10 +1092,15 @@ test('v1.0.1-B.3-2 已解包学习版免 exe 校验直拷通道、resources-dlc3
     assert.equal(result.ok, true);
     assert.equal(result.usedFastPath, true);
     assert.equal(extractorCalled, false);
-    assert.equal(result.verifiedCount, 73);
-    assert.equal(result.copiedCount, 49);
-    assert.equal(result.sfxCount, 21);
-    assert.equal(result.rebuiltCount, 3);
+    assert.equal(result.verifiedCount, manifest.ALL_ACTIVE_FILES.length);
+    assert.equal(
+      result.copiedCount,
+      manifest.DIRECT_ASSET_MAPPINGS.length +
+        manifest.V102_DIRECT_ASSET_MAPPINGS.length +
+        manifest.DELIRIUM_SKIN_MAPPINGS.length
+    );
+    assert.equal(result.sfxCount, manifest.SFX_ASSET_MAPPINGS.length + manifest.V102_SFX_ASSET_MAPPINGS.length);
+    assert.equal(result.rebuiltCount, 4);
     assert.equal(result.catalogItemCount, 3);
     assert.equal(result.cleanupStats.removedFiles, 0);
     assert.equal(result.cleanupStats.removedDirs, 0);
@@ -1086,7 +1130,7 @@ test('v1.0.1-B.3-2 已解包学习版免 exe 校验直拷通道、resources-dlc3
     });
     assert.equal(entryRes.ok, true, `triggerIsaacAssetImport failed: ${JSON.stringify(entryRes)}`);
     assert.equal(entryRes.result.usedFastPath, true);
-    assert.equal(entryRes.result.verifiedCount, 73);
+    assert.equal(entryRes.result.verifiedCount, manifest.ALL_ACTIVE_FILES.length);
     assert.equal(
       Buffer.compare(
         fs.readFileSync(path.join(entryUserData, 'assets', 'raw', 'babyplum.png')),
@@ -1183,7 +1227,7 @@ test('v1.0.1-B.4-1 双版本原生候选优先级：忏悔+ 首候选真值不�
   }
 });
 
-test('v1.0.1-B.4-2 纯忏悔次候选端到端导入：resources-dlc3.zh 字体与 SlotSpawn 骰子音效直出 73/73', async () => {
+test('v1.0.1-B.4-2 纯忏悔次候选端到端导入：resources-dlc3.zh 字体与 SlotSpawn 骰子音效直出 68/68', async () => {
   const tmp = makeTempDir('baby-plum-v101b4-pure-e2e-');
   try {
     const gameDir = path.join(tmp, 'PureRepentance');
@@ -1268,6 +1312,27 @@ test('v1.0.1-B.4-2 纯忏悔次候选端到端导入：resources-dlc3.zh 字体�
         );
       }
     }
+    // 同步提供 v1.0.2 扩展源素材（验证全量 99/99 直出）
+    const purePocketXml = `<pocketitems><card id="1" type="tarot" name="#CARD_FOOL" description="#CARD_FOOL_DESC" /><card id="56" type="tarot_reverse" name="#CARD_FOOL_REV" description="#CARD_FOOL_REV_DESC" /><pilleffect id="0" name="#PILL_GOOD" class="1+" /></pocketitems>`;
+    const pureCardfronts = `<AnimatedActor><Animations><Animation Name="00_TheFool"><LayerAnimations><LayerAnimation><Frame XCrop="0" YCrop="0" Width="16" Height="24" Visible="true"/></LayerAnimation></LayerAnimations></Animation></Animations></AnimatedActor>`;
+    const purePillAnm2 = `<AnimatedActor><Animations><Animation Name="Idle"><LayerAnimations><LayerAnimation><Frame XCrop="0" YCrop="0" Width="32" Height="32" Visible="true"/></LayerAnimation></LayerAnimations></Animation></Animations></AnimatedActor>`;
+    writeFileDeep(path.join(gameDir, 'resources', 'pocketitems.xml'), purePocketXml);
+    for (const item of manifest.V102_DIRECT_ASSET_MAPPINGS) {
+      const rel = firstCandidate(item.sources);
+      if (item.targetRel.endsWith('ui_cardfronts.anm2')) {
+        writeFileDeep(path.join(gameDir, ...rel.split('/')), pureCardfronts);
+      } else if (item.targetRel.endsWith('.anm2')) {
+        writeFileDeep(path.join(gameDir, ...rel.split('/')), purePillAnm2);
+      } else {
+        writeFileDeep(path.join(gameDir, ...rel.split('/')), `V102:${item.targetRel}`);
+      }
+    }
+    for (const pillSpec of manifest.REBUILD_SOURCE_FILES.pillColorAnm2s) {
+      writeFileDeep(path.join(gameDir, ...firstCandidate(pillSpec.sources).split('/')), purePillAnm2);
+    }
+    for (const sfx of manifest.V102_SFX_ASSET_MAPPINGS) {
+      writeFileDeep(path.join(gameDir, ...firstCandidate(sfx.sources).split('/')), `V102_SFX:${sfx.slot}`);
+    }
     assert.equal(fs.existsSync(path.join(gameDir, 'resources.zh')), false);
     assert.equal(fs.existsSync(path.join(gameDir, 'resources', 'sfx', 'the_d6_roll.wav')), false);
     assert.equal(fs.existsSync(path.join(gameDir, 'resources-dlc3', 'sfx', 'the_d6_roll.wav')), false);
@@ -1283,10 +1348,15 @@ test('v1.0.1-B.4-2 纯忏悔次候选端到端导入：resources-dlc3.zh 字体�
     });
     assert.equal(result.ok, true);
     assert.equal(result.usedFastPath, true);
-    assert.equal(result.verifiedCount, 73);
-    assert.equal(result.copiedCount, 49);
-    assert.equal(result.sfxCount, 21);
-    assert.equal(result.rebuiltCount, 3);
+    assert.equal(result.verifiedCount, manifest.ALL_ACTIVE_FILES.length);
+    assert.equal(
+      result.copiedCount,
+      manifest.DIRECT_ASSET_MAPPINGS.length +
+        manifest.V102_DIRECT_ASSET_MAPPINGS.length +
+        manifest.DELIRIUM_SKIN_MAPPINGS.length
+    );
+    assert.equal(result.sfxCount, manifest.SFX_ASSET_MAPPINGS.length + manifest.V102_SFX_ASSET_MAPPINGS.length);
+    assert.equal(result.rebuiltCount, 4);
     const rawDir = path.join(userDataDir, 'assets', 'raw');
     assert.equal(
       fs.readFileSync(path.join(rawDir, 'fonts', 'teammeatfontextended16bold.fnt'), 'utf8'),
@@ -1319,7 +1389,14 @@ test('v1.0.1-B.4-3 导入器严禁回退仓库或外置 assets/raw：缺游戏�
       () => importer.extractAndRebuildToStaging(gameDir, stagingDir),
       (err) => {
         assert.equal(err && err.code, 'missing_extracted_assets');
-        assert.equal(err.details.missingSources.length, 70);
+        assert.equal(
+          err.details.missingSources.length,
+          manifest.DIRECT_ASSET_MAPPINGS.length +
+            manifest.V102_DIRECT_ASSET_MAPPINGS.length +
+            manifest.DELIRIUM_SKIN_MAPPINGS.length +
+            manifest.SFX_ASSET_MAPPINGS.length +
+            manifest.V102_SFX_ASSET_MAPPINGS.length
+        );
         for (const rel of [
           'babyplum.png',
           'fonts/teammeatfontextended16bold.fnt',
@@ -1335,4 +1412,357 @@ test('v1.0.1-B.4-3 导入器严禁回退仓库或外置 assets/raw：缺游戏�
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('Batch 1A P0-1: inspectActiveAssetsStatus 分级检测（none / extended / core）与向后兼容字段', () => {
+  const coreFiles = ['babyplum.png', 'sfx/flute.wav'];
+  const extendedFiles = ['coins/golden_penny.png', 'cards/ui_cardfronts.png'];
+
+  // 1. 全部齐全 -> missingTier = 'none'
+  const allPresent = manifest.inspectActiveAssetsStatus((rel) => `/raw/${rel}`, {
+    coreFiles,
+    extendedFiles,
+  });
+  assert.equal(allPresent.complete, true);
+  assert.equal(allPresent.total, 4);
+  assert.equal(allPresent.present, 4);
+  assert.deepEqual(allPresent.missing, []);
+  assert.equal(allPresent.coreMissing, false);
+  assert.equal(allPresent.extendedMissing, false);
+  assert.equal(allPresent.missingTier, 'none');
+  assert.deepEqual(allPresent.core, { complete: true, total: 2, present: 2, missing: [] });
+  assert.deepEqual(allPresent.extended, { complete: true, total: 2, present: 2, missing: [] });
+
+  // 2. 老用户升级仅缺扩展素材 -> missingTier = 'extended'（coreMissing 必须为 false）
+  const onlyExtendedMissing = manifest.inspectActiveAssetsStatus(
+    (rel) => (coreFiles.includes(rel) ? `/raw/${rel}` : null),
+    { coreFiles, extendedFiles }
+  );
+  assert.equal(onlyExtendedMissing.complete, false);
+  assert.equal(onlyExtendedMissing.total, 4);
+  assert.equal(onlyExtendedMissing.present, 2);
+  assert.deepEqual(onlyExtendedMissing.missing, extendedFiles);
+  assert.equal(onlyExtendedMissing.coreMissing, false);
+  assert.equal(onlyExtendedMissing.extendedMissing, true);
+  assert.equal(onlyExtendedMissing.missingTier, 'extended');
+  assert.equal(onlyExtendedMissing.core.complete, true);
+  assert.equal(onlyExtendedMissing.extended.complete, false);
+  assert.deepEqual(onlyExtendedMissing.extended.missing, extendedFiles);
+
+  // 3. 缺核心素材 -> missingTier = 'core'（coreMissing = true, extendedMissing = false）
+  const coreMissingStatus = manifest.inspectActiveAssetsStatus(
+    (rel) => (rel === 'sfx/flute.wav' ? `/raw/${rel}` : null),
+    { coreFiles, extendedFiles }
+  );
+  assert.equal(coreMissingStatus.complete, false);
+  assert.equal(coreMissingStatus.coreMissing, true);
+  assert.equal(coreMissingStatus.extendedMissing, false);
+  assert.equal(coreMissingStatus.missingTier, 'core');
+  assert.deepEqual(coreMissingStatus.core.missing, ['babyplum.png']);
+  assert.deepEqual(coreMissingStatus.extended.missing, extendedFiles);
+
+  // 4. 默认清单导出校验：68 核心 + 33 扩展（含 2 个 sounds.xml 核真原版炸弹爆炸音）+ ALL_ACTIVE_FILES 兼容别名
+  assert.equal(manifest.CORE_REQUIRED_FILES.length, 68);
+  assert.equal(manifest.V102_EXTENDED_FILES.length, 33);
+  assert.equal(manifest.ALL_ACTIVE_FILES.length, 101);
+  assert.deepEqual(manifest.ALL_ACTIVE_FILES, manifest.REQUIRED_ACTIVE_FILES);
+});
+
+test('Batch 1A P0-1: panel resolveImportActionUi 在三种缺失层级下正确映射且不对 extended 亮警报点', () => {
+  const panelMod = require('../src/panel/panel.js');
+
+  // 1. core 缺失：维持现有导入文案 + 强调色 + 亮警报点
+  assert.deepEqual(
+    panelMod.resolveImportActionUi({
+      status: 'idle',
+      running: false,
+      assetsMissing: true,
+      coreMissing: true,
+      extendedMissing: false,
+      missingTier: 'core',
+    }),
+    {
+      label: '导入素材',
+      color: '#7d2922',
+      disabled: false,
+      showMissingDot: true,
+      ariaLabel: '导入正版《以撒的结合》素材（当前缺少外置素材）',
+    }
+  );
+
+  // 2. extended 缺失（老用户刚升级）：不亮红/橙警报点，普通主色「补全素材」
+  assert.deepEqual(
+    panelMod.resolveImportActionUi({
+      status: 'idle',
+      running: false,
+      assetsMissing: false,
+      coreMissing: false,
+      extendedMissing: true,
+      missingTier: 'extended',
+      extendedMissingCount: 5,
+    }),
+    {
+      label: '补全素材',
+      color: '#2b2420',
+      disabled: false,
+      showMissingDot: false,
+      ariaLabel: '检测到新版扩展素材，点击一键增量补全',
+    }
+  );
+
+  // 3. none 常态：普通「导入素材」，不亮警报点
+  assert.deepEqual(
+    panelMod.resolveImportActionUi({
+      status: 'idle',
+      running: false,
+      assetsMissing: false,
+      coreMissing: false,
+      extendedMissing: false,
+      missingTier: 'none',
+    }),
+    {
+      label: '导入素材',
+      color: '#2b2420',
+      disabled: false,
+      showMissingDot: false,
+      ariaLabel: '导入正版《以撒的结合》素材',
+    }
+  );
+});
+
+test('Batch 1A P0-2: 4 种手势脉冲彩圈仅在 F9 调试 HUD 开启时绘制，关闭时彻底跳过', () => {
+  const { Renderer } = require('../src/engine/renderer.js');
+
+  function makeMockCanvas() {
+    const strokes = [];
+    const ctx = {
+      imageSmoothingEnabled: true,
+      globalAlpha: 1,
+      strokeStyle: '',
+      fillStyle: '',
+      lineWidth: 1,
+      setTransform() {},
+      clearRect() {},
+      save() {},
+      restore() {},
+      translate() {},
+      scale() {},
+      rotate() {},
+      beginPath() {},
+      arc() {},
+      ellipse() {},
+      fill() {},
+      fillRect() {},
+      stroke() {
+        strokes.push({ strokeStyle: this.strokeStyle, lineWidth: this.lineWidth, alpha: this.globalAlpha });
+      },
+      strokeRect() {},
+      drawImage() {},
+    };
+    const canvas = {
+      width: 640,
+      height: 360,
+      style: {},
+      getContext() {
+        return ctx;
+      },
+    };
+    return { canvas, strokes };
+  }
+
+  const feedbackColors = ['#f43f5e', '#a855f7', '#f59e0b', '#38bdf8'];
+
+  // 1. debugHudVisible = false（默认常态）：全部 4 种手势脉冲彩圈均不绘制
+  for (const color of feedbackColors) {
+    const { canvas, strokes } = makeMockCanvas();
+    const renderer = new Renderer(canvas);
+    renderer.render(
+      {
+        pet: {
+          x: 200,
+          y: 180,
+          scale: 2,
+          bodyRadius: 24,
+          feedback: { label: 'TEST', color, progress: 0.35 },
+        },
+        debugHudVisible: false,
+      },
+      { isVisible: () => false, render() {} }
+    );
+    assert.equal(
+      strokes.some((s) => s.strokeStyle === color),
+      false,
+      `pulse ring for ${color} must NOT be drawn when debugHudVisible is false`
+    );
+  }
+
+  // 2. debugHudVisible = true（F9 调试态）：全部 4 种手势脉冲彩圈均正常绘制
+  for (const color of feedbackColors) {
+    const { canvas, strokes } = makeMockCanvas();
+    const renderer = new Renderer(canvas);
+    renderer.render(
+      {
+        pet: {
+          x: 200,
+          y: 180,
+          scale: 2,
+          bodyRadius: 24,
+          feedback: { label: 'TEST', color, progress: 0.35 },
+        },
+        debugHudVisible: true,
+      },
+      { isVisible: () => true, render() {} }
+    );
+    assert.equal(
+      strokes.some((s) => s.strokeStyle === color),
+      true,
+      `pulse ring for ${color} MUST be drawn when debugHudVisible is true`
+    );
+  }
+});
+
+test('Batch 1B-1: parseStringTableByCategories 多分类解析与 parseStringTableItems 向后兼容', () => {
+  const sta = `
+<stringtable>
+  <languages>
+    <language name="Key" />
+    <language name="English" />
+    <language name="Japanese" />
+    <language name="Korean" />
+    <language name="Chinese (Simple)" />
+  </languages>
+  <category name="Items">
+    <key name="THE_SOUL_NAME"><string>The Soul</string><string>jp</string><string>kr</string><string>灵魂</string></key>
+  </category>
+  <category name="PocketItems">
+    <key name="THE_SOUL_NAME"><string>Soul of Isaac</string><string>jp</string><string>kr</string><string>以撒的灵魂</string></key>
+    <key name="POCKETITEM_FOOL_NAME"><string>0 - The Fool</string><string>jp</string><string>kr</string><string>0-愚者</string></key>
+  </category>
+</stringtable>
+`;
+  const byCat = rebuilders.parseStringTableByCategories(sta, ['Items', 'PocketItems']);
+  assert.equal(byCat.get('items').get('THE_SOUL_NAME').zh, '灵魂');
+  assert.equal(byCat.get('pocketitems').get('THE_SOUL_NAME').zh, '以撒的灵魂');
+  assert.equal(byCat.get('pocketitems').get('POCKETITEM_FOOL_NAME').zh, '0-愚者');
+
+  // 向后兼容薄包装 parseStringTableItems 严格隔离在 Items 分类
+  const itemsOnly = rebuilders.parseStringTableItems(sta);
+  assert.equal(itemsOnly.get('THE_SOUL_NAME').zh, '灵魂');
+  assert.equal(itemsOnly.has('POCKETITEM_FOOL_NAME'), false);
+});
+
+test('Batch 1B-2: rebuildPocketCatalog 正/逆塔罗牌、13 色药丸与药丸极性/裁切映射', () => {
+  const pocketXml = `
+<pocketitems>
+  <card id="1" type="tarot" name="#FOOL_NAME" description="#FOOL_DESC" />
+  <card id="22" type="tarot" name="#WORLD_NAME" description="#WORLD_DESC" />
+  <card id="56" type="tarot_reverse" name="#FOOL_REV_NAME" description="#FOOL_REV_DESC" />
+  <card id="77" type="tarot_reverse" name="#WORLD_REV_NAME" description="#WORLD_REV_DESC" />
+  <pilleffect id="0" name="#PILL_0" class="1+" />
+  <pilleffect id="1" name="#PILL_1" class="2-" />
+  <pilleffect id="2" name="#PILL_2" class="3" />
+  <pilleffect id="3" name="#PILL_3" class="0" />
+</pocketitems>
+`;
+  const sta = `
+<stringtable>
+  <languages>
+    <language name="Key" />
+    <language name="English" />
+    <language name="Chinese (Simple)" />
+  </languages>
+  <category name="PocketItems">
+    <key name="FOOL_NAME"><string>0 - The Fool</string><string>0-愚者</string></key>
+    <key name="FOOL_DESC"><string>Where journey begins</string><string>旅程开始之地</string></key>
+    <key name="WORLD_NAME"><string>XXI - The World</string><string>XXI-世界</string></key>
+    <key name="WORLD_DESC"><string>Open your eyes and see</string><string>睁眼洞察世界</string></key>
+    <key name="FOOL_REV_NAME"><string>0 - The Fool?</string><string>0-愚者？</string></key>
+    <key name="FOOL_REV_DESC"><string>Let go and move on</string><string>一切从零开始</string></key>
+    <key name="WORLD_REV_NAME"><string>XXI - The World?</string><string>XXI-世界？</string></key>
+    <key name="WORLD_REV_DESC"><string>Step into the abyss</string><string>步入无尽深渊</string></key>
+    <key name="PILL_0"><string>Bad Gas</string><string>剧毒臭屁</string></key>
+    <key name="PILL_1"><string>Bad Trip</string><string>过激幻觉</string></key>
+    <key name="PILL_2"><string>Experimental Pill</string><string>实验性胶囊</string></key>
+    <key name="PILL_3"><string>I Found Pills</string><string>我找到了药丸</string></key>
+  </category>
+</stringtable>
+`;
+  const cardfrontsAnm2 = `
+<AnimatedActor>
+  <Animations>
+    <Animation Name="00_TheFool"><LayerAnimations><LayerAnimation><Frame XCrop="0" YCrop="0" Width="16" Height="24" Visible="true"/></LayerAnimation></LayerAnimations></Animation>
+    <Animation Name="01_TheMagician"><LayerAnimations><LayerAnimation><Frame XCrop="16" YCrop="0" Width="16" Height="24" Visible="true"/></LayerAnimation></LayerAnimations></Animation>
+  </Animations>
+</AnimatedActor>
+`;
+  const pillColorAnm2s = [
+    {
+      colorId: 1,
+      key: 'blue-blue',
+      nameZh: '蓝-蓝',
+      xml: `<AnimatedActor><Animations><Animation Name="Idle"><LayerAnimations><LayerAnimation><Frame XCrop="0" YCrop="0" Width="32" Height="32" Visible="true"/></LayerAnimation></LayerAnimations></Animation></Animations></AnimatedActor>`,
+    },
+    {
+      colorId: 13,
+      key: 'white-yellow',
+      nameZh: '白-黄',
+      xml: `<AnimatedActor><Animations><Animation Name="Idle"><LayerAnimations><LayerAnimation><Frame XCrop="96" YCrop="96" Width="32" Height="32" Visible="true"/></LayerAnimation></LayerAnimations></Animation></Animations></AnimatedActor>`,
+    },
+  ];
+
+  const cat = rebuilders.rebuildPocketCatalog({
+    pocketitemsXml: pocketXml,
+    stringtableSta: sta,
+    uiCardfrontsAnm2: cardfrontsAnm2,
+    uiCardspillsAnm2: '',
+    pillColorAnm2s,
+  });
+
+  assert.equal(cat.meta.version, 1);
+  assert.equal(cat.tarot_cards.length, 2);
+  assert.equal(cat.reverse_tarot_cards.length, 2);
+  assert.equal(cat.tarot_cards[0].reversed, false);
+  assert.equal(cat.tarot_cards[0].name_zh, '0-愚者');
+  assert.equal(cat.tarot_cards[0].hud_anim, '00_TheFool');
+  assert.deepEqual(cat.tarot_cards[0].crop, { x: 0, y: 0, w: 16, h: 24 });
+  assert.equal(cat.reverse_tarot_cards[0].reversed, true);
+  assert.equal(cat.reverse_tarot_cards[0].name_zh, '0-愚者？');
+  assert.deepEqual(cat.reverse_tarot_cards[0].crop, { x: 0, y: 0, w: 16, h: 24 });
+
+  assert.equal(cat.pill_colors.length, 2);
+  assert.deepEqual(cat.pill_colors[0].pickup_crop, { x: 0, y: 0, w: 32, h: 32 });
+  assert.deepEqual(cat.pill_colors[0].hud_crop, { x: 0, y: 0, w: 16, h: 16 });
+  assert.deepEqual(cat.pill_colors[1].pickup_crop, { x: 96, y: 96, w: 32, h: 32 });
+  assert.deepEqual(cat.pill_colors[1].hud_crop, { x: 48, y: 48, w: 16, h: 16 });
+
+  assert.deepEqual(
+    cat.pill_effects.map((e) => ({ id: e.id, name_zh: e.name_zh, polarity: e.polarity })),
+    [
+      { id: 0, name_zh: '剧毒臭屁', polarity: 'positive' },
+      { id: 1, name_zh: '过激幻觉', polarity: 'negative' },
+      { id: 2, name_zh: '实验性胶囊', polarity: 'neutral' },
+      { id: 3, name_zh: '我找到了药丸', polarity: 'neutral' },
+    ]
+  );
+});
+
+test('Batch 1B-3: pocket_catalog.js 与老用户 68 核心降级（缺 v1.0.2 扩展资产零抛错）', () => {
+  const pocketCatalogCore = require('../src/core/pocket_catalog.js');
+  const coreSet = new Set(manifest.CORE_REQUIRED_FILES);
+
+  // 老用户仅有 68 项核心资产，缺失全部 33 项 v1.0.2 扩展资产
+  const status = manifest.inspectActiveAssetsStatus((rel) => (coreSet.has(rel) ? `/legacy/${rel}` : null));
+  assert.equal(status.core.complete, true);
+  assert.equal(status.core.total, 68);
+  assert.equal(status.coreMissing, false);
+  assert.equal(status.extendedMissing, true);
+  assert.equal(status.missingTier, 'extended');
+  assert.equal(status.extended.missing.length, 33);
+
+  // pocket_catalog 缺失或损坏时静默返回 null / ready:false，绝不抛错
+  assert.equal(pocketCatalogCore.loadPocketCatalog({ rawAssetResolver: () => null }), null);
+  assert.deepEqual(pocketCatalogCore.loadPocketCatalogStatus({ rawAssetResolver: () => null }), {
+    ready: false,
+    catalog: null,
+  });
 });

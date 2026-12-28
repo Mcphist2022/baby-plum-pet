@@ -499,11 +499,31 @@ html.no-paper-sprites .stage-sheet {
 }
 
 #tab-nurture.tab-pane {
-  gap: 2px;
+  gap: 1px;
 }
 
 #tab-nurture .paper-section {
   gap: 1px;
+}
+
+#tab-nurture .section-head {
+  min-height: 15px;
+}
+
+#tab-nurture .pencil-rule {
+  height: 1px;
+}
+
+#tab-nurture .heart-col {
+  gap: 0;
+}
+
+#tab-nurture .heart-canvas {
+  height: 12px;
+}
+
+#tab-nurture .paper-action {
+  padding: 0 2px;
 }
 
 .tab-pane.active {
@@ -638,6 +658,19 @@ html.no-paper-sprites .stage-sheet {
   height: 13px;
   display: block;
   image-rendering: pixelated;
+}
+
+.daily-luck-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  height: 14px;
+  min-height: 14px;
+  max-height: 14px;
+  margin-top: 0;
+  padding: 0 1px;
+  overflow: hidden;
 }
 
 .care-layout {

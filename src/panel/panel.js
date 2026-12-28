@@ -116,14 +116,13 @@
     copying: '提取素材...',
     rebuilding: '生成图集...',
     cleaning: '清理临时文件...',
-    done: '导入完成，正在重启...',
+    done: '导入完成，已生效',
   });
 
   function resolveImportActionUi(importState) {
     const imp = importState && typeof importState === 'object' ? importState : {};
     const status = typeof imp.status === 'string' ? imp.status : 'idle';
     const running = Boolean(imp.running);
-    const assetsMissing = Boolean(imp.assetsMissing);
 
     if (running || IMPORT_STAGE_LABELS[status]) {
       const label =
@@ -139,12 +138,44 @@
       };
     }
 
+    const coreMissing =
+      typeof imp.coreMissing === 'boolean' ? imp.coreMissing : Boolean(imp.assetsMissing);
+    const extendedMissing = !coreMissing && Boolean(imp.extendedMissing);
+    const missingTier =
+      imp.missingTier === 'core' || imp.missingTier === 'extended' || imp.missingTier === 'none'
+        ? imp.missingTier
+        : coreMissing
+          ? 'core'
+          : extendedMissing
+            ? 'extended'
+            : 'none';
+
+    if (missingTier === 'core') {
+      return {
+        label: '导入素材',
+        color: PANEL_INK.accent,
+        disabled: false,
+        showMissingDot: true,
+        ariaLabel: '导入正版《以撒的结合》素材（当前缺少外置素材）',
+      };
+    }
+
+    if (missingTier === 'extended') {
+      return {
+        label: '补全素材',
+        color: PANEL_INK.primary,
+        disabled: false,
+        showMissingDot: false,
+        ariaLabel: '检测到新版扩展素材，点击一键增量补全',
+      };
+    }
+
     return {
       label: '导入素材',
-      color: assetsMissing ? PANEL_INK.accent : PANEL_INK.primary,
+      color: PANEL_INK.primary,
       disabled: false,
-      showMissingDot: assetsMissing,
-      ariaLabel: assetsMissing ? '导入正版《以撒的结合》素材（当前缺少外置素材）' : '导入正版《以撒的结合》素材',
+      showMissingDot: false,
+      ariaLabel: '导入正版《以撒的结合》素材',
     };
   }
 
@@ -552,6 +583,8 @@
     const bmValVitality = document.getElementById('bm-val-vitality');
     const bmValFullness = document.getElementById('bm-val-fullness');
     const bmValMood = document.getElementById('bm-val-mood');
+    const bmDailyLuckLabel = document.getElementById('bm-daily-luck-label');
+    const bmDailyLuckMeta = document.getElementById('bm-daily-luck-meta');
     const bmCheckinStreak = document.getElementById('bm-checkin-streak');
     const dailyCheckinBtn = document.getElementById('btn-daily-checkin');
     const checkinMarkEl = document.getElementById('checkin-mark');
@@ -731,6 +764,9 @@
         fullness: 80,
         mood: 80,
         luck: 0,
+        daily_luck: 0,
+        daily_luck_date: '',
+        maxDailyLuck: 10,
         effectiveLuck: 0,
         checkedInToday: false,
         checkin_streak: 0,
@@ -779,6 +815,10 @@
         message: '',
         error: '',
         assetsMissing: false,
+        coreMissing: false,
+        extendedMissing: false,
+        missingTier: 'none',
+        extendedMissingCount: 0,
       },
       pomodoro: {
         running: false,
@@ -851,9 +891,9 @@
       injectIsaacUiSprites(spriteLoader.images);
     }
 
-    const uiHeartsImg = spriteLoader && spriteLoader.images ? spriteLoader.images.uiHearts : null;
-    const hudPickupsImg = spriteLoader && spriteLoader.images ? spriteLoader.images.hudPickups : null;
-    const uiOptionsMenuImg = spriteLoader && spriteLoader.images ? spriteLoader.images.uiOptionsMenu : null;
+    let uiHeartsImg = spriteLoader && spriteLoader.images ? spriteLoader.images.uiHearts : null;
+    let hudPickupsImg = spriteLoader && spriteLoader.images ? spriteLoader.images.hudPickups : null;
+    let uiOptionsMenuImg = spriteLoader && spriteLoader.images ? spriteLoader.images.uiOptionsMenu : null;
     drawPickupCoinIcon(pickupCoinCanvas, hudPickupsImg);
     drawPickupKeyIcon(pickupKeyCanvas, hudPickupsImg);
     drawPickupCoinIcon(checkinCoinIconCanvas, hudPickupsImg);
@@ -1379,6 +1419,8 @@
       const vitality = Number.isFinite(eco.vitality) ? eco.vitality : 80;
       const fullness = Number.isFinite(eco.fullness) ? eco.fullness : 80;
       const mood = Number.isFinite(eco.mood) ? eco.mood : 80;
+      const dailyLuck = Number.isFinite(eco.daily_luck) ? Math.max(0, Math.min(10, Math.floor(eco.daily_luck))) : 0;
+      const maxDailyLuck = Number.isFinite(eco.maxDailyLuck) && eco.maxDailyLuck > 0 ? Math.floor(eco.maxDailyLuck) : 10;
       const effLuck = Number.isFinite(eco.effectiveLuck) ? eco.effectiveLuck : Number.isFinite(eco.luck) ? eco.luck : 0;
       const streak = Number.isFinite(eco.checkin_streak) ? eco.checkin_streak : 0;
       const checkedInToday = Boolean(eco.checkedInToday);
@@ -1450,6 +1492,22 @@
         jitter: 'subtle',
         seed: 'val-mood',
       });
+      if (bmDailyLuckLabel) {
+        paintBmText(bmDailyLuckLabel, `当日幸运 +${dailyLuck}`, {
+          scale: 0.48,
+          color: dailyLuck > 0 ? PANEL_INK.accent : PANEL_INK.primary,
+          jitter: 'subtle',
+          seed: 'daily-luck-label',
+        });
+      }
+      if (bmDailyLuckMeta) {
+        paintBmText(bmDailyLuckMeta, `+${dailyLuck}/${maxDailyLuck} · 零点重置`, {
+          scale: 0.42,
+          color: PANEL_INK.secondary,
+          jitter: 'subtle',
+          seed: 'daily-luck-meta',
+        });
+      }
 
       paintBmText(bmCheckinStreak, `连签 ${streak} 天`, {
         scale: 0.52,
@@ -3905,6 +3963,42 @@
           state = Object.assign({}, state, nextState);
           renderState();
         }
+      });
+    }
+
+    if (bridge && typeof bridge.onAssetsReloaded === 'function') {
+      bridge.onAssetsReloaded(() => {
+        if (typeof bridge.getAssetBundle !== 'function') return;
+        bridge
+          .getAssetBundle()
+          .then(async (nextBundle) => {
+            if (!nextBundle || typeof nextBundle !== 'object') return;
+            injectRawBackgroundCssVars(nextBundle);
+            if (uiAudio && nextBundle.sfx) {
+              await uiAudio.preloadFromBundle(nextBundle.sfx);
+            }
+            if (spriteLoader) {
+              await spriteLoader.loadFromBundle(nextBundle);
+              if (spriteLoader.images) {
+                injectIsaacUiSprites(spriteLoader.images);
+                uiHeartsImg = spriteLoader.images.uiHearts || null;
+                hudPickupsImg = spriteLoader.images.hudPickups || null;
+                uiOptionsMenuImg = spriteLoader.images.uiOptionsMenu || null;
+                drawPickupCoinIcon(pickupCoinCanvas, hudPickupsImg);
+                drawPickupKeyIcon(pickupKeyCanvas, hudPickupsImg);
+                drawPickupCoinIcon(checkinCoinIconCanvas, hudPickupsImg);
+                drawPickupKeyIcon(checkinKeyIconCanvas, hudPickupsImg);
+              }
+            }
+            if (bmfont && typeof bmfont.getStatus === 'function') {
+              const st = bmfont.getStatus();
+              if (!st || !st.ready) {
+                await bmfont.load().catch(() => null);
+              }
+            }
+            renderState();
+          })
+          .catch(() => {});
       });
     }
 

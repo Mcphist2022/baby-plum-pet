@@ -36,6 +36,16 @@
   const IDLE_TICKS = 30;
   const COLLECT_TICKS = 14;
   const CLICKABLE_APPEAR_TICK = 7;
+  const GOLDEN_LIFETIME_MS = 12000;
+  const GOLDEN_BLINK_LAST_MS = 2000;
+  const GOLDEN_DISAPPEAR_RATE = 0.08;
+  const GOLDEN_TELEPORT_MARGIN_PX = 48;
+  const GOLDEN_TELEPORT_MIN_DIST_PX = 120;
+  const GOLDEN_OFFLINE_MAX_COINS = 30;
+  const GOLDEN_COLLECT_FX_MS = 380;
+  const GOLDEN_APPEAR_FLASH_MS = 340;
+  const GOLDEN_TELEPORT_DROP_SOUND_DELAY_MS = 100;
+  const MAX_COIN_FX = 16;
 
   const DEFAULT_COINS_CONFIG = Object.freeze({
     max_coins: 12,
@@ -62,6 +72,8 @@
       penny: 1,
       nickel: 5,
       dime: 10,
+      golden: 1,
+      lucky: 1,
     }),
   });
 
@@ -69,6 +81,8 @@
     penny: '#fde047',
     nickel: '#38bdf8',
     dime: '#f8fafc',
+    golden: '#facc15',
+    lucky: '#4ade80',
     timer: '#4ade80',
   });
 
@@ -126,6 +140,8 @@
         penny: positiveInt(rawVals.penny, DEFAULT_COINS_CONFIG.values.penny),
         nickel: positiveInt(rawVals.nickel, DEFAULT_COINS_CONFIG.values.nickel),
         dime: positiveInt(rawVals.dime, DEFAULT_COINS_CONFIG.values.dime),
+        golden: positiveInt(rawVals.golden, DEFAULT_COINS_CONFIG.values.golden),
+        lucky: positiveInt(rawVals.lucky, DEFAULT_COINS_CONFIG.values.lucky),
       }),
     });
   }
@@ -174,8 +190,13 @@
       scale: DEFAULT_COINS_CONFIG.coin_scale,
       animTick: 0,
       dropSoundPlayed: false,
+      dropSoundDelayMs: 0,
+      dropSoundElapsedMs: 0,
       landedAgeMs: 0,
       lifetimeMs: DEFAULT_COINS_CONFIG.lifetime_ms,
+      blinkLastMs: DEFAULT_COINS_CONFIG.blink_last_ms,
+      workArea: null,
+      viewport: null,
       alpha: 1,
       blinkHidden: false,
       collected: false,
@@ -199,8 +220,13 @@
     slot.scale = DEFAULT_COINS_CONFIG.coin_scale;
     slot.animTick = 0;
     slot.dropSoundPlayed = false;
+    slot.dropSoundDelayMs = 0;
+    slot.dropSoundElapsedMs = 0;
     slot.landedAgeMs = 0;
     slot.lifetimeMs = DEFAULT_COINS_CONFIG.lifetime_ms;
+    slot.blinkLastMs = DEFAULT_COINS_CONFIG.blink_last_ms;
+    slot.workArea = null;
+    slot.viewport = null;
     slot.alpha = 1;
     slot.blinkHidden = false;
     slot.collected = false;
@@ -222,6 +248,40 @@
     };
   }
 
+  function createCoinFxSlot() {
+    return {
+      active: false,
+      seq: 0,
+      type: 'collect_burst', // 'collect_burst' | 'appear_flash'
+      kind: 'golden',
+      x: 0,
+      y: 0,
+      scale: DEFAULT_COINS_CONFIG.coin_scale,
+      ageMs: 0,
+      durationMs: GOLDEN_COLLECT_FX_MS,
+      animTick: 0,
+      alpha: 1,
+      seed: 0,
+      sparklesOnly: false,
+    };
+  }
+
+  function resetCoinFxSlot(slot) {
+    slot.active = false;
+    slot.seq = 0;
+    slot.type = 'collect_burst';
+    slot.kind = 'golden';
+    slot.x = 0;
+    slot.y = 0;
+    slot.scale = DEFAULT_COINS_CONFIG.coin_scale;
+    slot.ageMs = 0;
+    slot.durationMs = GOLDEN_COLLECT_FX_MS;
+    slot.animTick = 0;
+    slot.alpha = 0;
+    slot.seed = 0;
+    slot.sparklesOnly = false;
+  }
+
   function clampToWorkArea(x, y, workArea, viewport, margin) {
     const vw = viewport && Number.isFinite(viewport.width) && viewport.width > 0 ? viewport.width : 1280;
     const vh = viewport && Number.isFinite(viewport.height) && viewport.height > 0 ? viewport.height : 720;
@@ -239,7 +299,48 @@
     return {
       x: Math.round(Math.min(maxX, Math.max(minX, x))),
       y: Math.round(Math.min(maxY, Math.max(minY, y))),
+      minX,
+      maxX,
+      minY,
+      maxY,
     };
+  }
+
+  function pickGoldenTeleportPoint(prevX, prevY, workArea, viewport, rand01Fn) {
+    const bounds = clampToWorkArea(prevX, prevY, workArea, viewport, GOLDEN_TELEPORT_MARGIN_PX);
+    const spanX = Math.max(0, bounds.maxX - bounds.minX);
+    const spanY = Math.max(0, bounds.maxY - bounds.minY);
+    let best = null;
+    let bestDist = -1;
+
+    for (let attempt = 0; attempt < 16; attempt += 1) {
+      const cx = Math.round(bounds.minX + rand01Fn() * spanX);
+      const cy = Math.round(bounds.minY + rand01Fn() * spanY);
+      const dist = Math.hypot(cx - prevX, cy - prevY);
+      if (dist >= GOLDEN_TELEPORT_MIN_DIST_PX) {
+        return { x: cx, y: cy };
+      }
+      if (dist > bestDist) {
+        bestDist = dist;
+        best = { x: cx, y: cy };
+      }
+    }
+
+    // 极窄视口兜底：比较四角，取距离上次位置最远的安全点
+    const corners = [
+      { x: Math.round(bounds.minX), y: Math.round(bounds.minY) },
+      { x: Math.round(bounds.maxX), y: Math.round(bounds.minY) },
+      { x: Math.round(bounds.minX), y: Math.round(bounds.maxY) },
+      { x: Math.round(bounds.maxX), y: Math.round(bounds.maxY) },
+    ];
+    for (let i = 0; i < corners.length; i += 1) {
+      const dist = Math.hypot(corners[i].x - prevX, corners[i].y - prevY);
+      if (dist > bestDist) {
+        bestDist = dist;
+        best = corners[i];
+      }
+    }
+    return best || { x: bounds.x, y: bounds.y };
   }
 
   class CoinPool {
@@ -253,6 +354,7 @@
 
       this._maxCoins = this._config.max_coins;
       this._maxFloats = 16;
+      this._maxCoinFx = MAX_COIN_FX;
 
       this._coins = new Array(this._maxCoins);
       for (let i = 0; i < this._maxCoins; i += 1) {
@@ -264,10 +366,17 @@
         this._floats[i] = createFloatSlot();
       }
 
+      this._coinFx = new Array(this._maxCoinFx);
+      for (let i = 0; i < this._maxCoinFx; i += 1) {
+        this._coinFx[i] = createCoinFxSlot();
+      }
+
       this._activeCoinCount = 0;
       this._activeFloatCount = 0;
+      this._activeCoinFxCount = 0;
       this._coinSeq = 0;
       this._floatSeq = 0;
+      this._coinFxSeq = 0;
       this._recycledCount = 0;
     }
 
@@ -289,6 +398,17 @@
       return this._activeCoinCount;
     }
 
+    getActiveCountByKind(kind) {
+      let count = 0;
+      for (let i = 0; i < this._maxCoins; i += 1) {
+        const c = this._coins[i];
+        if (c.active && !c.collected && c.phase !== 'collect' && c.kind === kind) {
+          count += 1;
+        }
+      }
+      return count;
+    }
+
     getRecycledCount() {
       return this._recycledCount;
     }
@@ -299,6 +419,56 @@
 
     getFloatSlots() {
       return this._floats;
+    }
+
+    getCoinFxSlots() {
+      return this._coinFx;
+    }
+
+    getActiveCoinFxCount() {
+      return this._activeCoinFxCount;
+    }
+
+    _spawnCoinFx(spec) {
+      if (!spec || typeof spec !== 'object' || !Number.isFinite(spec.x) || !Number.isFinite(spec.y)) {
+        return null;
+      }
+      let target = null;
+      let oldest = null;
+      for (let i = 0; i < this._maxCoinFx; i += 1) {
+        const s = this._coinFx[i];
+        if (!s.active) {
+          target = s;
+          break;
+        }
+        if (!oldest || s.seq < oldest.seq) oldest = s;
+      }
+      const reused = !target;
+      if (!target) target = oldest;
+
+      resetCoinFxSlot(target);
+      this._coinFxSeq += 1;
+      target.active = true;
+      target.seq = this._coinFxSeq;
+      target.type = spec.type === 'appear_flash' ? 'appear_flash' : 'collect_burst';
+      target.kind = typeof spec.kind === 'string' ? spec.kind : 'golden';
+      target.x = spec.x;
+      target.y = spec.y;
+      target.scale = Number.isFinite(spec.scale) && spec.scale > 0 ? spec.scale : this._config.coin_scale;
+      target.ageMs = 0;
+      target.durationMs = positiveNum(
+        spec.durationMs,
+        target.type === 'appear_flash' ? GOLDEN_APPEAR_FLASH_MS : GOLDEN_COLLECT_FX_MS
+      );
+      target.animTick = 0;
+      target.alpha = 1;
+      target.seed = Number.isFinite(spec.seed) ? spec.seed : this._rand01() * Math.PI * 2;
+      target.sparklesOnly = Boolean(spec.sparklesOnly);
+
+      if (!reused) {
+        this._activeCoinFxCount += 1;
+      }
+      return target;
     }
 
     spawnFloatingText(spec) {
@@ -352,7 +522,13 @@
     resolveCoinSpec(spec) {
       const src = spec && typeof spec === 'object' ? spec : {};
       let kind = 'penny';
-      if (src.kind === 'penny' || src.kind === 'nickel' || src.kind === 'dime') {
+      if (
+        src.kind === 'penny' ||
+        src.kind === 'nickel' ||
+        src.kind === 'dime' ||
+        src.kind === 'golden' ||
+        src.kind === 'lucky'
+      ) {
         kind = src.kind;
       } else if (src.allowHighTier) {
         kind = rollBounceCoinKind(src.luck || 0, this._config, this._random);
@@ -372,13 +548,19 @@
       const resolved = this.resolveCoinSpec(spec);
       const kind = resolved.kind;
       const value = resolved.value;
+
+      // 同屏活跃金硬币严格 <= 1
+      if (kind === 'golden' && this.getActiveCountByKind('golden') >= 1) {
+        return null;
+      }
+
       const angle = this._rand01() * Math.PI * 2;
       const dist =
         this._config.scatter_min_px + this._rand01() * (this._config.scatter_max_px - this._config.scatter_min_px);
 
       const rawTargetX = Number.isFinite(spec.targetX) ? spec.targetX : spec.originX + Math.cos(angle) * dist;
       const rawTargetY = Number.isFinite(spec.targetY) ? spec.targetY : spec.originY + Math.sin(angle) * dist * 0.72;
-      const margin = this._config.hit_radius_px + 12;
+      const margin = kind === 'golden' ? GOLDEN_TELEPORT_MARGIN_PX : this._config.hit_radius_px + 12;
       const clampedTarget = clampToWorkArea(rawTargetX, rawTargetY, spec.workArea, spec.viewport, margin);
       const clampedStart = clampToWorkArea(spec.originX, spec.originY, spec.workArea, spec.viewport, margin);
 
@@ -422,7 +604,10 @@
       targetSlot.animTick = 0;
       targetSlot.dropSoundPlayed = false;
       targetSlot.landedAgeMs = 0;
-      targetSlot.lifetimeMs = this._config.lifetime_ms;
+      targetSlot.lifetimeMs = kind === 'golden' ? GOLDEN_LIFETIME_MS : this._config.lifetime_ms;
+      targetSlot.blinkLastMs = kind === 'golden' ? GOLDEN_BLINK_LAST_MS : this._config.blink_last_ms;
+      targetSlot.workArea = spec.workArea ? Object.assign({}, spec.workArea) : null;
+      targetSlot.viewport = spec.viewport ? Object.assign({}, spec.viewport) : null;
       targetSlot.alpha = 1;
       targetSlot.blinkHidden = false;
       targetSlot.collected = false;
@@ -493,12 +678,97 @@
     }
 
     /**
-     * 拾取坐标命中的硬币：立即入 collect 演出、播放 penny_pickup 并广播 coin:collect（不生成飘字）。
-     * @returns {{ kind: string, value: number, x: number, y: number } | null}
+     * 拾取坐标命中的硬币：
+     *   - 普通硬币 / 幸运硬币：进入 collect 演出、播放对应拾取音效并广播 coin:collect；
+     *   - 金硬币：+1¢ + 播放 penny_pickup，随后按 8% 概率彻底消失 / 92% 概率在工作区安全内框闪现重生（距上次 >= 120px）。
+     * @returns {{ kind: string, value: number, x: number, y: number, disappeared?: boolean, teleportedTo?: { x: number, y: number } } | null}
      */
-    collectCoinAt(x, y, timestamp = this._now()) {
+    collectCoinAt(x, y, timestamp = this._now(), options = null) {
       const slot = this.hitTest(x, y);
       if (!slot) return null;
+
+      const ts = Number.isFinite(timestamp) ? timestamp : this._now();
+      const hitX = slot.x;
+      const hitY = slot.y;
+
+      if (slot.kind === 'golden') {
+        const disappearRoll = this._rand01();
+        const disappeared = disappearRoll < GOLDEN_DISAPPEAR_RATE;
+        let teleportedTo = null;
+
+        if (disappeared) {
+          slot.collected = true;
+          slot.phase = 'collect';
+          slot.animTick = 0;
+          slot.blinkHidden = false;
+          slot.alpha = 1;
+          this._spawnCoinFx({
+            type: 'collect_burst',
+            kind: 'golden',
+            x: hitX,
+            y: hitY,
+            scale: slot.scale,
+            durationMs: GOLDEN_COLLECT_FX_MS,
+            sparklesOnly: true,
+          });
+        } else {
+          const wa = (options && options.workArea) || slot.workArea;
+          const vp = (options && options.viewport) || slot.viewport;
+          teleportedTo = pickGoldenTeleportPoint(hitX, hitY, wa, vp, () => this._rand01());
+
+          // 旧位置：非交互瞬态 Collect 收集动画 + 金色星芒粒子散开（~380ms 自动销毁）
+          this._spawnCoinFx({
+            type: 'collect_burst',
+            kind: 'golden',
+            x: hitX,
+            y: hitY,
+            scale: slot.scale,
+            durationMs: GOLDEN_COLLECT_FX_MS,
+            sparklesOnly: false,
+          });
+
+          // 新位置：十字星芒出现闪光 + 完整播放原版 Appear 弹跳落定动画 + 错开 ~100ms 的 penny_drop 落地音效
+          this._spawnCoinFx({
+            type: 'appear_flash',
+            kind: 'golden',
+            x: teleportedTo.x,
+            y: teleportedTo.y,
+            scale: slot.scale,
+            durationMs: GOLDEN_APPEAR_FLASH_MS,
+          });
+
+          slot.collected = false;
+          slot.phase = 'appear';
+          slot.startX = teleportedTo.x;
+          slot.startY = teleportedTo.y;
+          slot.targetX = teleportedTo.x;
+          slot.targetY = teleportedTo.y;
+          slot.x = teleportedTo.x;
+          slot.y = teleportedTo.y;
+          slot.animTick = CLICKABLE_APPEAR_TICK;
+          slot.dropSoundPlayed = false;
+          slot.dropSoundDelayMs = GOLDEN_TELEPORT_DROP_SOUND_DELAY_MS;
+          slot.dropSoundElapsedMs = 0;
+          slot.landedAgeMs = 0;
+          slot.blinkHidden = false;
+          slot.alpha = 1;
+        }
+
+        const result = {
+          kind: 'golden',
+          value: slot.value,
+          x: hitX,
+          y: hitY,
+          disappeared,
+          teleportedTo,
+        };
+
+        if (this._eventBus) {
+          this._eventBus.emit('audio:play', { name: 'penny_pickup', timestamp: ts });
+          this._eventBus.emit('coin:collect', Object.assign({}, result, { timestamp: ts }));
+        }
+        return result;
+      }
 
       slot.collected = true;
       slot.phase = 'collect';
@@ -506,21 +776,21 @@
       slot.blinkHidden = false;
       slot.alpha = 1;
 
-      const ts = Number.isFinite(timestamp) ? timestamp : this._now();
       const result = {
         kind: slot.kind,
         value: slot.value,
-        x: slot.x,
-        y: slot.y,
+        x: hitX,
+        y: hitY,
       };
+      const pickupSfx = slot.kind === 'lucky' ? 'pickup_lucky' : 'penny_pickup';
 
       if (this._eventBus) {
-        this._eventBus.emit('audio:play', { name: 'penny_pickup', timestamp: ts });
+        this._eventBus.emit('audio:play', { name: pickupSfx, timestamp: ts });
         this._eventBus.emit('coin:collect', {
           kind: slot.kind,
           value: slot.value,
-          x: slot.x,
-          y: slot.y,
+          x: hitX,
+          y: hitY,
           timestamp: ts,
         });
       }
@@ -547,10 +817,20 @@
             c.x = c.startX + (c.targetX - c.startX) * ease;
             c.y = c.startY + (c.targetY - c.startY) * ease;
 
-            if (!c.dropSoundPlayed && c.animTick >= DROP_SOUND_TICK) {
-              c.dropSoundPlayed = true;
-              if (this._eventBus) {
-                this._eventBus.emit('audio:play', { name: 'penny_drop', timestamp: now });
+            if (!c.dropSoundPlayed) {
+              if (c.dropSoundDelayMs > 0) {
+                c.dropSoundElapsedMs += safeDtMs;
+                if (c.dropSoundElapsedMs >= c.dropSoundDelayMs) {
+                  c.dropSoundPlayed = true;
+                  if (this._eventBus) {
+                    this._eventBus.emit('audio:play', { name: 'penny_drop', timestamp: now });
+                  }
+                }
+              } else if (c.animTick >= DROP_SOUND_TICK) {
+                c.dropSoundPlayed = true;
+                if (this._eventBus) {
+                  this._eventBus.emit('audio:play', { name: 'penny_drop', timestamp: now });
+                }
               }
             }
 
@@ -559,6 +839,8 @@
               c.x = c.targetX;
               c.y = c.targetY;
               c.animTick = 0;
+              c.dropSoundDelayMs = 0;
+              c.dropSoundElapsedMs = 0;
               c.landedAgeMs = 0;
             }
           } else if (c.phase === 'idle') {
@@ -572,10 +854,11 @@
               continue;
             }
 
-            if (remainingMs <= this._config.blink_last_ms) {
+            const blinkWindowMs = Number.isFinite(c.blinkLastMs) ? c.blinkLastMs : this._config.blink_last_ms;
+            if (remainingMs <= blinkWindowMs) {
               const blinkIdx = Math.floor(remainingMs / this._config.blink_interval_ms);
               c.blinkHidden = blinkIdx % 2 === 1;
-              c.alpha = Math.min(1, Math.max(0.25, remainingMs / this._config.blink_last_ms));
+              c.alpha = Math.min(1, Math.max(0.25, remainingMs / Math.max(1, blinkWindowMs)));
             } else {
               c.blinkHidden = false;
               c.alpha = 1;
@@ -608,31 +891,65 @@
           }
         }
       }
+
+      // 3. 推进硬币瞬态特效（金硬币旧位 Collect 星芒 + 新位 Appear 十字星闪）
+      if (this._activeCoinFxCount > 0) {
+        for (let i = 0; i < this._maxCoinFx; i += 1) {
+          const fx = this._coinFx[i];
+          if (!fx.active) continue;
+          fx.ageMs += safeDtMs;
+          fx.animTick += tickDelta;
+          if (fx.ageMs >= fx.durationMs) {
+            resetCoinFxSlot(fx);
+            this._activeCoinFxCount = Math.max(0, this._activeCoinFxCount - 1);
+          } else {
+            fx.alpha = Math.max(0, 1 - fx.ageMs / fx.durationMs);
+          }
+        }
+      }
     }
 
     /**
      * 遍历当前桌面全部未拾取的活跃硬币（跳过已进入 collect 动画的硬币防重复入账），
      * 按总面额汇总后立即清空桌面硬币池（不播音效、不生飘字），用于热切关闭桌面掉币时的零吞币兜底。
-     * @returns {{ count: number, totalValue: number, byKind: { penny: number, nickel: number, dime: number } }}
+     * 若存在活跃金硬币，按真实 8% 终止循环（硬上限 30 枚）折算剩余收益。
+     * @returns {{ count: number, totalValue: number, goldenCount: number, luckyCount: number, goldenBurstCoins: number, byKind: { penny: number, nickel: number, dime: number } }}
      */
     drainUncollectedCoins() {
       let count = 0;
       let totalValue = 0;
+      let goldenCount = 0;
+      let luckyCount = 0;
+      let goldenBurstCoins = 0;
       const byKind = { penny: 0, nickel: 0, dime: 0 };
 
       for (let i = 0; i < this._maxCoins; i += 1) {
         const slot = this._coins[i];
         if (!slot.active || slot.collected || slot.phase === 'collect') continue;
         count += 1;
-        const val = Number.isFinite(slot.value) && slot.value > 0 ? Math.floor(slot.value) : 1;
-        totalValue += val;
-        if (slot.kind === 'dime' || slot.kind === 'nickel' || slot.kind === 'penny') {
-          byKind[slot.kind] += 1;
+        if (slot.kind === 'golden') {
+          let burst = 0;
+          while (burst < GOLDEN_OFFLINE_MAX_COINS) {
+            burst += 1;
+            if (this._rand01() < GOLDEN_DISAPPEAR_RATE) break;
+          }
+          goldenCount += 1;
+          goldenBurstCoins += burst;
+          totalValue += burst;
+        } else if (slot.kind === 'lucky') {
+          luckyCount += 1;
+          totalValue += 1;
+        } else {
+          const val = Number.isFinite(slot.value) && slot.value > 0 ? Math.floor(slot.value) : 1;
+          totalValue += val;
+          if (slot.kind === 'dime' || slot.kind === 'nickel' || slot.kind === 'penny') {
+            byKind[slot.kind] += 1;
+          }
         }
       }
 
       this.clear();
-      return { count, totalValue, byKind };
+      return { count, totalValue, goldenCount, luckyCount, goldenBurstCoins, byKind };
     }
 
     clear() {
@@ -643,8 +960,12 @@
         this._floats[i].active = false;
         this._floats[i].alpha = 0;
       }
+      for (let i = 0; i < this._maxCoinFx; i += 1) {
+        resetCoinFxSlot(this._coinFx[i]);
+      }
       this._activeCoinCount = 0;
       this._activeFloatCount = 0;
+      this._activeCoinFxCount = 0;
     }
   }
 
@@ -656,5 +977,14 @@
     APPEAR_TICKS,
     DROP_SOUND_TICK,
     COLLECT_TICKS,
+    GOLDEN_LIFETIME_MS,
+    GOLDEN_BLINK_LAST_MS,
+    GOLDEN_DISAPPEAR_RATE,
+    GOLDEN_TELEPORT_MARGIN_PX,
+    GOLDEN_TELEPORT_MIN_DIST_PX,
+    GOLDEN_OFFLINE_MAX_COINS,
+    GOLDEN_COLLECT_FX_MS,
+    GOLDEN_APPEAR_FLASH_MS,
+    GOLDEN_TELEPORT_DROP_SOUND_DELAY_MS,
   };
 });

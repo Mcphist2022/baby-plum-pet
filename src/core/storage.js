@@ -40,6 +40,8 @@
     fullness: 80,
     mood: 80,
     luck: 0,
+    daily_luck: 0,
+    daily_luck_date: '',
     last_checkin_date: '',
     checkin_streak: 0,
     total_coins_earned: 0,

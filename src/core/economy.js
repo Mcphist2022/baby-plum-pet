@@ -38,6 +38,8 @@
     fullness: 80,
     mood: 80,
     luck: 0,
+    daily_luck: 0,
+    daily_luck_date: '',
     last_checkin_date: '',
     checkin_streak: 0,
     total_coins_earned: 0,
@@ -101,7 +103,8 @@
   const LEVEL_TITLES = Object.freeze(LEVEL_TITLE_TIERS.map((tier) => tier.title));
 
   const MAX_STORED_LUCK = 10;
-  const MAX_EFFECTIVE_LUCK = 15;
+  const MAX_DAILY_LUCK = 10;
+  const MAX_EFFECTIVE_LUCK = 25;
 
   /**
    * 获取当前口袋硬币上限：常规 99，解锁「深口袋」后为 999。
@@ -270,6 +273,17 @@
       typeof src.last_checkin_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(src.last_checkin_date)
         ? src.last_checkin_date
         : '';
+    const dailyLuckDateStr =
+      typeof src.daily_luck_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(src.daily_luck_date)
+        ? src.daily_luck_date
+        : '';
+    const dailyLuck = clampStat(
+      typeof src.daily_luck === 'number' && Number.isFinite(src.daily_luck)
+        ? src.daily_luck
+        : DEFAULT_ECONOMY_STATE.daily_luck,
+      0,
+      MAX_DAILY_LUCK
+    );
 
     return {
       coins,
@@ -301,6 +315,8 @@
         0,
         MAX_STORED_LUCK
       ),
+      daily_luck: dailyLuck,
+      daily_luck_date: dailyLuckDateStr,
       last_checkin_date: dateStr,
       checkin_streak: dateStr ? nonNegativeInt(src.checkin_streak, 0) : 0,
       total_coins_earned: totalEarned,
@@ -329,13 +345,42 @@
   }
 
   /**
-   * 有效幸运值：基础幸运值 + 高心情温和加成 + 等级温和加成（永不为负）。
+   * 校验当日幸运值是否跨自然日：若 daily_luck_date 非今日则自动归零并更新 daily_luck_date。
    */
-  function computeEffectiveLuck(economy) {
+  function resetDailyLuckIfNeeded(economy, nowMs = Date.now(), rawConfig = null) {
+    const cur = sanitizeEconomyState(economy, rawConfig);
+    const today = getLocalDateKey(nowMs);
+    if (cur.daily_luck_date === today) {
+      return cur;
+    }
+    if (cur.daily_luck === 0 && cur.daily_luck_date === '') {
+      return cur;
+    }
+    return Object.assign({}, cur, {
+      daily_luck: 0,
+      daily_luck_date: today,
+    });
+  }
+
+  /**
+   * 获取指定本地自然日下生效的当日幸运值（0 ~ 10，跨日自动视作 0）。
+   */
+  function getEffectiveDailyLuck(economy, nowMs = Date.now()) {
+    const cur = sanitizeEconomyState(economy);
+    const today = getLocalDateKey(nowMs);
+    if (cur.daily_luck_date !== today) return 0;
+    return clampStat(cur.daily_luck, 0, MAX_DAILY_LUCK);
+  }
+
+  /**
+   * 有效幸运值：基础幸运值 + 当日幸运值（0~10）+ 高心情温和加成 + 等级温和加成（永不为负）。
+   */
+  function computeEffectiveLuck(economy, nowMs = Date.now()) {
     const e = sanitizeEconomyState(economy);
+    const dailyLuck = getEffectiveDailyLuck(e, nowMs);
     const moodBonus = e.mood >= 80 ? 1 : 0;
     const levelBonus = Math.floor(Math.max(0, e.level - 1) / 2);
-    return Math.min(MAX_EFFECTIVE_LUCK, Math.max(0, e.luck + moodBonus + levelBonus));
+    return Math.min(MAX_EFFECTIVE_LUCK, Math.max(0, e.luck + dailyLuck + moodBonus + levelBonus));
   }
 
   /**
@@ -345,8 +390,8 @@
    */
   function applyOfflineDecay(economy, nowMs = Date.now(), rawConfig = null) {
     const cfg = normalizeEconomyConfig(rawConfig);
-    const cur = sanitizeEconomyState(economy, cfg);
     const safeNow = nonNegativeInt(nowMs, Date.now());
+    const cur = resetDailyLuckIfNeeded(economy, safeNow, cfg);
 
     if (cur.last_care_ts <= 0 || safeNow <= cur.last_care_ts) {
       return Object.assign({}, cur, {
@@ -673,19 +718,72 @@
     return 0;
   }
 
+  /**
+   * 幸运硬币结算（方案 A）：
+   *   - 每次入账 +count¢（满币上限时依然增加当日幸运值至 +10 上限，不溢币）；
+   *   - 跨自然日先自动清零再累加，更新 daily_luck_date。
+   */
+  function addLuckyPennyReward(economy, options = {}) {
+    const cfg = normalizeEconomyConfig(options.config);
+    const safeNow = nonNegativeInt(options.nowMs, Date.now());
+    const cur = resetDailyLuckIfNeeded(economy, safeNow, cfg);
+    const count =
+      typeof options.count === 'number' && Number.isFinite(options.count) && options.count >= 1
+        ? Math.min(24, Math.floor(options.count))
+        : 1;
+    const today = getLocalDateKey(safeNow);
+    const xpGain = nonNegativeInt(options.xpGain, count * cfg.pickup_xp);
+    const moodGain = nonNegativeInt(options.moodGain, Math.min(12, count));
+    const nextXp = cur.xp + xpGain;
+    const progress = computeLevelProgress(nextXp, cfg);
+    const coinCap = getCoinCap(cur);
+    const nextCoins = Math.min(coinCap, cur.coins + count);
+    const dailyLuckBefore = cur.daily_luck;
+    const dailyLuckAfter = Math.min(MAX_DAILY_LUCK, dailyLuckBefore + count);
+    const dailyLuckAdded = dailyLuckAfter - dailyLuckBefore;
+
+    const nextEconomy = sanitizeEconomyState(
+      Object.assign({}, cur, {
+        coins: nextCoins,
+        total_coins_earned: cur.total_coins_earned + count,
+        xp: nextXp,
+        level: progress.level,
+        mood: clampStat(cur.mood + moodGain, cfg.stat_min, cfg.stat_max),
+        daily_luck: dailyLuckAfter,
+        daily_luck_date: today,
+        last_care_ts: safeNow,
+      }),
+      cfg
+    );
+
+    return {
+      ok: true,
+      count,
+      added: count,
+      pocketAdded: nextCoins - cur.coins,
+      coinCap,
+      dailyLuckBefore,
+      dailyLuckAfter,
+      dailyLuckAdded,
+      dailyLuckMaxed: dailyLuckBefore >= MAX_DAILY_LUCK,
+      economy: nextEconomy,
+    };
+  }
+
   function buildEconomyView(economy, nowMs = Date.now(), rawConfig = null) {
     const cfg = normalizeEconomyConfig(rawConfig);
-    const e = sanitizeEconomyState(economy, cfg);
+    const e = resetDailyLuckIfNeeded(economy, nowMs, cfg);
     const progress = computeLevelProgress(e.xp, cfg);
     const today = getLocalDateKey(nowMs);
     const yesterday = getYesterdayDateKey(nowMs);
-    const effectiveLuck = computeEffectiveLuck(e);
+    const effectiveLuck = computeEffectiveLuck(e, nowMs);
     const previewStreak = e.last_checkin_date === yesterday ? e.checkin_streak + 1 : 1;
     const previewBonus = Math.min(cfg.checkin_max_streak_bonus, (previewStreak - 1) * cfg.checkin_streak_bonus_coins);
     const nextCheckinReward = cfg.checkin_base_coins + previewBonus;
     return Object.assign({}, e, {
       coinCap: getCoinCap(e),
       keyCap: DEFAULT_KEY_CAP,
+      maxDailyLuck: MAX_DAILY_LUCK,
       title: progress.title,
       currentLevelXp: progress.currentLevelXp,
       nextLevelXp: progress.nextLevelXp,
@@ -704,6 +802,7 @@
     DEFAULT_KEY_CAP,
     DEEP_POCKETS_ITEM_ID,
     DEFAULT_CHECKIN_KEYS,
+    MAX_DAILY_LUCK,
     DEFAULT_ECONOMY_STATE,
     DEFAULT_ECONOMY_CONFIG,
     LEVEL_TITLES,
@@ -715,12 +814,15 @@
     sanitizeEconomyState,
     getLocalDateKey,
     getYesterdayDateKey,
+    resetDailyLuckIfNeeded,
+    getEffectiveDailyLuck,
     computeLevelProgress,
     computeEffectiveLuck,
     applyOfflineDecay,
     performDailyCheckin,
     applyCareSupply,
     addCoins,
+    addLuckyPennyReward,
     spendCoins,
     addKeys,
     spendKeys,

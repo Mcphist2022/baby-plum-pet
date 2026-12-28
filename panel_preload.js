@@ -44,6 +44,7 @@ const PANEL_CHANNELS = Object.freeze({
   IMPORT_GET_STATE: 'baby-plum:import-get-state',
   IMPORT_START: 'baby-plum:import-start',
   SET_AUTO_START: 'baby-plum:set-auto-start',
+  ASSETS_RELOADED: 'baby-plum:assets-reloaded',
 });
 
 const ALLOWED_COMMANDS = new Set([
@@ -113,6 +114,10 @@ const babyPlumPanelApi = Object.freeze({
 
   onStateUpdate(callback) {
     return subscribe(PANEL_CHANNELS.PANEL_STATE_UPDATE, callback);
+  },
+
+  onAssetsReloaded(callback) {
+    return subscribe(PANEL_CHANNELS.ASSETS_RELOADED, callback);
   },
 
   setInteractiveItemEnabled(itemId, enabled) {

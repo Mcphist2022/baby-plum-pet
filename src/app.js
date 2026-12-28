@@ -788,7 +788,7 @@
         })
       : null;
 
-    const [userConfig, skillsFile, assetBundle] = await Promise.all([
+    const [userConfig, skillsFile, initialAssetBundle] = await Promise.all([
       bridge && typeof bridge.getConfig === 'function'
         ? bridge.getConfig().catch(() => null)
         : Promise.resolve(null),
@@ -800,6 +800,7 @@
         : Promise.resolve(null),
       bmfont ? bmfont.load() : Promise.resolve(null),
     ]);
+    let assetBundle = initialAssetBundle;
 
     if (bmfont) {
       ns.bmfont = bmfont;
@@ -819,7 +820,7 @@
     const idleActionsConfig = skillsFile && typeof skillsFile === 'object' ? skillsFile.idle_actions : null;
 
     const eventBus = ns.eventBus;
-    const hasSprite =
+    let hasSprite =
       typeof spriteLoader.hasAnyPetSprite === 'function'
         ? spriteLoader.hasAnyPetSprite()
         : spriteLoader.hasBabyPlumSprite();
@@ -1004,10 +1005,37 @@
         })
       : null;
 
+    const v102DropsApi = ns.v102Drops || null;
+    const v102DropEngine =
+      v102DropsApi && typeof v102DropsApi.V102DropEngine === 'function'
+        ? new v102DropsApi.V102DropEngine()
+        : null;
+
     let economySnapshot =
       userConfig && userConfig.economy && typeof userConfig.economy === 'object'
         ? Object.assign({}, userConfig.economy)
-        : { coins: 0, keys: 0, has_deep_pockets: false, xp: 0, level: 1, vitality: 80, fullness: 80, mood: 80, luck: 0 };
+        : {
+            coins: 0,
+            keys: 0,
+            has_deep_pockets: false,
+            xp: 0,
+            level: 1,
+            vitality: 80,
+            fullness: 80,
+            mood: 80,
+            luck: 0,
+            daily_luck: 0,
+            daily_luck_date: '',
+          };
+
+    function getEffectiveDailyLuck() {
+      if (ns.economy && typeof ns.economy.getEffectiveDailyLuck === 'function') {
+        return ns.economy.getEffectiveDailyLuck(economySnapshot, Date.now());
+      }
+      return Number.isFinite(economySnapshot.daily_luck)
+        ? Math.min(10, Math.max(0, Math.floor(economySnapshot.daily_luck)))
+        : 0;
+    }
 
     let collectedItemIds = normalizeIntegerIdList(
       userConfig && userConfig.basement && userConfig.basement.collected_item_ids
@@ -1144,6 +1172,68 @@
       return { skipped: false, type, text: label };
     }
 
+    function showPetToast(text, durationMs = 2600, nowMs = performance.now()) {
+      if (typeof text !== 'string' || text.trim().length === 0) return;
+      reminderHint.active = true;
+      reminderHint.type = 'v102_toast';
+      reminderHint.text = text.trim();
+      reminderHint.startedAt = nowMs;
+      reminderHint.durationMs = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 2600;
+      reminderHint.alpha = 0.05;
+    }
+
+    // v1.0.2 全屏防打扰状态缓存（1000ms TTL 同步主进程 isFullscreenAppActive，支持 force 即时刷新避免状态粘滞）
+    let cachedFullscreenPaused = false;
+    let cachedQunsState = null;
+    let cachedFgDiag = null;
+    let lastFullscreenCheckAt = 0;
+    let fullscreenQueryInFlight = null;
+
+    function refreshFullscreenStatusAsync(force = false) {
+      const now = Date.now();
+      if (!force && lastFullscreenCheckAt > 0 && now - lastFullscreenCheckAt < 1000) {
+        return Promise.resolve({
+          fullscreenPaused: cachedFullscreenPaused,
+          qunsState: cachedQunsState,
+          fgDiag: cachedFgDiag,
+        });
+      }
+      if (!bridge || typeof bridge.getFullscreenStatus !== 'function') {
+        return Promise.resolve({
+          fullscreenPaused: cachedFullscreenPaused,
+          qunsState: cachedQunsState,
+          fgDiag: cachedFgDiag,
+        });
+      }
+      if (!force && fullscreenQueryInFlight) return fullscreenQueryInFlight;
+      const promise = bridge
+        .getFullscreenStatus({ force: Boolean(force) })
+        .then((res) => {
+          cachedFullscreenPaused = Boolean(res && res.fullscreenPaused);
+          cachedQunsState =
+            res && typeof res.qunsState === 'number' && Number.isFinite(res.qunsState) ? res.qunsState : null;
+          cachedFgDiag = res && res.fgDiag && typeof res.fgDiag === 'object' ? res.fgDiag : null;
+          lastFullscreenCheckAt = Date.now();
+          return {
+            fullscreenPaused: cachedFullscreenPaused,
+            qunsState: cachedQunsState,
+            fgDiag: cachedFgDiag,
+          };
+        })
+        .catch(() => ({
+          fullscreenPaused: cachedFullscreenPaused,
+          qunsState: cachedQunsState,
+          fgDiag: cachedFgDiag,
+        }))
+        .finally(() => {
+          if (fullscreenQueryInFlight === promise) {
+            fullscreenQueryInFlight = null;
+          }
+        });
+      fullscreenQueryInFlight = promise;
+      return promise;
+    }
+
     // 启动恢复保存的位置（按当前显示器可视区域夹紧，严防换分辨率/拆副屏丢屏）
     const initialRawPos =
       userConfig &&
@@ -1179,13 +1269,17 @@
     };
 
     const renderAssets = spriteLoader.getRenderAssets();
-    renderAssets.uiOptionsMenuImage =
-      spriteLoader.images && spriteLoader.images.uiOptionsMenu ? spriteLoader.images.uiOptionsMenu : null;
-    renderAssets.adjustor1Frames =
-      typeof ns.parseAdjustor1FramesFromAnm2 === 'function'
-        ? ns.parseAdjustor1FramesFromAnm2(assetBundle && assetBundle.anm2 ? assetBundle.anm2.optionsMenu : '')
-        : ns.DEFAULT_ADJUSTOR1_FRAMES || null;
-    renderAssets.bmfont = bmfont;
+    function syncRenderAssetsFromLoader(bundleObj) {
+      Object.assign(renderAssets, spriteLoader.getRenderAssets());
+      renderAssets.uiOptionsMenuImage =
+        spriteLoader.images && spriteLoader.images.uiOptionsMenu ? spriteLoader.images.uiOptionsMenu : null;
+      renderAssets.adjustor1Frames =
+        typeof ns.parseAdjustor1FramesFromAnm2 === 'function'
+          ? ns.parseAdjustor1FramesFromAnm2(bundleObj && bundleObj.anm2 ? bundleObj.anm2.optionsMenu : '')
+          : ns.DEFAULT_ADJUSTOR1_FRAMES || null;
+      renderAssets.bmfont = bmfont;
+    }
+    syncRenderAssetsFromLoader(assetBundle);
 
     // ======================== 防抖配置持久化 ========================
     let pendingConfigPatch = null;
@@ -1294,6 +1388,311 @@
 
     // 首次启动播放一次原版 Descend 降落登场
     stateMachine.playIntroDescend();
+
+    const bombPool = ns.BombPool
+      ? new ns.BombPool({
+          eventBus,
+          onHitPet: (hitInfo) => {
+            if (typeof stateMachine.triggerBombKnockback === 'function') {
+              stateMachine.triggerBombKnockback(hitInfo, hitInfo.timestamp);
+            }
+          },
+        })
+      : null;
+
+    function getLocalNonFullscreenBombGuardReason() {
+      if (muted) return 'muted';
+      if (fluteMode.isSpared()) return 'spared';
+      if (!stateMachine.isPetVisible()) return 'pet_hidden';
+      if (!stateMachine.isPetInteractive()) return 'pet_not_interactive';
+      if (typeof document !== 'undefined' && document.hidden) return 'document_hidden';
+      return '';
+    }
+
+    function getBombGuardBlockReason(fullscreenOverride = undefined) {
+      const localReason = getLocalNonFullscreenBombGuardReason();
+      if (localReason) return localReason;
+      const fsPaused =
+        typeof fullscreenOverride === 'boolean' ? fullscreenOverride : cachedFullscreenPaused;
+      if (fsPaused) return 'fullscreen_paused';
+      return '';
+    }
+
+    function isBombGuardBlocked(fullscreenOverride = undefined) {
+      const fsPaused =
+        typeof fullscreenOverride === 'boolean' ? fullscreenOverride : cachedFullscreenPaused;
+      if (remindersApi && typeof remindersApi.shouldSkipReminderPresentation === 'function') {
+        return remindersApi.shouldSkipReminderPresentation({
+          muted,
+          isSpared: fluteMode.isSpared(),
+          isPetInteractive: stateMachine.isPetInteractive(),
+          isPetVisible: stateMachine.isPetVisible(),
+          fullscreenPaused: fsPaused,
+          documentHidden: typeof document !== 'undefined' ? Boolean(document.hidden) : false,
+        });
+      }
+      return Boolean(getBombGuardBlockReason(fsPaused));
+    }
+
+    function buildBombDiagnosticPayload(reason, fsInfoOverride = null) {
+      const fsPaused =
+        fsInfoOverride && typeof fsInfoOverride.fullscreenPaused === 'boolean'
+          ? fsInfoOverride.fullscreenPaused
+          : cachedFullscreenPaused;
+      const qunsState =
+        fsInfoOverride && typeof fsInfoOverride.qunsState === 'number' && Number.isFinite(fsInfoOverride.qunsState)
+          ? fsInfoOverride.qunsState
+          : cachedQunsState;
+      const fg =
+        fsInfoOverride && fsInfoOverride.fgDiag && typeof fsInfoOverride.fgDiag === 'object'
+          ? fsInfoOverride.fgDiag
+          : cachedFgDiag;
+      return {
+        reason: reason || '',
+        qunsState,
+        fullscreenPaused: Boolean(fsPaused),
+        fgPid: fg && typeof fg.fgPid === 'number' ? fg.fgPid : null,
+        fgClassName: fg && typeof fg.fgClassName === 'string' ? fg.fgClassName : '',
+        isVisible: fg && typeof fg.isVisible === 'boolean' ? fg.isVisible : null,
+        isIconic: fg && typeof fg.isIconic === 'boolean' ? fg.isIconic : null,
+        fgRect: fg && fg.fgRect ? fg.fgRect : null,
+        monitorRect: fg && fg.monitorRect ? fg.monitorRect : null,
+        activeBombs: bombPool ? bombPool.getActiveBombCount() : 0,
+      };
+    }
+
+    async function reloadAssetsFromBundle(nextBundle) {
+      if (!nextBundle || typeof nextBundle !== 'object') return { ok: false, reason: 'empty_bundle' };
+      assetBundle = nextBundle;
+      await spriteLoader.loadFromBundle(nextBundle);
+      if (bmfont && typeof bmfont.getStatus === 'function') {
+        const bmStatus = bmfont.getStatus();
+        if (!bmStatus || !bmStatus.ready) {
+          await bmfont.load().catch(() => null);
+        }
+      }
+      hasSprite =
+        typeof spriteLoader.hasAnyPetSprite === 'function'
+          ? spriteLoader.hasAnyPetSprite()
+          : spriteLoader.hasBabyPlumSprite();
+      if (typeof stateMachine.setAnm2Data === 'function' && spriteLoader.babyPlumAnm2) {
+        stateMachine.setAnm2Data(spriteLoader.babyPlumAnm2);
+      }
+      syncRenderAssetsFromLoader(nextBundle);
+      applyScale(metrics.scale);
+      applySkin(configuredSkin);
+      let decodedSfx = [];
+      if (nextBundle.sfx) {
+        decodedSfx = await audioManager.preloadFromBundle(nextBundle.sfx);
+      }
+      syncTrayStateNow();
+      syncPanelStateNow();
+      return {
+        ok: true,
+        decodedSfxCount: decodedSfx.length,
+        availableV102Assets: getAvailableV102Assets(),
+      };
+    }
+
+    function reportDevOutcome(result) {
+      if (!result || typeof result !== 'object') return;
+      if (result.ok) {
+        console.log('[dev-trigger] spawned:', result);
+      } else {
+        console.warn('[dev-trigger] blocked:', result);
+      }
+      if (bridge && typeof bridge.reportDevTriggerResult === 'function') {
+        bridge.reportDevTriggerResult(result);
+      }
+    }
+
+    function getAvailableV102Assets() {
+      return {
+        golden_penny:
+          typeof spriteLoader.hasGoldenPennyAssets === 'function' ? spriteLoader.hasGoldenPennyAssets() : false,
+        lucky_penny:
+          typeof spriteLoader.hasLuckyPennyAssets === 'function' ? spriteLoader.hasLuckyPennyAssets() : false,
+        mega_troll_bomb:
+          typeof spriteLoader.hasMegaTrollBombAssets === 'function' ? spriteLoader.hasMegaTrollBombAssets() : false,
+      };
+    }
+
+    function spawnV102Drop(kind, source = 'action', timestamp = performance.now(), devMeta = null) {
+      const isDev = source === 'dev_trigger';
+      const accelerator = devMeta && typeof devMeta.accelerator === 'string' ? devMeta.accelerator : '';
+      const emitDev = (res) => {
+        if (isDev) {
+          reportDevOutcome(Object.assign({ kind, accelerator, qunsState: cachedQunsState }, res));
+        }
+      };
+
+      if (fluteMode.isSpared() || !stateMachine.isPetVisible()) {
+        emitDev({ ok: false, reason: fluteMode.isSpared() ? 'spared' : 'pet_hidden' });
+        return false;
+      }
+      const assetsAvail = getAvailableV102Assets();
+
+      if (kind === 'golden_penny') {
+        if (!assetsAvail.golden_penny) {
+          emitDev({ ok: false, reason: 'missing_golden_penny_assets' });
+          return false;
+        }
+        if (!coinDropEnabled) {
+          const burst =
+            v102DropsApi && typeof v102DropsApi.simulateGoldenPennyBurst === 'function'
+              ? v102DropsApi.simulateGoldenPennyBurst()
+              : { coins: 1 };
+          if (bridge && typeof bridge.earnCoins === 'function') {
+            bridge.earnCoins({ source: 'golden_burst', count: burst.coins });
+          }
+          audioManager.unlock();
+          audioManager.play('penny_pickup');
+          showPetToast(`+${burst.coins}¢ 金硬币`, 2600, timestamp);
+          emitDev({ ok: true, reason: `coin_drop_disabled_burst_${burst.coins}`, x: currentPet.x, y: currentPet.y });
+          return true;
+        }
+        if (!coinPool || coinPool.getActiveCountByKind('golden') >= 1) {
+          emitDev({ ok: false, reason: !coinPool ? 'no_coin_pool' : 'golden_penny_already_active' });
+          return false;
+        }
+        const spawned = coinPool.spawnCoin({
+          kind: 'golden',
+          originX: currentPet.x,
+          originY: currentPet.y,
+          source,
+          workArea,
+          viewport,
+          timestamp,
+        });
+        if (!spawned) {
+          emitDev({ ok: false, reason: 'spawn_coin_failed' });
+          return false;
+        }
+        emitDev({ ok: true, x: spawned.targetX, y: spawned.targetY });
+        return true;
+      }
+
+      if (kind === 'lucky_penny') {
+        if (!assetsAvail.lucky_penny) {
+          emitDev({ ok: false, reason: 'missing_lucky_penny_assets' });
+          return false;
+        }
+        if (!coinDropEnabled) {
+          const curDailyLuck = getEffectiveDailyLuck();
+          const maxed = curDailyLuck >= 10;
+          if (bridge && typeof bridge.earnCoins === 'function') {
+            bridge.earnCoins({ source: 'auto', kind: 'lucky' });
+          }
+          audioManager.unlock();
+          audioManager.play('pickup_lucky');
+          showPetToast(maxed ? '幸运已满' : '幸运 +1', 2600, timestamp);
+          emitDev({ ok: true, reason: 'coin_drop_disabled_auto', x: currentPet.x, y: currentPet.y });
+          return true;
+        }
+        if (!coinPool) {
+          emitDev({ ok: false, reason: 'no_coin_pool' });
+          return false;
+        }
+        const spawned = coinPool.spawnCoin({
+          kind: 'lucky',
+          originX: currentPet.x,
+          originY: currentPet.y,
+          source,
+          workArea,
+          viewport,
+          timestamp,
+        });
+        if (!spawned) {
+          emitDev({ ok: false, reason: 'spawn_coin_failed' });
+          return false;
+        }
+        emitDev({ ok: true, x: spawned.targetX, y: spawned.targetY });
+        return true;
+      }
+
+      if (kind === 'mega_troll_bomb') {
+        if (!assetsAvail.mega_troll_bomb || !bombPool) {
+          emitDev(
+            Object.assign(
+              { ok: false },
+              buildBombDiagnosticPayload(!bombPool ? 'no_bomb_pool' : 'missing_mega_troll_bomb_assets')
+            )
+          );
+          return false;
+        }
+        if (bombPool.getActiveBombCount() >= 1) {
+          emitDev(Object.assign({ ok: false }, buildBombDiagnosticPayload('bomb_already_active')));
+          return false;
+        }
+        // 仅在查询全屏前拦本地确定状态（静音/饶恕/隐藏等），绝不用过期的 cachedFullscreenPaused 短路跳过刷新
+        const localReason = getLocalNonFullscreenBombGuardReason();
+        if (localReason) {
+          emitDev(Object.assign({ ok: false }, buildBombDiagnosticPayload(localReason)));
+          return false;
+        }
+        refreshFullscreenStatusAsync(isDev).then((fsInfo) => {
+          const fsPaused = Boolean(fsInfo && fsInfo.fullscreenPaused);
+          if (fsPaused || isBombGuardBlocked(fsPaused)) {
+            emitDev(
+              Object.assign(
+                { ok: false },
+                buildBombDiagnosticPayload(getBombGuardBlockReason(fsPaused) || 'fullscreen_paused', fsInfo)
+              )
+            );
+            return;
+          }
+          if (!bombPool || bombPool.getActiveBombCount() >= 1) {
+            emitDev(Object.assign({ ok: false }, buildBombDiagnosticPayload('bomb_already_active', fsInfo)));
+            return;
+          }
+          const spawnedBomb = bombPool.spawnBomb({
+            originX: currentPet.x,
+            originY: currentPet.y,
+            workArea,
+            viewport,
+            guardBlocked: false,
+            assetsAvailable: true,
+            timestamp: performance.now(),
+          });
+          if (!spawnedBomb) {
+            emitDev(Object.assign({ ok: false }, buildBombDiagnosticPayload('spawn_bomb_failed', fsInfo)));
+            return;
+          }
+          emitDev(
+            Object.assign(
+              { ok: true, x: spawnedBomb.x, y: spawnedBomb.y },
+              buildBombDiagnosticPayload('', fsInfo)
+            )
+          );
+        });
+        return true;
+      }
+
+      emitDev({ ok: false, reason: `unknown_kind:${kind}` });
+      return false;
+    }
+
+    function triggerV102ActionRoll(action, options = {}) {
+      if (!v102DropEngine || fluteMode.isSpared() || !stateMachine.isPetVisible()) return [];
+      const nowMs =
+        options && Number.isFinite(options.timestamp) ? options.timestamp : performance.now();
+      // 仅按本地非全屏状态判定 bombAllowed，全屏态交给 spawnV102Drop 实时刷新复核，彻底杜绝退出全屏后永久卡死
+      const drops = v102DropEngine.rollForAction(action, {
+        dailyLuck: getEffectiveDailyLuck(),
+        nowMs,
+        isBombKnockback: Boolean(options && options.isBombKnockback),
+        activeCounts: {
+          golden_penny: coinPool ? coinPool.getActiveCountByKind('golden') : 0,
+          mega_troll_bomb: bombPool ? bombPool.getActiveBombCount() : 0,
+        },
+        availableAssets: getAvailableV102Assets(),
+        bombAllowed: !getLocalNonFullscreenBombGuardReason(),
+      });
+      for (let i = 0; i < drops.length; i += 1) {
+        spawnV102Drop(drops[i], action, nowMs);
+      }
+      return drops;
+    }
 
     function syncActiveTearMods() {
       activeTearMods = computeActiveTearMods(collectedItemIds, disabledInteractiveIds);
@@ -1590,12 +1989,18 @@
         return;
       }
 
-      // M5.1 硬币拾取优先级严格高于宠物手势：命中硬币立刻拾取并锁住按下态直到 pointerup，绝不漏点击到底层视频
+      // M5.1 / v1.0.2 硬币拾取优先级严格高于宠物手势：命中硬币立刻拾取并锁住按下态直到 pointerup，绝不漏点击到底层视频
       if (event.button === 0 && coinPool) {
-        const picked = coinPool.collectCoinAt(event.clientX, event.clientY, performance.now());
+        audioManager.unlock();
+        const clickNow = performance.now();
+        const picked = coinPool.collectCoinAt(event.clientX, event.clientY, clickNow, { workArea, viewport });
         if (picked) {
           beginPointerPress(event);
           inputRouter.cancel();
+          if (picked.kind === 'lucky') {
+            const curDailyLuck = getEffectiveDailyLuck();
+            showPetToast(curDailyLuck >= 10 ? '幸运已满' : '幸运 +1', 2600, clickNow);
+          }
           if (bridge && typeof bridge.earnCoins === 'function') {
             bridge.earnCoins({
               source: 'pickup',
@@ -1852,7 +2257,11 @@
     unsubscribers.push(
       eventBus.on('audio:play', (payload) => {
         if (payload && typeof payload.name === 'string') {
-          audioManager.play(payload.name);
+          if (Number.isFinite(payload.volumeScale)) {
+            audioManager.play(payload.name, { volumeScale: payload.volumeScale });
+          } else {
+            audioManager.play(payload.name);
+          }
         }
       }),
 
@@ -1905,6 +2314,9 @@
         if (typeof patch.muted === 'boolean') {
           muted = patch.muted;
           audioManager.setMuted(muted);
+          if (muted && bombPool) {
+            bombPool.cancelActiveBombs();
+          }
         }
         if (typeof patch.sfx_volume === 'number' && Number.isFinite(patch.sfx_volume)) {
           sfxVolume = normalizeSfxVolume(patch.sfx_volume, sfxVolume);
@@ -1928,7 +2340,15 @@
                 penny: drained.byKind.penny,
                 nickel: drained.byKind.nickel,
                 dime: drained.byKind.dime,
+                goldenBurstCoins: drained.goldenBurstCoins || 0,
+                lucky: drained.luckyCount || 0,
               });
+            }
+            if (drained.goldenBurstCoins > 0) {
+              showPetToast(`+${drained.goldenBurstCoins}¢ 金硬币`, 2600, performance.now());
+            } else if (drained.luckyCount > 0) {
+              const curDailyLuck = getEffectiveDailyLuck();
+              showPetToast(curDailyLuck >= 10 ? '幸运已满' : `幸运 +${Math.min(drained.luckyCount, 10 - curDailyLuck)}`, 2600, performance.now());
             }
           }
         }
@@ -1971,6 +2391,7 @@
         clearAllPointerPresses();
         closeAgentParchment(false);
         if (coinPool) coinPool.clear();
+        if (bombPool) bombPool.clear();
         passThrough.forceThrough({ reason: 'flute-collapse', notifyMain: true });
         syncTrayStateNow();
         syncPanelStateNow();
@@ -1987,18 +2408,25 @@
         syncPanelStateNow();
       }),
 
-      eventBus.on('pet:drag_start', () => {
+      eventBus.on('pet:drag_start', (payload) => {
         pressFeedback.release();
+        const ts = payload && Number.isFinite(payload.timestamp) ? payload.timestamp : performance.now();
         if (dragSoundController) {
           dragSoundController.tryPlay({
             muted,
-            nowMs: performance.now(),
+            nowMs: ts,
             playSfx: (name, opts) => {
               audioManager.unlock();
               return audioManager.play(name, opts);
             },
           });
         }
+        triggerV102ActionRoll('dragging', { timestamp: ts });
+      }),
+
+      eventBus.on('pet:idle_action', (payload) => {
+        const ts = payload && Number.isFinite(payload.timestamp) ? payload.timestamp : performance.now();
+        triggerV102ActionRoll('idle_action', { timestamp: ts });
       }),
 
       eventBus.on('reminder:config_sync', (payload) => {
@@ -2012,7 +2440,10 @@
         const isSpared = Boolean(payload && payload.reason === 'spared');
         if (isSpared) {
           if (coinPool) coinPool.clear();
+          if (bombPool) bombPool.clear();
           passThrough.evaluate(mouse, getActiveHitTargets());
+        } else if (bombPool) {
+          bombPool.cancelActiveBombs();
         }
         syncTrayStateNow();
         syncPanelStateNow(performance.now(), isSpared ? { forceCursorResync: true } : null);
@@ -2030,6 +2461,17 @@
       eventBus.on('pet:state_change', (payload) => {
         if (!payload || typeof payload !== 'object') return;
         if (
+          payload.to === 'slam' ||
+          payload.to === 'spin' ||
+          payload.to === 'bounce' ||
+          payload.to === 'happy'
+        ) {
+          triggerV102ActionRoll(payload.to, {
+            timestamp: Number.isFinite(payload.timestamp) ? payload.timestamp : performance.now(),
+            isBombKnockback: Boolean(payload.isBombKnockback),
+          });
+        }
+        if (
           payload.to === 'idle' &&
           (payload.from === 'spin' || payload.from === 'bounce' || payload.from === 'slam' || payload.from === 'dragging')
         ) {
@@ -2046,6 +2488,7 @@
         clearAllPointerPresses();
         closeAgentParchment(false);
         if (coinPool) coinPool.clear();
+        if (bombPool) bombPool.clear();
         passThrough.forceThrough({ reason: 'app-quit', notifyMain: true });
         scheduleConfigSave(
           {
@@ -2210,6 +2653,29 @@
         );
       }
 
+      if (typeof bridge.onDevTrigger === 'function') {
+        unsubscribers.push(
+          bridge.onDevTrigger((payload) => {
+            if (!payload || typeof payload.kind !== 'string') return;
+            spawnV102Drop(payload.kind, 'dev_trigger', performance.now(), {
+              accelerator: typeof payload.accelerator === 'string' ? payload.accelerator : '',
+            });
+          })
+        );
+      }
+
+      if (typeof bridge.onAssetsReloaded === 'function') {
+        unsubscribers.push(
+          bridge.onAssetsReloaded(() => {
+            if (typeof bridge.getAssetBundle !== 'function') return;
+            bridge
+              .getAssetBundle()
+              .then((nextBundle) => reloadAssetsFromBundle(nextBundle))
+              .catch(() => {});
+          })
+        );
+      }
+
       if (typeof bridge.onWatchdogCursor === 'function') {
         const handleWatchdogCursor = createWatchdogCursorHandler({
           passThrough,
@@ -2288,6 +2754,28 @@
       bulletPool.update(safeDtMs, viewport, cursorPos);
       if (coinPool) {
         coinPool.update(safeDtMs, now);
+      }
+      if (bombPool) {
+        const fsNowMs = Date.now();
+        if (
+          (bombPool.getActiveBombCount() > 0 && fsNowMs - lastFullscreenCheckAt >= 1000) ||
+          (cachedFullscreenPaused && fsNowMs - lastFullscreenCheckAt >= 1500)
+        ) {
+          refreshFullscreenStatusAsync(false);
+        }
+        bombPool.update(
+          safeDtMs,
+          {
+            cursorPos,
+            workArea,
+            viewport,
+            petPos: { x: currentPet.x, y: currentPet.y },
+            petScale: currentPet.scale,
+            petInteractive: stateMachine.isPetInteractive(),
+            guardBlocked: isBombGuardBlocked(),
+          },
+          now
+        );
       }
 
       // 3. 待机原地小半径转圈
@@ -2422,6 +2910,10 @@
           stains: bulletPool.getStainSlots(),
           splashes: bulletPool.getSplashSlots(),
           smokes: bulletPool.getSmokeSlots(),
+          coinFx: coinPool ? coinPool.getCoinFxSlots() : [],
+          bombs: bombPool ? bombPool.getBombSlots() : [],
+          bombExplosions: bombPool ? bombPool.getExplosionSlots() : [],
+          bombCraters: bombPool ? bombPool.getCraterSlots() : [],
           activeBullets: bulletPool.getActiveBulletCount(),
           maxBullets: bulletPool.getMaxBullets(),
           activeStains: bulletPool.getActiveStainCount(),
@@ -2432,6 +2924,7 @@
           y: mouse.y,
           inside: mouse.inside,
         },
+        debugHudVisible: Boolean(debugHud && typeof debugHud.isVisible === 'function' && debugHud.isVisible()),
       };
 
       renderer.render(frame, debugHud);
@@ -2507,6 +3000,7 @@
       clearAllPointerPresses();
       bulletPool.clear();
       if (coinPool) coinPool.clear();
+      if (bombPool) bombPool.clear();
       debugHud.destroy();
       passThrough.forceThrough({ reason: 'unload', notifyMain: true, forceSend: true });
     }
@@ -2582,6 +3076,25 @@
         dragSoundController ? dragSoundController.getStatus() : { playedCount: 0, lastPlayedAt: null },
       getReminderHint: () => Object.assign({}, reminderHint),
       simulateReminder: (type, payload = null) => handleReminderNotification(type, payload, performance.now()),
+      getAudioSlotStats: (slots = null) => audioManager.getDecodedSlotStats(slots),
+      getAvailableV102Assets: () => getAvailableV102Assets(),
+      getFullscreenState: () => ({
+        cachedFullscreenPaused,
+        cachedQunsState,
+        cachedFgDiag,
+        lastFullscreenCheckAt,
+      }),
+      getBombStatus: () => ({
+        activeBombs: bombPool ? bombPool.getActiveBombCount() : 0,
+        activeExplosions: bombPool ? bombPool.getActiveExplosionCount() : 0,
+        activeCraters: bombPool ? bombPool.getActiveCraterCount() : 0,
+      }),
+      spawnV102Drop: (kind, source = 'dev_trigger', devMeta = null) =>
+        spawnV102Drop(kind, source, performance.now(), devMeta),
+      reloadAssetsNow: () =>
+        bridge && typeof bridge.getAssetBundle === 'function'
+          ? bridge.getAssetBundle().then((nextBundle) => reloadAssetsFromBundle(nextBundle))
+          : Promise.resolve({ ok: false }),
     };
 
     return {
@@ -2596,12 +3109,16 @@
       spriteLoader,
       bulletPool,
       coinPool,
+      bombPool,
+      v102DropEngine,
+      audioManager,
+      spawnV102Drop,
+      reloadAssetsFromBundle,
       inputRouter,
       stateMachine,
       fluteMode,
       pomodoro,
       contextMenu,
-      audioManager,
     };
   }
 

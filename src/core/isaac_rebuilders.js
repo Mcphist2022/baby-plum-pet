@@ -122,14 +122,22 @@ function parseItemsMetadataXml(xmlText) {
 }
 
 /**
- * 解析 stringtable.sta 中 <category name="Items"> 的中英文翻译表。
- * 严格限定在 Items 分类块内，避免 THE_SOUL_NAME 等跨分类键冲突。
+ * 解析 stringtable.sta 中指定分类（或全部分类）的中英文翻译表。
+ * 严格按 <category name="..."> 分桶，避免 THE_SOUL_NAME 等跨分类键冲突。
  * @param {string} staText
- * @returns {Map<string, { en: string, zh: string }>}
+ * @param {string[] | Set<string> | null} [categories]
+ * @returns {Map<string, Map<string, { en: string, zh: string }>>}
  */
-function parseStringTableItems(staText) {
-  const map = new Map();
-  if (typeof staText !== 'string' || staText.length === 0) return map;
+function parseStringTableByCategories(staText, categories = null) {
+  const result = new Map();
+  if (typeof staText !== 'string' || staText.length === 0) return result;
+
+  let wantedSet = null;
+  if (Array.isArray(categories)) {
+    wantedSet = new Set(categories.map((c) => String(c || '').trim().toLowerCase()).filter(Boolean));
+  } else if (categories instanceof Set) {
+    wantedSet = new Set(Array.from(categories).map((c) => String(c || '').trim().toLowerCase()).filter(Boolean));
+  }
 
   // 支持从 <languages> 顺序探测英文/简体中文列索引，默认 [0]=English, [3]=Chinese (Simple)
   // 真实 Repentance stringtable.sta 含虚拟首列 <language ... name="Key"/>（不在 <string> 列表中），必须过滤后再计列。
@@ -154,50 +162,62 @@ function parseStringTableItems(staText) {
     }
   }
 
-  // 定位 <category name="Items"> ... </category>
   const catRe = /<category\b([^>]*)>([\s\S]*?)<\/category>/gi;
-  let itemsBlock = null;
   let catMatch;
   while ((catMatch = catRe.exec(staText)) !== null) {
     const attrs = parseXmlAttributes(catMatch[1]);
-    if (typeof attrs.name === 'string' && attrs.name.trim().toLowerCase() === 'items') {
-      itemsBlock = catMatch[2];
-      break;
+    const catName = typeof attrs.name === 'string' ? attrs.name.trim().toLowerCase() : '';
+    if (!catName) continue;
+    if (wantedSet && !wantedSet.has(catName)) continue;
+
+    let catMap = result.get(catName);
+    if (!catMap) {
+      catMap = new Map();
+      result.set(catName, catMap);
+    }
+
+    const keyRe = /<key\b([^>]*)>([\s\S]*?)<\/key>/gi;
+    let keyMatch;
+    while ((keyMatch = keyRe.exec(catMatch[2])) !== null) {
+      const kAttrs = parseXmlAttributes(keyMatch[1]);
+      const keyName = typeof kAttrs.name === 'string' ? kAttrs.name.trim() : '';
+      if (!keyName) continue;
+
+      const strings = [];
+      const strRe = /<string\b[^>]*>([\s\S]*?)<\/string>/gi;
+      let sm;
+      while ((sm = strRe.exec(keyMatch[2])) !== null) {
+        strings.push(decodeXmlEntities(sm[1]).trim());
+      }
+
+      // 兼容部分 stringtable 使用 <en>/<zh> 命名标签的格式
+      let en = '';
+      let zh = '';
+      if (strings.length > 0) {
+        en = strings[enIdx] || strings[0] || '';
+        zh = strings[zhIdx] || en;
+      } else {
+        const enTag = /<en\b[^>]*>([\s\S]*?)<\/en>/i.exec(keyMatch[2]);
+        const zhTag = /<zh\b[^>]*>([\s\S]*?)<\/zh>/i.exec(keyMatch[2]);
+        en = enTag ? decodeXmlEntities(enTag[1]).trim() : '';
+        zh = zhTag ? decodeXmlEntities(zhTag[1]).trim() : en;
+      }
+
+      catMap.set(keyName, { en, zh });
     }
   }
-  if (!itemsBlock) return map;
 
-  const keyRe = /<key\b([^>]*)>([\s\S]*?)<\/key>/gi;
-  let keyMatch;
-  while ((keyMatch = keyRe.exec(itemsBlock)) !== null) {
-    const kAttrs = parseXmlAttributes(keyMatch[1]);
-    const keyName = typeof kAttrs.name === 'string' ? kAttrs.name.trim() : '';
-    if (!keyName) continue;
+  return result;
+}
 
-    const strings = [];
-    const strRe = /<string\b[^>]*>([\s\S]*?)<\/string>/gi;
-    let sm;
-    while ((sm = strRe.exec(keyMatch[2])) !== null) {
-      strings.push(decodeXmlEntities(sm[1]).trim());
-    }
-
-    // 兼容部分 stringtable 使用 <en>/<zh> 命名标签的格式
-    let en = '';
-    let zh = '';
-    if (strings.length > 0) {
-      en = strings[enIdx] || strings[0] || '';
-      zh = strings[zhIdx] || en;
-    } else {
-      const enTag = /<en\b[^>]*>([\s\S]*?)<\/en>/i.exec(keyMatch[2]);
-      const zhTag = /<zh\b[^>]*>([\s\S]*?)<\/zh>/i.exec(keyMatch[2]);
-      en = enTag ? decodeXmlEntities(enTag[1]).trim() : '';
-      zh = zhTag ? decodeXmlEntities(zhTag[1]).trim() : en;
-    }
-
-    map.set(keyName, { en, zh });
-  }
-
-  return map;
+/**
+ * 解析 stringtable.sta 中 <category name="Items"> 的中英文翻译表（向后兼容薄包装）。
+ * @param {string} staText
+ * @returns {Map<string, { en: string, zh: string }>}
+ */
+function parseStringTableItems(staText) {
+  const byCat = parseStringTableByCategories(staText, ['items']);
+  return byCat.get('items') || new Map();
 }
 
 function resolveLocalizedToken(token, stringTableMap, fallback = '') {
@@ -515,6 +535,344 @@ function deriveDeliriumWhitenedPng(sourcePngBuffer) {
   return encodePngRgba(width, height, out);
 }
 
+/**
+ * 依据原版 pocketitems.xml 的 class 属性判定药丸极性：
+ *   - 以 '+' 结尾 -> 'positive'
+ *   - 以 '-' 结尾 -> 'negative'
+ *   - 其余（如 '0'/'1'/'2'/'3' 或空）-> 'neutral'
+ * @param {string} rawClass
+ * @returns {'positive' | 'negative' | 'neutral'}
+ */
+function classifyPillPolarity(rawClass) {
+  const s = typeof rawClass === 'string' ? rawClass.trim() : '';
+  if (s.endsWith('+')) return 'positive';
+  if (s.endsWith('-')) return 'negative';
+  return 'neutral';
+}
+
+/**
+ * 解析 .anm2 中 <Spritesheets> 引用的所有贴图路径。
+ * @param {string} anm2Text
+ * @returns {Array<{ id: number, path: string }>}
+ */
+function extractAnm2Spritesheets(anm2Text) {
+  const out = [];
+  if (typeof anm2Text !== 'string' || anm2Text.length === 0) return out;
+  const re = /<Spritesheet\b([^>]*?)\/?>/gi;
+  let m;
+  while ((m = re.exec(anm2Text)) !== null) {
+    const attrs = parseXmlAttributes(m[1]);
+    const p = typeof attrs.path === 'string' ? attrs.path.trim() : '';
+    if (!p) continue;
+    const id = Number(attrs.id);
+    out.push({ id: Number.isFinite(id) ? id : out.length, path: p });
+  }
+  return out;
+}
+
+/**
+ * 轻量解析 .anm2 中每个 <Animation Name="..."> 的可见帧裁切框列表（纯 Node 零 DOM 依赖）。
+ * @param {string} anm2Text
+ * @returns {{ byName: Map<string, Array<{ x: number, y: number, w: number, h: number }>>, byLower: Map<string, Array<{ x: number, y: number, w: number, h: number }>> }}
+ */
+function parseAnm2AnimationCrops(anm2Text) {
+  const byName = new Map();
+  const byLower = new Map();
+  if (typeof anm2Text !== 'string' || anm2Text.length === 0) return { byName, byLower };
+
+  const animRe = /<Animation\b([^>]*)>([\s\S]*?)<\/Animation>/gi;
+  let am;
+  while ((am = animRe.exec(anm2Text)) !== null) {
+    const aAttrs = parseXmlAttributes(am[1]);
+    const name = typeof aAttrs.name === 'string' ? aAttrs.name.trim() : '';
+    if (!name) continue;
+
+    const frames = [];
+    const layerRe = /<LayerAnimation\b([^>]*)>([\s\S]*?)<\/LayerAnimation>/gi;
+    let lm;
+    while ((lm = layerRe.exec(am[2])) !== null) {
+      const frameRe = /<Frame\b([^>]*?)\/?>/gi;
+      let fm;
+      while ((fm = frameRe.exec(lm[2])) !== null) {
+        const fAttrs = parseXmlAttributes(fm[1]);
+        if (String(fAttrs.visible || '').toLowerCase() === 'false') continue;
+        const w = Number(fAttrs.width);
+        const h = Number(fAttrs.height);
+        const x = Number(fAttrs.xcrop);
+        const y = Number(fAttrs.ycrop);
+        if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) continue;
+        frames.push({
+          x: Number.isFinite(x) ? Math.round(x) : 0,
+          y: Number.isFinite(y) ? Math.round(y) : 0,
+          w: Math.round(w),
+          h: Math.round(h),
+        });
+      }
+      if (frames.length > 0) break;
+    }
+
+    byName.set(name, frames);
+    byLower.set(name.toLowerCase(), frames);
+  }
+
+  return { byName, byLower };
+}
+
+/**
+ * 解析 pocketitems.xml：提取正位 22 张塔罗牌、逆位 22 张塔罗牌与全部药丸效果。
+ * @param {string} xmlText
+ */
+function parsePocketItemsXml(xmlText) {
+  const tarotCards = [];
+  const reverseTarotCards = [];
+  const pillEffects = [];
+  if (typeof xmlText !== 'string' || xmlText.length === 0) {
+    return { tarotCards, reverseTarotCards, pillEffects };
+  }
+  const clean = xmlText.replace(/<!--[\s\S]*?-->/g, '');
+
+  const cardRe = /<card\b([^>]*?)\/?\s*>/gi;
+  let cm;
+  while ((cm = cardRe.exec(clean)) !== null) {
+    const attrs = parseXmlAttributes(cm[1]);
+    const id = Number(attrs.id);
+    if (!Number.isSafeInteger(id) || id <= 0) continue;
+    const type = typeof attrs.type === 'string' ? attrs.type.trim().toLowerCase() : '';
+    const record = {
+      id,
+      type,
+      hud: typeof attrs.hud === 'string' ? attrs.hud.trim() : '',
+      nameKey: typeof attrs.name === 'string' ? attrs.name.trim() : '',
+      descKey: typeof attrs.description === 'string' ? attrs.description.trim() : '',
+    };
+    if (type === 'tarot' && id >= 1 && id <= 22) {
+      tarotCards.push(record);
+    } else if (type === 'tarot_reverse') {
+      reverseTarotCards.push(record);
+    }
+  }
+
+  const pillRe = /<pilleffect\b([^>]*?)\/?\s*>/gi;
+  let pm;
+  while ((pm = pillRe.exec(clean)) !== null) {
+    const attrs = parseXmlAttributes(pm[1]);
+    const id = Number(attrs.id);
+    if (!Number.isSafeInteger(id) || id < 0) continue;
+    pillEffects.push({
+      id,
+      nameKey: typeof attrs.name === 'string' ? attrs.name.trim() : '',
+      descKey: typeof attrs.description === 'string' ? attrs.description.trim() : '',
+      effectClass: typeof attrs.class === 'string' ? attrs.class.trim() : '',
+    });
+  }
+
+  tarotCards.sort((a, b) => a.id - b.id);
+  reverseTarotCards.sort((a, b) => a.id - b.id);
+  pillEffects.sort((a, b) => a.id - b.id);
+
+  return { tarotCards, reverseTarotCards, pillEffects };
+}
+
+function resolveLocalizedFromCategories(token, categoryMaps, preferredOrder, fallback = '') {
+  if (typeof token !== 'string' || token.trim().length === 0) {
+    return { en: fallback, zh: fallback };
+  }
+  const trimmed = token.trim();
+  if (!trimmed.startsWith('#')) {
+    return { en: trimmed, zh: trimmed };
+  }
+  const key = trimmed.slice(1);
+  const keyLower = key.toLowerCase();
+
+  const tryMap = (m) => {
+    if (!m) return null;
+    if (m.has(key)) return m.get(key);
+    for (const [k, v] of m.entries()) {
+      if (k.toLowerCase() === keyLower) return v;
+    }
+    return null;
+  };
+
+  for (let i = 0; i < preferredOrder.length; i += 1) {
+    const hit = tryMap(categoryMaps.get(preferredOrder[i]));
+    if (hit) {
+      return { en: hit.en || fallback, zh: hit.zh || hit.en || fallback };
+    }
+  }
+  for (const [catName, m] of categoryMaps.entries()) {
+    if (preferredOrder.includes(catName)) continue;
+    const hit = tryMap(m);
+    if (hit) {
+      return { en: hit.en || fallback, zh: hit.zh || hit.en || fallback };
+    }
+  }
+  return { en: fallback || key, zh: fallback || key };
+}
+
+/**
+ * 纯代码重建 v1.0.2 口袋图鉴 pocket_catalog.json（22 正位塔罗 + 22 逆位塔罗 + 13 色药丸 + 全部药丸效果）。
+ * @param {{
+ *   pocketitemsXml: string,
+ *   stringtableSta?: string,
+ *   uiCardfrontsAnm2?: string,
+ *   uiCardspillsAnm2?: string,
+ *   pillColorAnm2s?: Array<{ colorId: number, key: string, nameZh: string, xml: string }>
+ * }} sources
+ */
+function rebuildPocketCatalog({
+  pocketitemsXml,
+  stringtableSta = '',
+  uiCardfrontsAnm2 = '',
+  uiCardspillsAnm2 = '',
+  pillColorAnm2s = [],
+}) {
+  const parsed = parsePocketItemsXml(pocketitemsXml);
+  if (parsed.tarotCards.length === 0 || parsed.pillEffects.length === 0) {
+    throw new Error('Failed to parse tarot cards or pill effects from pocketitems.xml');
+  }
+
+  const allCategoryMaps = parseStringTableByCategories(stringtableSta, null);
+  const preferredCats = ['pocketitems', 'items'];
+
+  const cardfrontCrops = parseAnm2AnimationCrops(uiCardfrontsAnm2);
+  const cardspillCrops = parseAnm2AnimationCrops(uiCardspillsAnm2);
+
+  // 建立 ui_cardfronts.anm2 按两位数字前缀（"00_".."21_"）的索引，兼容 pocketitems.xml 省略 hud 属性的原版结构
+  const cardfrontByPrefix = new Map();
+  for (const [animName, frames] of cardfrontCrops.byName.entries()) {
+    if (!frames || frames.length === 0) continue;
+    const pm = /^(\d+)_/.exec(animName);
+    if (pm) {
+      const prefixKey = pm[1];
+      if (!cardfrontByPrefix.has(prefixKey)) {
+        cardfrontByPrefix.set(prefixKey, { animName, crop: Object.assign({}, frames[0]) });
+      }
+    }
+  }
+
+  const resolveCardFront = (raw, order, reversed) => {
+    if (raw.hud) {
+      const frames =
+        cardfrontCrops.byName.get(raw.hud) || cardfrontCrops.byLower.get(raw.hud.toLowerCase()) || null;
+      if (frames && frames.length > 0) {
+        return { hudAnim: raw.hud, crop: Object.assign({}, frames[0]) };
+      }
+    }
+    // 优先尝试按卡牌 id 前缀匹配（如 56_... 逆位专用动画）
+    const idPrefix = String(raw.id);
+    if (reversed && cardfrontByPrefix.has(idPrefix)) {
+      const hit = cardfrontByPrefix.get(idPrefix);
+      return { hudAnim: hit.animName, crop: Object.assign({}, hit.crop) };
+    }
+    // 其次按大阿卡那 00..21 序号前缀匹配（原版 ui_cardfronts.anm2 中 00_TheFool .. 21_TheWorld；逆位渲染时配合 reversed:true 旋转180°）
+    const arcanaPrefix = String(order - 1).padStart(2, '0');
+    if (cardfrontByPrefix.has(arcanaPrefix)) {
+      const hit = cardfrontByPrefix.get(arcanaPrefix);
+      return { hudAnim: hit.animName, crop: Object.assign({}, hit.crop) };
+    }
+    return { hudAnim: raw.hud || '', crop: null };
+  };
+
+  const mapCard = (raw, idx, reversed) => {
+    const order = idx + 1;
+    const nameLoc = resolveLocalizedFromCategories(raw.nameKey, allCategoryMaps, preferredCats, `Card #${raw.id}`);
+    const descLoc = resolveLocalizedFromCategories(raw.descKey, allCategoryMaps, preferredCats, '');
+    const front = resolveCardFront(raw, order, reversed);
+    return {
+      id: raw.id,
+      order,
+      reversed,
+      hud_anim: front.hudAnim,
+      crop: front.crop,
+      name_en: nameLoc.en,
+      name_zh: nameLoc.zh,
+      description_en: descLoc.en,
+      description_zh: descLoc.zh,
+    };
+  };
+
+  const tarotCards = parsed.tarotCards.map((c, idx) => mapCard(c, idx, false));
+  const reverseTarotCards = parsed.reverseTarotCards.map((c, idx) => mapCard(c, idx, true));
+
+  // 从 ui_cardspills.anm2 与 13 色药丸 .anm2 提取桌面拾取裁切框与 HUD 图标裁切框
+  const pillsAnimFrames =
+    cardspillCrops.byLower.get('pills') ||
+    cardspillCrops.byLower.get('pill') ||
+    [];
+
+  const pillColors = (Array.isArray(pillColorAnm2s) ? pillColorAnm2s : []).map((spec, idx) => {
+    const colorId = Number.isSafeInteger(spec.colorId) ? spec.colorId : idx + 1;
+    const parsedPill = parseAnm2AnimationCrops(spec.xml || '');
+    const idleFrames =
+      parsedPill.byLower.get('idle') ||
+      Array.from(parsedPill.byName.values()).find((f) => f && f.length > 0) ||
+      [];
+    const pickupCrop = idleFrames.length > 0 ? Object.assign({}, idleFrames[0]) : null;
+
+    let hudCrop = null;
+    const namedHud =
+      cardspillCrops.byLower.get(`pill${colorId}`) ||
+      cardspillCrops.byLower.get(`pill_${colorId}`) ||
+      cardspillCrops.byLower.get(String(spec.key || '').toLowerCase());
+    if (namedHud && namedHud.length > 0) {
+      hudCrop = Object.assign({}, namedHud[0]);
+    } else if (pillsAnimFrames.length > colorId) {
+      hudCrop = Object.assign({}, pillsAnimFrames[colorId]);
+    } else if (pillsAnimFrames.length >= colorId) {
+      hudCrop = Object.assign({}, pillsAnimFrames[colorId - 1]);
+    } else if (pickupCrop) {
+      // 原版 ui_cardspills.png 中 13 色药丸 HUD 图标按 16x16 网格与 pickup_007_pill.png (32x32) 1:2 等比排列
+      hudCrop = {
+        x: Math.round(pickupCrop.x / 2),
+        y: Math.round(pickupCrop.y / 2),
+        w: Math.max(16, Math.round(pickupCrop.w / 2)),
+        h: Math.max(16, Math.round(pickupCrop.h / 2)),
+      };
+    }
+
+    return {
+      color_id: colorId,
+      key: spec.key || `pill_${colorId}`,
+      name_zh: spec.nameZh || `药丸 #${colorId}`,
+      pickup_crop: pickupCrop,
+      hud_crop: hudCrop,
+    };
+  });
+
+  const pillEffects = parsed.pillEffects.map((raw, idx) => {
+    const nameLoc = resolveLocalizedFromCategories(raw.nameKey, allCategoryMaps, preferredCats, `Pill #${raw.id}`);
+    const descLoc = resolveLocalizedFromCategories(raw.descKey, allCategoryMaps, preferredCats, '');
+    return {
+      id: raw.id,
+      order: idx + 1,
+      name_en: nameLoc.en,
+      name_zh: nameLoc.zh,
+      description_en: descLoc.en,
+      description_zh: descLoc.zh,
+      effect_class: raw.effectClass,
+      polarity: classifyPillPolarity(raw.effectClass),
+    };
+  });
+
+  return {
+    schema_version: 1,
+    catalog: 'babyplum.pocket',
+    generated_at: new Date().toISOString().slice(0, 10),
+    generated_by: 'isaac_importer',
+    meta: {
+      version: 1,
+      tarot_count: tarotCards.length,
+      reverse_tarot_count: reverseTarotCards.length,
+      pill_color_count: pillColors.length,
+      pill_effect_count: pillEffects.length,
+    },
+    tarot_cards: tarotCards,
+    reverse_tarot_cards: reverseTarotCards,
+    pill_colors: pillColors,
+    pill_effects: pillEffects,
+  };
+}
+
 module.exports = {
   ATLAS_GRID_COLS,
   ATLAS_GRID_ROWS,
@@ -524,8 +882,14 @@ module.exports = {
   decodeXmlEntities,
   parseItemsXml,
   parseItemsMetadataXml,
+  parseStringTableByCategories,
   parseStringTableItems,
   buildItemsCatalog,
+  classifyPillPolarity,
+  extractAnm2Spritesheets,
+  parseAnm2AnimationCrops,
+  parsePocketItemsXml,
+  rebuildPocketCatalog,
   indexCollectibleIconFiles,
   stitchItemsAtlasPng,
   buildPlumFluteCleanPng,
