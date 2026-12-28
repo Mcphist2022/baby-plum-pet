@@ -1670,6 +1670,10 @@
         if (typeof stateMachine.triggerCardSkill === 'function') {
           stateMachine.triggerCardSkill(act.skill, { durationMs: act.durationMs }, nowMs);
         }
+      } else if (act.type === 'card_death') {
+        if (typeof stateMachine.triggerCardDeath === 'function') {
+          stateMachine.triggerCardDeath(nowMs);
+        }
       } else if (act.type === 'card_bomb') {
         const assetsAvail = getAvailableV102Assets();
         if (assetsAvail.mega_troll_bomb && bombPool && bombPool.getActiveBombCount() < 1 && !getLocalNonFullscreenBombGuardReason()) {

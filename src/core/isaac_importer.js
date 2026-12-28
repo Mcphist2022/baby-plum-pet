@@ -1425,6 +1425,8 @@ function extractAndRebuildToStaging(gameDir, stagingDir, options = {}) {
       colorId: spec.colorId,
       key: spec.key,
       nameZh: spec.nameZh,
+      isGold: Boolean(spec.isGold),
+      isHorse: Boolean(spec.isHorse),
       xml: fsApi.readFileSync(pPath, 'utf8'),
     });
   }

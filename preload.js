@@ -72,6 +72,7 @@ const CHANNELS = Object.freeze({
   GET_FULLSCREEN_STATUS: 'baby-plum:get-fullscreen-status',
   GET_POCKET_CATALOG: 'baby-plum:get-pocket-catalog',
   POCKET_COLLECT_CARD: 'baby-plum:pocket-collect-card',
+  POCKET_COLLECT_PILL: 'baby-plum:pocket-collect-pill',
   DEV_TRIGGER: 'baby-plum:dev-trigger',
   DEV_TRIGGER_RESULT: 'baby-plum:dev-trigger-result',
   ASSETS_RELOADED: 'baby-plum:assets-reloaded',
@@ -592,6 +593,35 @@ const babyPlumApi = Object.freeze({
     return ipcRenderer.invoke(CHANNELS.POCKET_COLLECT_CARD, {
       cardId,
       reversed: Boolean(payload.reversed),
+      reward: safeReward,
+    });
+  },
+
+  /**
+   * 吞服桌面药丸后向主进程原子写入外形（1..15）与效果（0..49）收集记录并广播控制面板。
+   */
+  collectPocketPill(payload) {
+    if (!payload || typeof payload !== 'object') {
+      return Promise.resolve({ ok: false, reason: 'invalid_payload' });
+    }
+    const colorId = Number(payload.colorId);
+    const effectId = Number(payload.effectId);
+    if (!Number.isSafeInteger(colorId) || colorId < 1 || colorId > 15) {
+      return Promise.resolve({ ok: false, reason: 'invalid_color_id' });
+    }
+    if (!Number.isSafeInteger(effectId) || effectId < 0 || effectId > 49) {
+      return Promise.resolve({ ok: false, reason: 'invalid_effect_id' });
+    }
+    const safeReward = {};
+    if (payload.reward && typeof payload.reward === 'object') {
+      for (const k of ['coins', 'keys', 'dailyLuck', 'vitality', 'fullness', 'mood', 'xp']) {
+        const v = Number(payload.reward[k]);
+        if (Number.isFinite(v) && v > 0) safeReward[k] = Math.floor(v);
+      }
+    }
+    return ipcRenderer.invoke(CHANNELS.POCKET_COLLECT_PILL, {
+      colorId,
+      effectId,
       reward: safeReward,
     });
   },

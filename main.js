@@ -20,6 +20,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const http = require('node:http');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const zlib = require('node:zlib');
@@ -149,6 +150,7 @@ const CHANNELS = Object.freeze({
   GET_FULLSCREEN_STATUS: 'baby-plum:get-fullscreen-status',
   GET_POCKET_CATALOG: 'baby-plum:get-pocket-catalog',
   POCKET_COLLECT_CARD: 'baby-plum:pocket-collect-card',
+  POCKET_COLLECT_PILL: 'baby-plum:pocket-collect-pill',
   DEV_TRIGGER: 'baby-plum:dev-trigger',
   DEV_TRIGGER_RESULT: 'baby-plum:dev-trigger-result',
   ASSETS_RELOADED: 'baby-plum:assets-reloaded',
@@ -222,14 +224,18 @@ const BASEMENT_SFX_SLOTS = Object.freeze([
   'd6_roll',
 ]);
 /**
- * 隔离调试热键绑定表（仅 BABY_PLUM_ENABLE_DEV_TRIGGERS=1 生效，生产默认零注册）。
+ * 隔离调试热键绑定表（仅 !app.isPackaged && BABY_PLUM_ENABLE_DEV_TRIGGERS=1 生效，正式包零注册；绝不占用 F9 / F11）。
  */
+const DEV_TRIGGER_DEFAULT_PORT = 19876;
+
 const DEV_TRIGGER_BINDINGS = Object.freeze([
   Object.freeze({ accelerator: 'F6', kind: 'golden_penny' }),
   Object.freeze({ accelerator: 'F7', kind: 'lucky_penny' }),
   Object.freeze({ accelerator: 'F8', kind: 'mega_troll_bomb' }),
   Object.freeze({ accelerator: 'Shift+F6', kind: 'tarot_card_upright' }),
   Object.freeze({ accelerator: 'Shift+F7', kind: 'tarot_card_reverse' }),
+  Object.freeze({ accelerator: 'Shift+F8', kind: 'reminder_hourly' }),
+  Object.freeze({ accelerator: 'Alt+F8', kind: 'reminder_sedentary' }),
 ]);
 
 const V102_SFX_SLOTS = Object.freeze([
@@ -248,6 +254,10 @@ const V102_SFX_SLOTS = Object.freeze([
   'card_flip_dark',
   'card_holy',
   'card_unholy',
+  'pill_drop',
+  'thumbs_up_amplified',
+  'thumbs_down_amplified',
+  'fart_mega',
 ]);
 
 const agentQuotaService = new AgentQuotaService();
@@ -307,6 +317,7 @@ let displayListenerAttached = false;
 let powerListenersAttached = false;
 let rendererRecoveryTimestamps = [];
 let dshLoopbackServer = null;
+let devTriggerHttpServer = null;
 let cachedSkillsConfig = null;
 let cachedSkinsConfig = null;
 let cachedAssetBundle = null;
@@ -561,6 +572,8 @@ function loadAssetBundleOnce() {
       uiCardfronts: readRawTextIfExists('v102/pocket/ui_cardfronts.anm2'),
       uiCardspills: readRawTextIfExists('v102/pocket/ui_cardspills.anm2'),
       pillPickup: readRawTextIfExists('v102/pocket/005.071_pill blue-blue.anm2'),
+      pillGold: readRawTextIfExists('v102/pocket/005.084_pill gold-gold.anm2'),
+      pillHorse: readRawTextIfExists('v102/pocket/005.071_horse pill blue-blue.anm2'),
       optionsMenu: readRawTextIfExists('ui_theme/main_menu/optionsmenu.anm2'),
     },
     images: {
@@ -1269,6 +1282,87 @@ function handleCollectPocketCardInMain(payload, deps = null) {
     };
   } catch (error) {
     console.error('[main] 写入塔罗牌收集记录失败:', error);
+    return { ok: false, reason: 'persist_failed' };
+  }
+}
+
+function handleCollectPocketPillInMain(payload, deps = null) {
+  if (!payload || typeof payload !== 'object') {
+    return { ok: false, reason: 'invalid_payload' };
+  }
+  const colorId = Number(payload.colorId);
+  const effectId = Number(payload.effectId);
+  if (!Number.isSafeInteger(colorId)) {
+    return { ok: false, reason: 'invalid_color_id' };
+  }
+  if (!Number.isSafeInteger(effectId)) {
+    return { ok: false, reason: 'invalid_effect_id' };
+  }
+  if (colorId < pocketCatalogCore.PILL_COLOR_MIN_ID || colorId > pocketCatalogCore.PILL_COLOR_MAX_ID) {
+    return { ok: false, reason: 'out_of_range_color_id' };
+  }
+  if (effectId < pocketCatalogCore.PILL_EFFECT_MIN_ID || effectId > pocketCatalogCore.PILL_EFFECT_MAX_ID) {
+    return { ok: false, reason: 'out_of_range_effect_id' };
+  }
+
+  const nowMs = deps && Number.isFinite(deps.nowMs) ? deps.nowMs : Date.now();
+  const ecoCfg = getEconomyConfig();
+  const cfg =
+    deps && deps.config ? sanitizeBusinessConfig(deps.config) : latestConfigCache || loadUserConfig();
+
+  const recorded = pocketCatalogCore.recordPillCollection(cfg.pocket_codex, colorId, effectId);
+  if (!recorded.ok) {
+    return { ok: false, reason: recorded.reason || 'invalid_pill_record' };
+  }
+
+  const rewardApplied = applyCardSafeRewardToEconomy(cfg.economy, payload.reward, nowMs, ecoCfg);
+
+  if (deps && deps.dryRun) {
+    return {
+      ok: true,
+      colorId,
+      effectId,
+      isNewColor: recorded.isNewColor,
+      isNewEffect: recorded.isNewEffect,
+      deltaCoins: rewardApplied.deltaCoins,
+      deltaKeys: rewardApplied.deltaKeys,
+      deltaDailyLuck: rewardApplied.deltaDailyLuck,
+      pocketCodex: recorded.codex,
+      pocket_codex: recorded.codex,
+      economy: economyCore.buildEconomyView(rewardApplied.economy, nowMs, ecoCfg),
+    };
+  }
+
+  const storage = ensureConfigStorage();
+  try {
+    const saved = sanitizeBusinessConfig(
+      storage.update({
+        economy: rewardApplied.economy,
+        pocket_codex: recorded.codex,
+      })
+    );
+    latestConfigCache = saved;
+    broadcastEconomyAndPanel({
+      ok: true,
+      reason: 'pill_collect',
+      deltaCoins: rewardApplied.deltaCoins,
+      skipCareNotice: true,
+    });
+    return {
+      ok: true,
+      colorId,
+      effectId,
+      isNewColor: recorded.isNewColor,
+      isNewEffect: recorded.isNewEffect,
+      deltaCoins: rewardApplied.deltaCoins,
+      deltaKeys: rewardApplied.deltaKeys,
+      deltaDailyLuck: rewardApplied.deltaDailyLuck,
+      pocketCodex: saved.pocket_codex,
+      pocket_codex: saved.pocket_codex,
+      economy: economyCore.buildEconomyView(saved.economy, nowMs, ecoCfg),
+    };
+  } catch (error) {
+    console.error('[main] 写入药丸收集记录失败:', error);
     return { ok: false, reason: 'persist_failed' };
   }
 }
@@ -3501,9 +3595,17 @@ function queryWin32QunsState(deps = null) {
 
 /**
  * 纯只读检测当前 Windows 是否处于全屏独占/演示模式（QUNS_BUSY=2 需复核外部前景全屏窗口, QUNS_RUNNING_D3D_FULL_SCREEN=3, QUNS_PRESENTATION_MODE=4）。
+ * 支持 { force: true } 强制刷新缓存或直接传入 Win32 诊断 deps。
  */
-function isFullscreenAppActive(deps = null) {
-  return queryWin32QunsState(deps).fullscreenPaused;
+function isFullscreenAppActive(optionsOrDeps = null) {
+  if (optionsOrDeps && typeof optionsOrDeps === 'object' && 'force' in optionsOrDeps) {
+    return getFullscreenStatusCached({
+      force: Boolean(optionsOrDeps.force),
+      deps: optionsOrDeps.deps || null,
+      nowMs: optionsOrDeps.nowMs,
+    }).fullscreenPaused;
+  }
+  return queryWin32QunsState(optionsOrDeps).fullscreenPaused;
 }
 
 const FULLSCREEN_STATUS_TTL_MS = 1000;
@@ -4959,36 +5061,352 @@ function createTray() {
   rebuildTrayMenu(false, isTrayMuted, isTrayAutoStart);
 }
 
-function registerGlobalHotkeys() {
-  try {
-    const ok = globalShortcut.register('F9', () => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send(CHANNELS.TOGGLE_HUD, { timestamp: Date.now() });
-      }
-    });
-    if (!ok) {
-      console.warn('[main] 全局快捷键 F9 注册失败（可能已被其他程序占用），已安全降级继续运行。');
+/**
+ * 双保险调试门控：仅未打包开发态（!app.isPackaged）且显式设置 BABY_PLUM_ENABLE_DEV_TRIGGERS=1 时放行。
+ * 正式打包 .exe（app.isPackaged === true）下，即便外部强行注入环境变量也绝对关闭所有调试热键与本地端口。
+ */
+function isDevTriggersAllowed(options = null) {
+  const packaged =
+    options && typeof options === 'object' && 'isPackaged' in options
+      ? Boolean(options.isPackaged)
+      : Boolean(app && app.isPackaged);
+  const env = options && options.env && typeof options.env === 'object' ? options.env : process.env;
+  return !packaged && Boolean(env && env.BABY_PLUM_ENABLE_DEV_TRIGGERS === '1');
+}
+
+function resolveDevTriggerPort(env = process.env) {
+  const raw = env && typeof env.BABY_PLUM_DEV_TRIGGER_PORT === 'string' ? env.BABY_PLUM_DEV_TRIGGER_PORT.trim() : '';
+  if (raw) {
+    const parsed = Number(raw);
+    if (Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= 65535) {
+      return parsed;
     }
-  } catch (error) {
-    console.warn('[main] 全局快捷键 F9 注册异常，已安全降级继续运行:', error);
+  }
+  return DEV_TRIGGER_DEFAULT_PORT;
+}
+
+/**
+ * 整点报时 / 久坐提醒真实生产守卫调试触发器（Shift+F8、Alt+F8 与 127.0.0.1 HTTP 复用同一守卫链路）。
+ * 严格经过：!app.isPackaged 双保险 -> 开关/静音/溜溜笛饶恕态 -> isFullscreenAppActive({ force: true })，
+ * 通过则派发真实 CHANNELS.REMINDER_HOURLY / CHANNELS.REMINDER_SEDENTARY。
+ */
+function dispatchDevReminderTrigger(type, options = null) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const source = typeof opts.source === 'string' && opts.source ? opts.source : 'dev-trigger';
+  const accelerator = typeof opts.accelerator === 'string' ? opts.accelerator : '';
+  const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+  const logFn = typeof opts.log === 'function' ? opts.log : console.log;
+
+  if (!isDevTriggersAllowed(opts)) {
+    const blockedRes = {
+      ok: false,
+      dispatched: false,
+      blocked: true,
+      type: typeof type === 'string' ? type : '',
+      channel: null,
+      reason: 'dev_triggers_disabled',
+      source,
+      accelerator,
+      timestamp: nowMs,
+    };
+    return blockedRes;
   }
 
-  // 隔离调试触发开关：仅当环境变量 BABY_PLUM_ENABLE_DEV_TRIGGERS=1 时注册 F6/F7/F8，生产默认完全不注册、零副作用
-  if (process.env.BABY_PLUM_ENABLE_DEV_TRIGGERS === '1') {
+  const normalizedType = typeof type === 'string' ? type.trim().toLowerCase() : '';
+  if (normalizedType !== 'hourly' && normalizedType !== 'sedentary') {
+    return {
+      ok: false,
+      dispatched: false,
+      blocked: true,
+      statusCode: 400,
+      type: normalizedType,
+      channel: null,
+      reason: 'invalid_type',
+      allowed: ['hourly', 'sedentary'],
+      source,
+      accelerator,
+      timestamp: nowMs,
+    };
+  }
+
+  const channel = normalizedType === 'hourly' ? CHANNELS.REMINDER_HOURLY : CHANNELS.REMINDER_SEDENTARY;
+  const cfg =
+    opts.config && typeof opts.config === 'object'
+      ? sanitizeBusinessConfig(opts.config)
+      : latestConfigCache || loadUserConfig();
+  const muted = 'muted' in opts ? Boolean(opts.muted) : Boolean(cfg.muted || isTrayMuted);
+  const spared = 'spared' in opts ? Boolean(opts.spared) : Boolean(isTraySpared);
+  const toggleEnabled =
+    normalizedType === 'hourly'
+      ? cfg.hourlyChimeEnabled !== false
+      : cfg.sedentaryReminderEnabled !== false;
+
+  const targetWindow = 'mainWindow' in opts ? opts.mainWindow : mainWindow;
+  const quitting = 'isQuitting' in opts ? Boolean(opts.isQuitting) : isQuitting;
+
+  let fullscreenPaused = false;
+  let qunsState = null;
+  let fgDiag = null;
+  if (typeof opts.isFullscreenAppActive === 'function') {
+    fullscreenPaused = Boolean(opts.isFullscreenAppActive({ force: true }));
+  } else {
+    const fsStatus = getFullscreenStatusCached({
+      force: true,
+      nowMs,
+      deps: opts.fullscreenDeps || null,
+    });
+    fullscreenPaused = Boolean(fsStatus && fsStatus.fullscreenPaused);
+    qunsState = fsStatus ? fsStatus.qunsState : null;
+    fgDiag = fsStatus ? fsStatus.fgDiag || null : null;
+  }
+
+  const guards = {
+    toggleEnabled,
+    muted,
+    spared,
+    fullscreenPaused,
+    qunsState,
+    fgDiag,
+  };
+
+  let blockedReason = null;
+  if (quitting || !targetWindow || (typeof targetWindow.isDestroyed === 'function' && targetWindow.isDestroyed())) {
+    blockedReason = 'window_unavailable';
+  } else if (!toggleEnabled) {
+    blockedReason = normalizedType === 'hourly' ? 'hourly_disabled' : 'sedentary_disabled';
+  } else if (muted) {
+    blockedReason = 'muted';
+  } else if (spared) {
+    blockedReason = 'spared';
+  } else if (fullscreenPaused) {
+    blockedReason = 'fullscreen_paused';
+  }
+
+  if (blockedReason) {
+    const res = {
+      ok: false,
+      dispatched: false,
+      blocked: true,
+      type: normalizedType,
+      channel,
+      reason: blockedReason,
+      source,
+      accelerator,
+      guards,
+      timestamp: nowMs,
+    };
+    logFn(`[dev-trigger] reminder:${normalizedType} (${source}) BLOCKED: ${JSON.stringify(res)}`);
+    return res;
+  }
+
+  const payload =
+    normalizedType === 'hourly'
+      ? {
+          type: 'hourly',
+          hourKey: remindersCore.formatLocalHourKey(nowMs),
+          label: remindersCore.formatHourLabel(nowMs),
+          timestamp: nowMs,
+          fullscreenPaused: false,
+          source: 'dev-trigger',
+        }
+      : {
+          type: 'sedentary',
+          label: '动一动~',
+          activeSeconds: remindersCore.SEDENTARY_MIN_SEC,
+          thresholdSeconds: remindersCore.SEDENTARY_MIN_SEC,
+          timestamp: nowMs,
+          fullscreenPaused: false,
+          source: 'dev-trigger',
+        };
+
+  targetWindow.webContents.send(channel, payload);
+
+  const okRes = {
+    ok: true,
+    dispatched: true,
+    blocked: false,
+    type: normalizedType,
+    channel,
+    reason: 'dispatched',
+    source,
+    accelerator,
+    payload,
+    guards,
+    timestamp: nowMs,
+  };
+  logFn(`[dev-trigger] reminder:${normalizedType} (${source}) OK: ${JSON.stringify({ channel, label: payload.label, guards })}`);
+  return okRes;
+}
+
+function createDevTriggerHttpServer(deps = null) {
+  const opts = deps && typeof deps === 'object' ? deps : {};
+  const dispatchFn =
+    typeof opts.dispatchReminder === 'function'
+      ? opts.dispatchReminder
+      : (type) => dispatchDevReminderTrigger(type, Object.assign({ source: 'http' }, opts));
+
+  return http.createServer((req, res) => {
+    const sendJson = (statusCode, body) => {
+      const json = JSON.stringify(body);
+      res.writeHead(statusCode, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
+      res.end(json);
+    };
+
+    if (!isDevTriggersAllowed(opts)) {
+      sendJson(403, { ok: false, blocked: true, reason: 'dev_triggers_disabled' });
+      return;
+    }
+
+    if (req.method !== 'GET') {
+      sendJson(405, { ok: false, reason: 'method_not_allowed' });
+      return;
+    }
+
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(req.url || '/', 'http://127.0.0.1');
+    } catch (_err) {
+      sendJson(400, { ok: false, reason: 'invalid_url' });
+      return;
+    }
+
+    if (parsedUrl.pathname !== '/dev/trigger') {
+      sendJson(404, { ok: false, reason: 'not_found' });
+      return;
+    }
+
+    const type = parsedUrl.searchParams.get('type') || '';
+    const result = dispatchFn(type);
+    const statusCode = result && Number.isSafeInteger(result.statusCode) ? result.statusCode : 200;
+    sendJson(statusCode, result);
+  });
+}
+
+function startDevTriggerHttpServer(deps = null) {
+  const opts = deps && typeof deps === 'object' ? deps : {};
+  if (!isDevTriggersAllowed(opts)) {
+    return null;
+  }
+  if (devTriggerHttpServer || isQuitting) {
+    return devTriggerHttpServer;
+  }
+
+  const port =
+    Number.isSafeInteger(opts.port) && opts.port >= 0 && opts.port <= 65535
+      ? opts.port
+      : resolveDevTriggerPort(opts.env || process.env);
+  const server = createDevTriggerHttpServer(opts);
+  const logFn = typeof opts.log === 'function' ? opts.log : console.log;
+  const warnFn = typeof opts.warn === 'function' ? opts.warn : console.warn;
+
+  server.on('listening', () => {
+    const addr = server.address();
+    const actualPort = addr && typeof addr === 'object' ? addr.port : port;
+    logFn(
+      `[dev-trigger] local HTTP trigger listening on http://127.0.0.1:${actualPort}/dev/trigger?type=hourly|sedentary`
+    );
+  });
+
+  server.on('error', (err) => {
+    if (devTriggerHttpServer === server) {
+      devTriggerHttpServer = null;
+    }
+    if (err && err.code === 'EADDRINUSE') {
+      warnFn(`[dev-trigger] 本地触发口 127.0.0.1:${port} 端口被占用，已安全降级继续运行。`);
+    } else {
+      warnFn('[dev-trigger] 本地触发口启动异常，已安全降级继续运行:', err && err.code ? err.code : err);
+    }
+  });
+
+  try {
+    server.listen(port, '127.0.0.1');
+    devTriggerHttpServer = server;
+    return server;
+  } catch (err) {
+    warnFn('[dev-trigger] 本地触发口监听异常，已安全降级继续运行:', err && err.code ? err.code : err);
+    devTriggerHttpServer = null;
+    return null;
+  }
+}
+
+function stopDevTriggerHttpServer() {
+  if (!devTriggerHttpServer) return;
+  const server = devTriggerHttpServer;
+  devTriggerHttpServer = null;
+  try {
+    if (typeof server.closeAllConnections === 'function') {
+      server.closeAllConnections();
+    }
+    server.close();
+  } catch (_error) {
+    /* 退出清理时静默忽略 */
+  }
+}
+
+function registerGlobalHotkeys(deps = null) {
+  const opts = deps && typeof deps === 'object' ? deps : {};
+  const shortcutApi = opts.globalShortcut || globalShortcut;
+  const logFn = typeof opts.log === 'function' ? opts.log : console.log;
+  const warnFn = typeof opts.warn === 'function' ? opts.warn : console.warn;
+  const targetWindowGetter =
+    typeof opts.getMainWindow === 'function' ? opts.getMainWindow : () => mainWindow;
+
+  try {
+    const f9Cb = () => {
+      const win = targetWindowGetter();
+      if (win && !win.isDestroyed()) {
+        win.webContents.send(CHANNELS.TOGGLE_HUD, { timestamp: Date.now() });
+      }
+    };
+    const ok = opts.globalShortcut
+      ? opts.globalShortcut.register('F9', f9Cb)
+      : globalShortcut.register('F9', f9Cb);
+    if (!ok) {
+      warnFn('[main] 全局快捷键 F9 注册失败（可能已被其他程序占用），已安全降级继续运行。');
+    }
+  } catch (error) {
+    warnFn('[main] 全局快捷键 F9 注册异常，已安全降级继续运行:', error);
+  }
+
+  // 双保险隔离调试开关：仅 !app.isPackaged && BABY_PLUM_ENABLE_DEV_TRIGGERS=1 时注册调试热键；正式打包 .exe 绝对零注册
+  const devEnabled = isDevTriggersAllowed(opts);
+  const registeredDevBindings = [];
+  if (devEnabled) {
     for (let i = 0; i < DEV_TRIGGER_BINDINGS.length; i += 1) {
       const binding = DEV_TRIGGER_BINDINGS[i];
       let registered = false;
       try {
         registered = Boolean(
-          globalShortcut.register(binding.accelerator, () => {
-            if (!mainWindow || mainWindow.isDestroyed()) {
-              console.log(
+          shortcutApi.register(binding.accelerator, () => {
+            if (binding.kind === 'reminder_hourly' || binding.kind === 'reminder_sedentary') {
+              const reminderType = binding.kind === 'reminder_hourly' ? 'hourly' : 'sedentary';
+              dispatchDevReminderTrigger(reminderType, {
+                source: 'hotkey',
+                accelerator: binding.accelerator,
+                isPackaged: 'isPackaged' in opts ? opts.isPackaged : undefined,
+                env: opts.env,
+                mainWindow: targetWindowGetter(),
+                config: opts.config,
+                muted: opts.muted,
+                spared: opts.spared,
+                isFullscreenAppActive: opts.isFullscreenAppActive,
+                fullscreenDeps: opts.fullscreenDeps,
+                log: logFn,
+              });
+              return;
+            }
+            const win = targetWindowGetter();
+            if (!win || win.isDestroyed()) {
+              logFn(
                 `[dev-trigger] ${binding.accelerator} (${binding.kind}) skipped: mainWindow unavailable`
               );
               return;
             }
-            console.log(`[dev-trigger] ${binding.accelerator} pressed -> dispatch ${binding.kind}`);
-            mainWindow.webContents.send(CHANNELS.DEV_TRIGGER, {
+            logFn(`[dev-trigger] ${binding.accelerator} pressed -> dispatch ${binding.kind}`);
+            win.webContents.send(CHANNELS.DEV_TRIGGER, {
               kind: binding.kind,
               accelerator: binding.accelerator,
               timestamp: Date.now(),
@@ -4996,13 +5414,15 @@ function registerGlobalHotkeys() {
           })
         );
       } catch (err) {
-        console.warn(`[dev-trigger] globalShortcut.register(${binding.accelerator}) error:`, err);
+        warnFn(`[dev-trigger] globalShortcut.register(${binding.accelerator}) error:`, err);
       }
-      console.log(
+      registeredDevBindings.push({ accelerator: binding.accelerator, kind: binding.kind, registered });
+      logFn(
         `[dev-trigger] globalShortcut.register(${binding.accelerator}) => ${registered} (${binding.kind})`
       );
     }
   }
+  return { devEnabled, registeredDevBindings };
 }
 
 function registerIpcHandlers() {
@@ -5048,6 +5468,9 @@ function registerIpcHandlers() {
   );
   ipcMain.handle(CHANNELS.POCKET_COLLECT_CARD, (_event, payload) =>
     handleCollectPocketCardInMain(payload)
+  );
+  ipcMain.handle(CHANNELS.POCKET_COLLECT_PILL, (_event, payload) =>
+    handleCollectPocketPillInMain(payload)
   );
   ipcMain.on(CHANNELS.DEV_TRIGGER_RESULT, (_event, payload) => {
     if (!payload || typeof payload !== 'object') return;
@@ -5325,6 +5748,7 @@ function cleanupResources() {
   clearPanelBlurRecheckTimer();
   stopReminderScheduler();
   stopDshLoopbackServer();
+  stopDevTriggerHttpServer();
   if (autoStartDelayTimer !== null) {
     clearTimeout(autoStartDelayTimer);
     autoStartDelayTimer = null;
@@ -5438,6 +5862,7 @@ function prepareForUpdateQuitAndInstall(deps = null) {
   clearPanelBlurRecheckTimer();
   stopReminderScheduler();
   stopDshLoopbackServer();
+  stopDevTriggerHttpServer();
   if (autoStartDelayTimer !== null) {
     clearTimeout(autoStartDelayTimer);
     autoStartDelayTimer = null;
@@ -5613,6 +6038,7 @@ bootstrapSingleInstance({
       createPanelWindow();
       createTray();
       registerGlobalHotkeys();
+      startDevTriggerHttpServer();
       startReminderScheduler();
       ensureUpdateService().scheduleStartupCheck();
 
@@ -5754,7 +6180,15 @@ module.exports = {
   loadAssetBundleOnce,
   scanSfxBundleOnce,
   V102_SFX_SLOTS,
+  DEV_TRIGGER_DEFAULT_PORT,
   DEV_TRIGGER_BINDINGS,
+  isDevTriggersAllowed,
+  resolveDevTriggerPort,
+  dispatchDevReminderTrigger,
+  createDevTriggerHttpServer,
+  startDevTriggerHttpServer,
+  stopDevTriggerHttpServer,
+  registerGlobalHotkeys,
   loadPocketCatalogOnce,
   createDesktopShortcut,
   prepareForUpdateQuitAndInstall,
@@ -5769,6 +6203,7 @@ module.exports = {
   getFullscreenStatusCached,
   handleEconomyEarnInMain,
   handleCollectPocketCardInMain,
+  handleCollectPocketPillInMain,
   bootstrapSingleInstance,
   sanitizeDisabledInteractiveIds,
   sanitizeBusinessConfig,

@@ -807,7 +807,7 @@ function rebuildPocketCatalog({
     }
   }
 
-  // 从 ui_cardspills.anm2 与 13 色药丸 .anm2 提取桌面拾取裁切框与 HUD 图标裁切框
+  // 从 15 种药丸 .anm2（1..13 常规 + 14 金药丸 + 15 大药丸）与 ui_cardspills.anm2 提取桌面拾取与 HUD 裁切框
   const pillsAnimFrames =
     cardspillCrops.byLower.get('pills') ||
     cardspillCrops.byLower.get('pill') ||
@@ -815,6 +815,8 @@ function rebuildPocketCatalog({
 
   const pillColors = (Array.isArray(pillColorAnm2s) ? pillColorAnm2s : []).map((spec, idx) => {
     const colorId = Number.isSafeInteger(spec.colorId) ? spec.colorId : idx + 1;
+    const isGold = Boolean(spec.isGold || colorId === 14);
+    const isHorse = Boolean(spec.isHorse || colorId === 15);
     const parsedPill = parseAnm2AnimationCrops(spec.xml || '');
     const idleFrames =
       parsedPill.byLower.get('idle') ||
@@ -823,18 +825,24 @@ function rebuildPocketCatalog({
     const pickupCrop = idleFrames.length > 0 ? Object.assign({}, idleFrames[0]) : null;
 
     let hudCrop = null;
+    const anmHudSmall = parsedPill.byLower.get('hudsmall');
+    const anmHud = parsedPill.byLower.get('hud');
     const namedHud =
       cardspillCrops.byLower.get(`pill${colorId}`) ||
       cardspillCrops.byLower.get(`pill_${colorId}`) ||
       cardspillCrops.byLower.get(String(spec.key || '').toLowerCase());
-    if (namedHud && namedHud.length > 0) {
+    if (anmHudSmall && anmHudSmall.length > 0) {
+      hudCrop = Object.assign({}, anmHudSmall[0]);
+    } else if (anmHud && anmHud.length > 0) {
+      hudCrop = Object.assign({}, anmHud[0]);
+    } else if (namedHud && namedHud.length > 0) {
       hudCrop = Object.assign({}, namedHud[0]);
     } else if (pillsAnimFrames.length > colorId) {
       hudCrop = Object.assign({}, pillsAnimFrames[colorId]);
     } else if (pillsAnimFrames.length >= colorId) {
       hudCrop = Object.assign({}, pillsAnimFrames[colorId - 1]);
     } else if (pickupCrop) {
-      // 原版 ui_cardspills.png 中 13 色药丸 HUD 图标按 16x16 网格与 pickup_007_pill.png (32x32) 1:2 等比排列
+      // 原版 ui_cardspills.png 中药丸 HUD 图标按 16x16 网格与 pickup_007_pill.png (32x32) 1:2 等比排列
       hudCrop = {
         x: Math.round(pickupCrop.x / 2),
         y: Math.round(pickupCrop.y / 2),
@@ -847,6 +855,10 @@ function rebuildPocketCatalog({
       color_id: colorId,
       key: spec.key || `pill_${colorId}`,
       name_zh: spec.nameZh || `药丸 #${colorId}`,
+      is_gold: isGold,
+      is_horse: isHorse,
+      spritesheet: 'v102/pocket/pickup_007_pill.png',
+      hud_spritesheet: 'v102/pocket/ui_cardspills.png',
       pickup_crop: pickupCrop,
       hud_crop: hudCrop,
     };

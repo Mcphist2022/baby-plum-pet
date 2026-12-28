@@ -41,11 +41,12 @@
   const MAX_SFX_VOLUME = 10;
 
   /**
-   * 全部 11 个 v1.0.2 扩展音效槽位的默认增益平衡表：
+   * 全部 19 个 v1.0.2 扩展音效槽位的默认增益平衡表：
    *   - pickup_lucky 原版音频响度略轻于 pickup_penny_02，给予 1.25x 适度提亮保持清晰平衡；
    *   - bomb_explosion_0 / bomb_explosion_1 为经 sounds.xml 核实的原版 SOUND_BOSS1_EXPLOSIONS（id=182），
    *     给予 1.0x 基准增益并由 BombPool 温和缩放至 0.72，保留原版厚重爆破听感且不爆麦；
-   *   - 其余槽位明确登记 1.0x，确保全链路零漏注册。
+   *   - thumbs_up_amplified / thumbs_down_amplified / fart_mega 为大药丸强化音效，适度压制峰值防爆音；
+   *   - 其余槽位明确登记基准增益，确保全链路零漏注册。
    */
   const DEFAULT_SLOT_GAINS = Object.freeze({
     pickup_lucky: 1.25,
@@ -63,6 +64,10 @@
     card_flip_dark: 1.0,
     card_holy: 0.92,
     card_unholy: 0.92,
+    pill_drop: 1.0,
+    thumbs_up_amplified: 0.95,
+    thumbs_down_amplified: 0.95,
+    fart_mega: 0.85,
   });
 
   /**
@@ -76,6 +81,10 @@
     card_flip_dark: Object.freeze(['devil_card', 'paper_out', 'book_page_turn']),
     card_holy: Object.freeze(['powerup_1', 'card_flip_light', 'paper_in']),
     card_unholy: Object.freeze(['devil_card', 'card_flip_dark', 'paper_out']),
+    pill_drop: Object.freeze(['penny_drop']),
+    thumbs_up_amplified: Object.freeze(['thumbs_up']),
+    thumbs_down_amplified: Object.freeze(['thumbs_down']),
+    fart_mega: Object.freeze(['fart']),
   });
 
   function normalizeSfxVolume(value, fallback = DEFAULT_SFX_VOLUME) {

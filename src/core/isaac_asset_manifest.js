@@ -413,22 +413,24 @@ const REBUILT_ASSET_TARGETS = Object.freeze([
 ]);
 
 /**
- * 13 色药丸官方 .anm2 清单（用于重建 pocket_catalog.json 的 13 色桌面裁切框）
+ * 15 种药丸官方 .anm2 清单（1..13 常规配色 + 14 金药丸 + 15 大药丸，用于重建 pocket_catalog.json 全部 15 种外形裁切框）
  */
 const PILL_COLOR_ANM2_SPECS = Object.freeze([
-  { colorId: 1, key: 'blue-blue', nameZh: '蓝-蓝', sources: ['resources/gfx/005.071_pill blue-blue.anm2'] },
-  { colorId: 2, key: 'white-blue', nameZh: '白-蓝', sources: ['resources/gfx/005.072_pill white-blue.anm2'] },
-  { colorId: 3, key: 'orange-orange', nameZh: '橙-橙', sources: ['resources/gfx/005.073_pill orange-orange.anm2'] },
-  { colorId: 4, key: 'white-white', nameZh: '白-白', sources: ['resources/gfx/005.074_pill white-white.anm2'] },
-  { colorId: 5, key: 'dots-red', nameZh: '红斑-红', sources: ['resources/gfx/005.075_pill dots-red.anm2'] },
-  { colorId: 6, key: 'pink-red', nameZh: '粉-红', sources: ['resources/gfx/005.076_pill pink-red.anm2'] },
-  { colorId: 7, key: 'blue-cadetblue', nameZh: '蓝-灰蓝', sources: ['resources/gfx/005.077_pill blue-cadetblue.anm2'] },
-  { colorId: 8, key: 'yellow-orange', nameZh: '黄-橙', sources: ['resources/gfx/005.078_pill yellow-orange.anm2'] },
-  { colorId: 9, key: 'dots-white', nameZh: '白斑-白', sources: ['resources/gfx/005.079_pill dots-white.anm2'] },
-  { colorId: 10, key: 'white-azure', nameZh: '白-天蓝', sources: ['resources/gfx/005.080_pill white-azure.anm2'] },
-  { colorId: 11, key: 'black-yellow', nameZh: '黑-黄', sources: ['resources/gfx/005.081_pill black-yellow.anm2'] },
-  { colorId: 12, key: 'white-black', nameZh: '白-黑', sources: ['resources/gfx/005.082_pill white-black.anm2'] },
-  { colorId: 13, key: 'white-yellow', nameZh: '白-黄', sources: ['resources/gfx/005.083_pill white-yellow.anm2'] },
+  { colorId: 1, key: 'blue-blue', nameZh: '蓝-蓝', isGold: false, isHorse: false, sources: ['resources/gfx/005.071_pill blue-blue.anm2'] },
+  { colorId: 2, key: 'white-blue', nameZh: '白-蓝', isGold: false, isHorse: false, sources: ['resources/gfx/005.072_pill white-blue.anm2'] },
+  { colorId: 3, key: 'orange-orange', nameZh: '橙-橙', isGold: false, isHorse: false, sources: ['resources/gfx/005.073_pill orange-orange.anm2'] },
+  { colorId: 4, key: 'white-white', nameZh: '白-白', isGold: false, isHorse: false, sources: ['resources/gfx/005.074_pill white-white.anm2'] },
+  { colorId: 5, key: 'dots-red', nameZh: '红斑-红', isGold: false, isHorse: false, sources: ['resources/gfx/005.075_pill dots-red.anm2'] },
+  { colorId: 6, key: 'pink-red', nameZh: '粉-红', isGold: false, isHorse: false, sources: ['resources/gfx/005.076_pill pink-red.anm2'] },
+  { colorId: 7, key: 'blue-cadetblue', nameZh: '蓝-灰蓝', isGold: false, isHorse: false, sources: ['resources/gfx/005.077_pill blue-cadetblue.anm2'] },
+  { colorId: 8, key: 'yellow-orange', nameZh: '黄-橙', isGold: false, isHorse: false, sources: ['resources/gfx/005.078_pill yellow-orange.anm2'] },
+  { colorId: 9, key: 'dots-white', nameZh: '白斑-白', isGold: false, isHorse: false, sources: ['resources/gfx/005.079_pill dots-white.anm2'] },
+  { colorId: 10, key: 'white-azure', nameZh: '白-天蓝', isGold: false, isHorse: false, sources: ['resources/gfx/005.080_pill white-azure.anm2'] },
+  { colorId: 11, key: 'black-yellow', nameZh: '黑-黄', isGold: false, isHorse: false, sources: ['resources/gfx/005.081_pill black-yellow.anm2'] },
+  { colorId: 12, key: 'white-black', nameZh: '白-黑', isGold: false, isHorse: false, sources: ['resources/gfx/005.082_pill white-black.anm2'] },
+  { colorId: 13, key: 'white-yellow', nameZh: '白-黄', isGold: false, isHorse: false, sources: ['resources/gfx/005.083_pill white-yellow.anm2'] },
+  { colorId: 14, key: 'gold-gold', nameZh: '金药丸', isGold: true, isHorse: false, sources: ['resources/gfx/005.084_pill gold-gold.anm2'] },
+  { colorId: 15, key: 'horse-pill', nameZh: '大药丸', isGold: false, isHorse: true, sources: ['resources/gfx/005.071_horse pill blue-blue.anm2'] },
 ]);
 
 /**
@@ -551,7 +553,7 @@ const V102_DIRECT_ASSET_MAPPINGS = Object.freeze([
     sources: ['resources/gfx/effects/effect_023_starflash.png'],
   },
 
-  // 4. 药丸（贴图 + 通用骨架 .anm2；13 色裁切框由 rebuildPocketCatalog 写入 pocket_catalog.json）
+  // 4. 药丸（共用图集 pickup_007_pill.png + 常规/金药丸/大药丸骨架 .anm2；全部 15 种外形裁切框由 rebuildPocketCatalog 写入 pocket_catalog.json）
   {
     targetRel: 'v102/pocket/pickup_007_pill.png',
     category: 'v102_pocket',
@@ -562,10 +564,20 @@ const V102_DIRECT_ASSET_MAPPINGS = Object.freeze([
     category: 'v102_pocket',
     sources: ['resources/gfx/005.071_pill blue-blue.anm2'],
   },
+  {
+    targetRel: 'v102/pocket/005.084_pill gold-gold.anm2',
+    category: 'v102_pocket',
+    sources: ['resources/gfx/005.084_pill gold-gold.anm2'],
+  },
+  {
+    targetRel: 'v102/pocket/005.071_horse pill blue-blue.anm2',
+    category: 'v102_pocket',
+    sources: ['resources/gfx/005.071_horse pill blue-blue.anm2'],
+  },
 ]);
 
 /**
- * v1.0.2 扩展音效映射（11 个，全部在 Batch 2–4 有明确消费方）
+ * v1.0.2 扩展音效映射（19 个，全部经 sounds.xml 与 filelist.txt 核真并在 Batch 2–4 有明确消费方）
  * 注：经游戏原版 sounds.xml 核真，标准炸弹/超级即爆炸弹引爆音为 SOUND_BOSS1_EXPLOSIONS（id=182）
  * 对应的 boss explosions 0.wav / boss explosions 1.wav（而非 id=184 explosion_strong1.wav）。
  */
@@ -644,6 +656,26 @@ const V102_SFX_ASSET_MAPPINGS = Object.freeze([
     slot: 'card_unholy',
     targetRel: 'v102/sfx/card_unholy.wav',
     sources: ['resources/sfx/unholy!.wav', 'resources/sfx/Unholy!.wav'],
+  },
+  {
+    slot: 'pill_drop',
+    targetRel: 'v102/sfx/pill_drop.wav',
+    sources: ['resources/sfx/plop.wav'],
+  },
+  {
+    slot: 'thumbs_up_amplified',
+    targetRel: 'v102/sfx/thumbs_up_amplified.wav',
+    sources: ['resources/sfx/thumbs up amplified.wav'],
+  },
+  {
+    slot: 'thumbs_down_amplified',
+    targetRel: 'v102/sfx/thumbs_down_amplified.wav',
+    sources: ['resources/sfx/thumbs down amplified.wav'],
+  },
+  {
+    slot: 'fart_mega',
+    targetRel: 'v102/sfx/fart_mega.wav',
+    sources: ['resources/sfx/fart_mega.wav'],
   },
 ]);
 

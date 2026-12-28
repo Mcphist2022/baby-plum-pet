@@ -200,6 +200,38 @@
   }
 
   /**
+   * 记录单颗药丸（外形 colorId ∈ [1, 15] + 效果 effectId ∈ [0, 49]）收集状态（不可变返回新对象 + 是否新收录）。
+   */
+  function recordPillCollection(codex, colorId, effectId) {
+    const cur = sanitizePocketCodex(codex);
+    const cId = Number(colorId);
+    const eId = Number(effectId);
+    if (!Number.isSafeInteger(cId) || cId < PILL_COLOR_MIN_ID || cId > PILL_COLOR_MAX_ID) {
+      return { ok: false, reason: 'out_of_range_color_id', codex: cur, isNewColor: false, isNewEffect: false };
+    }
+    if (!Number.isSafeInteger(eId) || eId < PILL_EFFECT_MIN_ID || eId > PILL_EFFECT_MAX_ID) {
+      return { ok: false, reason: 'out_of_range_effect_id', codex: cur, isNewColor: false, isNewEffect: false };
+    }
+    const hadColor = cur.collected_pill_color_ids.includes(cId);
+    const hadEffect = cur.collected_pill_effect_ids.includes(eId);
+    const nextColors = hadColor
+      ? cur.collected_pill_color_ids
+      : cur.collected_pill_color_ids.concat(cId).sort((a, b) => a - b);
+    const nextEffects = hadEffect
+      ? cur.collected_pill_effect_ids
+      : cur.collected_pill_effect_ids.concat(eId).sort((a, b) => a - b);
+    return {
+      ok: true,
+      codex: Object.assign({}, cur, {
+        collected_pill_color_ids: nextColors,
+        collected_pill_effect_ids: nextEffects,
+      }),
+      isNewColor: !hadColor,
+      isNewEffect: !hadEffect,
+    };
+  }
+
+  /**
    * 药丸「效果」页 50 格确定性配色映射：严格只从 13 种普通胶囊配色（color_id 1..13，下标 0..12）选取，
    * 绝不混入金药丸 (#14) 或大药丸 (#15)，翻页完全稳定不乱跳。
    */
@@ -236,6 +268,16 @@
       color_id: colorId,
       key: typeof raw.key === 'string' && raw.key.length > 0 ? raw.key : `pill_${colorId}`,
       name_zh: typeof raw.name_zh === 'string' && raw.name_zh.length > 0 ? raw.name_zh : `药丸 #${colorId}`,
+      is_gold: Boolean(raw.is_gold || colorId === 14),
+      is_horse: Boolean(raw.is_horse || colorId === 15),
+      spritesheet:
+        typeof raw.spritesheet === 'string' && raw.spritesheet.length > 0
+          ? raw.spritesheet
+          : 'v102/pocket/pickup_007_pill.png',
+      hud_spritesheet:
+        typeof raw.hud_spritesheet === 'string' && raw.hud_spritesheet.length > 0
+          ? raw.hud_spritesheet
+          : 'v102/pocket/ui_cardspills.png',
       pickup_crop: normalizeCrop(raw.pickup_crop),
       hud_crop: normalizeCrop(raw.hud_crop),
     });
@@ -428,6 +470,7 @@
     sanitizePocketCodex,
     isReverseTarotUnlocked,
     recordTarotCollection,
+    recordPillCollection,
     getDeterministicPillColorIndexForEffect,
     buildPocketCatalogFromData,
     serializePocketCatalog,

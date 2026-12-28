@@ -639,3 +639,80 @@ test('Batch3.1: 桌面卡牌翻牌羊皮纸横幅精简为单行（仅卡面+官
   assert.equal(upDup.drawnTexts.length, 1);
   assert.equal(upDup.drawnTexts[0].text, '0-愚者');
 });
+
+test('Batch3.2: 正位「XIII-死神」(#14) 触发原版 Death 哭脸亡语演出与复活、fromCard:true 零二次掉落及非法态安全跳过', () => {
+  // 1. 卡牌效果表映射核验
+  const deathCard = cardEffects.getCardEffect(14);
+  assert.ok(deathCard && deathCard.key === 'death' && deathCard.reversed === false);
+  assert.deepEqual(deathCard.action, { type: 'card_death', fromCard: true });
+
+  // 2. 驱动完整 Death 52 帧 -> 隐藏 3s -> Descend 37 帧复活回 idle，确认音效/泪弹/烟雾触发且零硬币/二次掉落
+  const bus = new EventBus();
+  const stateChanges = [];
+  const audioPlayed = [];
+  const hideEvents = [];
+  const reviveEvents = [];
+  let spawnedBullets = 0;
+  let spawnedSplashes = 0;
+  let spawnedSmokes = 0;
+  let spawnedCoins = 0;
+  bus.on('pet:state_change', (e) => stateChanges.push(e));
+  bus.on('audio:play', (e) => audioPlayed.push(e));
+  bus.on('pet:hide', (e) => hideEvents.push(e));
+  bus.on('pet:revive', (e) => reviveEvents.push(e));
+
+  const sm = new PetStateMachine({
+    eventBus: bus,
+    skillsConfig: SKILLS_CONFIG,
+    onSpawnBullet: () => {
+      spawnedBullets += 1;
+    },
+    onSpawnStain: () => {
+      spawnedSplashes += 1;
+    },
+    onSpawnSmoke: () => {
+      spawnedSmokes += 1;
+    },
+    onSpawnCoin: () => {
+      spawnedCoins += 1;
+    },
+  });
+
+  // 触发前确认：拖拽态安全跳过
+  bus.emit('pet:drag_start', { x: 200, y: 200, timestamp: 100 });
+  assert.equal(sm.getState(), 'dragging');
+  assert.equal(sm.triggerCardDeath(150), false, 'dragging state must safely skip card death');
+  bus.emit('pet:drag_end', { x: 200, y: 200, timestamp: 200 });
+  assert.equal(sm.getState(), 'idle');
+
+  // 正常 idle 态触发 XIII-死神 亡语演出
+  assert.equal(sm.triggerCardDeath(1000), true);
+  assert.equal(sm.getState(), 'hidden');
+  assert.equal(sm.getAnimationState().name, 'Death');
+  const enterHidden = stateChanges.find((e) => e.to === 'hidden');
+  assert.ok(enterHidden && enterHidden.fromCard === true, 'card death must carry fromCard: true');
+
+  // 已在 Death / hidden 态再次触发必须安全跳过，不卡死不重置
+  assert.equal(sm.triggerCardDeath(1050), false, 'already dying/hidden must safely skip');
+
+  // 推进全过程：52 帧 Death (~1.74s) + 3s 隐藏 + 37 帧 Descend (~1.24s) ≈ 6.5s
+  let now = 1000;
+  for (let i = 0; i < 220; i += 1) {
+    now += 33;
+    sm.update(33, now);
+  }
+  assert.equal(sm.getState(), 'idle', 'must revive back to idle cleanly');
+  assert.equal(sm.isPetVisible(), true);
+  assert.ok(spawnedBullets > 0, 'Death @10 should emit red tear burst');
+  assert.ok(spawnedSplashes > 0, 'Death @10 should emit blood puddle splash');
+  assert.ok(spawnedSmokes > 0, 'Death @51 should emit pixel smoke');
+  assert.ok(audioPlayed.some((a) => a.name === 'defeat'), 'Death @51 should play defeat sfx');
+  assert.equal(hideEvents.length, 1);
+  assert.equal(reviveEvents.length, 1);
+  assert.equal(spawnedCoins, 0, 'card Death sequence must NEVER spawn coins');
+
+  // 3. 溜溜笛饶恕态安全跳过
+  bus.emit('flute:collapse', { timestamp: now + 100 });
+  assert.equal(sm.getState(), 'spared');
+  assert.equal(sm.triggerCardDeath(now + 150), false, 'spared state must safely skip card death');
+});

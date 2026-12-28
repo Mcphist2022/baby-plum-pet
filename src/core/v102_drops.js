@@ -57,6 +57,7 @@
     'bounce_knockback',
     'reminder',
     'card_effect',
+    'pill_effect',
   ]);
 
   const SKILL_ACTION_SET = new Set(SKILL_ACTIONS);
@@ -300,7 +301,10 @@
       }
       if (
         context &&
-        (context.isBombKnockback === true || context.fromCard === true || context.isReminder === true)
+        (context.isBombKnockback === true ||
+          context.fromCard === true ||
+          context.fromPill === true ||
+          context.isReminder === true)
       ) {
         return {
           drop: null,

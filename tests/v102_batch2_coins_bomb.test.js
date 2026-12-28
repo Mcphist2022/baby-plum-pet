@@ -636,9 +636,13 @@ test('Batch2.5-2: 全部 15 个 v102/sfx 槽位（含原版炸弹爆炸音 0/1 �
     'card_flip_dark',
     'card_holy',
     'card_unholy',
+    'pill_drop',
+    'thumbs_up_amplified',
+    'thumbs_down_amplified',
+    'fart_mega',
   ];
 
-  // 1. 清单 + 主进程 V102_SFX_SLOTS + 默认增益表全部 15 项零遗漏
+  // 1. 清单 + 主进程 V102_SFX_SLOTS + 默认增益表全部 19 项零遗漏
   const manifestSlots = isaacManifest.V102_SFX_ASSET_MAPPINGS.map((m) => m.slot);
   assert.deepEqual(manifestSlots, expected15);
   assert.deepEqual(Array.from(mainExports.V102_SFX_SLOTS), expected15);
@@ -720,7 +724,7 @@ test('Batch2.5-2: 全部 15 个 v102/sfx 槽位（含原版炸弹爆炸音 0/1 �
   }
 });
 
-test('Batch2.5-3: F6/F7/F8 + Shift+F6/Shift+F7 隔离调试热键绑定、通道定义与超级即爆炸弹全生命周期回归', () => {
+test('Batch2.5-3: F6/F7/F8 + Shift+F6/F7/F8 + Alt+F8 隔离调试热键绑定、通道定义与超级即爆炸弹全生命周期回归', () => {
   assert.deepEqual(
     mainExports.DEV_TRIGGER_BINDINGS.map((b) => ({ accelerator: b.accelerator, kind: b.kind })),
     [
@@ -729,6 +733,8 @@ test('Batch2.5-3: F6/F7/F8 + Shift+F6/Shift+F7 隔离调试热键绑定、通道
       { accelerator: 'F8', kind: 'mega_troll_bomb' },
       { accelerator: 'Shift+F6', kind: 'tarot_card_upright' },
       { accelerator: 'Shift+F7', kind: 'tarot_card_reverse' },
+      { accelerator: 'Shift+F8', kind: 'reminder_hourly' },
+      { accelerator: 'Alt+F8', kind: 'reminder_sedentary' },
     ]
   );
   assert.equal(mainExports.CHANNELS.DEV_TRIGGER, 'baby-plum:dev-trigger');

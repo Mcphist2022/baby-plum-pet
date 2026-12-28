@@ -1383,6 +1383,19 @@
     }
 
     /**
+     * 塔罗牌「XIII-死神」衍生原版 Death 哭脸亡语演出（携带 fromCard: true，绝不触发任何二次掉落）。
+     * 处于拖拽、溜溜笛饶恕、隐藏/死亡或退出态时安全跳过，不卡死状态机。
+     */
+    triggerCardDeath(timestamp = this._now()) {
+      if (this._quitting || !this.isPetInteractive() || !this._petVisible) return false;
+      if (this._state === 'dragging' || this._state === 'spared' || this._state === 'hidden') return false;
+      const ts = Number.isFinite(timestamp) ? timestamp : this._now();
+      this._clearSkillRuntime();
+      this._startDefeated(ts, { fromCard: true });
+      return true;
+    }
+
+    /**
      * 塔罗牌衍生微表情演出（仅改变视觉表现，不发射 pet:idle_action、绝不触发动作掉落）。
      */
     triggerCardExpression(actionId, durationMs = 2000) {
@@ -1451,7 +1464,8 @@
       this._transition('spared', timestamp);
     }
 
-    _startDefeated(timestamp) {
+    _startDefeated(timestamp, overrides = null) {
+      const fromCard = Boolean(overrides && overrides.fromCard === true);
       const durationTicks = this._getAnimDurationTicks('Death');
       const burstFrame = this._getTriggerFrame('Death', 1, 10);
       const explodeFrame = this._getTriggerFrame('Death', 0, 51);
@@ -1463,6 +1477,7 @@
       this._skillRuntime = {
         kind: 'hidden',
         subPhase: 'dying', // 'dying' -> 'respawning' -> 'reviving'
+        fromCard,
         durationTicks,
         burstFrame,
         explodeFrame,
@@ -1482,7 +1497,7 @@
       };
 
       this._setAnimation('Death', 0);
-      this._transition('hidden', timestamp);
+      this._transition('hidden', timestamp, fromCard ? { fromCard: true } : null);
     }
 
     // ======================== 弹幕、血泊与烟雾发射 ========================

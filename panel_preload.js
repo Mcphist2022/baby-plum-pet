@@ -39,6 +39,7 @@ const PANEL_CHANNELS = Object.freeze({
   BASEMENT_CLOSE_DICE: 'baby-plum:basement-close-dice',
   BASEMENT_QUERY_COLLECTION: 'baby-plum:basement-query-collection',
   GET_POCKET_CATALOG: 'baby-plum:get-pocket-catalog',
+  POCKET_COLLECT_PILL: 'baby-plum:pocket-collect-pill',
   UPDATE_GET_STATE: 'baby-plum:update-get-state',
   UPDATE_CHECK: 'baby-plum:update-check',
   UPDATE_ACTION: 'baby-plum:update-action',
@@ -220,6 +221,32 @@ const babyPlumPanelApi = Object.freeze({
 
   getPocketCatalog() {
     return ipcRenderer.invoke(PANEL_CHANNELS.GET_POCKET_CATALOG);
+  },
+
+  collectPocketPill(payload) {
+    if (!payload || typeof payload !== 'object') {
+      return Promise.resolve({ ok: false, reason: 'invalid_payload' });
+    }
+    const colorId = Number(payload.colorId);
+    const effectId = Number(payload.effectId);
+    if (!Number.isSafeInteger(colorId) || colorId < 1 || colorId > 15) {
+      return Promise.resolve({ ok: false, reason: 'invalid_color_id' });
+    }
+    if (!Number.isSafeInteger(effectId) || effectId < 0 || effectId > 49) {
+      return Promise.resolve({ ok: false, reason: 'invalid_effect_id' });
+    }
+    const safeReward = {};
+    if (payload.reward && typeof payload.reward === 'object') {
+      for (const k of ['coins', 'keys', 'dailyLuck', 'vitality', 'fullness', 'mood', 'xp']) {
+        const v = Number(payload.reward[k]);
+        if (Number.isFinite(v) && v > 0) safeReward[k] = Math.floor(v);
+      }
+    }
+    return ipcRenderer.invoke(PANEL_CHANNELS.POCKET_COLLECT_PILL, {
+      colorId,
+      effectId,
+      reward: safeReward,
+    });
   },
 
   getUpdateState() {
