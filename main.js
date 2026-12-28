@@ -80,6 +80,7 @@ const economyCore = require('./src/core/economy.js');
 const itemCatalogCore = require('./src/core/item_catalog.js');
 const pocketCatalogCore = require('./src/core/pocket_catalog.js');
 const cardEffectsCore = require('./src/core/card_effects.js');
+const pillEffectsCore = require('./src/core/pill_effects.js');
 const basementCore = require('./src/core/basement.js');
 const {
   AgentQuotaService,
@@ -1213,10 +1214,16 @@ function applyCardSafeRewardToEconomy(economy, reward, nowMs, ecoCfg) {
   }
 
   const dailyLuck = clampInt(reward.dailyLuck, 2);
-  if (dailyLuck > 0) {
+  const rawLuckDelta = Number(reward.dailyLuckDelta);
+  const signedLuckDelta =
+    Number.isFinite(rawLuckDelta) && rawLuckDelta !== 0
+      ? Math.max(-2, Math.min(2, Math.trunc(rawLuckDelta)))
+      : 0;
+  const totalLuckShift = dailyLuck + signedLuckDelta;
+  if (totalLuckShift !== 0) {
     const today = economyCore.getLocalDateKey(nowMs);
     const before = nextEco.daily_luck;
-    const after = Math.min(economyCore.MAX_DAILY_LUCK || 10, before + dailyLuck);
+    const after = Math.max(0, Math.min(economyCore.MAX_DAILY_LUCK || 10, before + totalLuckShift));
     deltaDailyLuck = after - before;
     nextEco = economyCore.sanitizeEconomyState(
       Object.assign({}, nextEco, {
@@ -4711,10 +4718,14 @@ function hidePanelWindow(reason = 'panel-hide') {
 // ======================== 原生右键菜单（兼容保留）与动态系统托盘 ========================
 
 function sendContextAction(action, value) {
-  if ((action === 'flute:collapse' || action === 'quit') && devCardShowcaseController.isRunning()) {
-    devCardShowcaseController.stop(action === 'quit' ? 'window_quit' : 'flute_collapse', {
-      notifyRenderer: false,
-    });
+  if (action === 'flute:collapse' || action === 'quit') {
+    const stopReason = action === 'quit' ? 'window_quit' : 'flute_collapse';
+    if (devCardShowcaseController.isRunning()) {
+      devCardShowcaseController.stop(stopReason, { notifyRenderer: false });
+    }
+    if (devPillShowcaseController.isRunning()) {
+      devPillShowcaseController.stop(stopReason, { notifyRenderer: false });
+    }
   }
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send(CHANNELS.CONTEXT_MENU_ACTION, {
@@ -6187,6 +6198,9 @@ function createDevCardShowcaseController() {
     if (active) {
       stop('restarted', { notifyRenderer: false, log: () => {} });
     }
+    if (typeof devPillShowcaseController !== 'undefined' && devPillShowcaseController && devPillShowcaseController.isRunning()) {
+      devPillShowcaseController.stop('switched_to_card_showcase', { notifyRenderer: false, log: () => {} });
+    }
 
     clearTimerFn = clearTimer;
     activeTargetWindow = initialWin;
@@ -6292,13 +6306,626 @@ function createDevCardShowcaseController() {
 
 const devCardShowcaseController = createDevCardShowcaseController();
 
+const DEV_PILL_SHOWCASE_DEFAULT_INTERVAL_MS = 5000;
+const DEV_PILL_SHOWCASE_MIN_INTERVAL_MS = 1000;
+const DEV_PILL_SHOWCASE_MAX_INTERVAL_MS = 30000;
+const DEV_PILL_SHOWCASE_TOTAL = pillEffectsCore.TOTAL_PILL_EFFECT_COUNT;
+
+function parseDevHorseFlag(rawHorse) {
+  if (rawHorse === undefined || rawHorse === null) {
+    return { ok: true, isHorse: false };
+  }
+  if (typeof rawHorse === 'boolean') {
+    return { ok: true, isHorse: rawHorse };
+  }
+  const s = String(rawHorse).trim().toLowerCase();
+  if (s === '' || s === '0' || s === 'false') {
+    return { ok: true, isHorse: false };
+  }
+  if (s === '1' || s === 'true') {
+    return { ok: true, isHorse: true };
+  }
+  return { ok: false, isHorse: false };
+}
+
+/**
+ * 开发态单颗药丸定向触发口（严格双保险门控：仅 !app.isPackaged && BABY_PLUM_ENABLE_DEV_TRIGGERS=1 放行）：
+ *   GET /dev/trigger?type=pill&pillId=0&horse=0
+ */
+function dispatchDevPillTrigger(rawPillId, options = null) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const logFn = typeof opts.log === 'function' ? opts.log : console.log;
+  const source = typeof opts.source === 'string' && opts.source ? opts.source : 'http';
+  const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+
+  if (!isDevTriggersAllowed(opts)) {
+    const res = {
+      ok: false,
+      dispatched: false,
+      blocked: true,
+      type: 'pill',
+      reason: 'dev_triggers_disabled',
+      source,
+      statusCode: 403,
+      timestamp: nowMs,
+    };
+    logFn(`[dev-trigger] pill (${source}) BLOCKED: ${JSON.stringify(res)}`);
+    return res;
+  }
+
+  const rawStr = rawPillId === undefined || rawPillId === null ? '' : String(rawPillId).trim();
+  const pillId = rawStr === '' ? NaN : Number(rawStr);
+  if (
+    !Number.isSafeInteger(pillId) ||
+    pillId < pillEffectsCore.PILL_EFFECT_MIN_ID ||
+    pillId > pillEffectsCore.PILL_EFFECT_MAX_ID
+  ) {
+    const res = {
+      ok: false,
+      dispatched: false,
+      blocked: false,
+      type: 'pill',
+      pillId: rawPillId,
+      reason: 'invalid_pill_id',
+      source,
+      statusCode: 400,
+      timestamp: nowMs,
+    };
+    logFn(`[dev-trigger] pill (${source}) INVALID: ${JSON.stringify(res)}`);
+    return res;
+  }
+
+  const horseParsed = parseDevHorseFlag(opts.horse);
+  if (!horseParsed.ok) {
+    const res = {
+      ok: false,
+      dispatched: false,
+      blocked: false,
+      type: 'pill',
+      pillId,
+      horse: opts.horse,
+      reason: 'invalid_horse_flag',
+      source,
+      statusCode: 400,
+      timestamp: nowMs,
+    };
+    logFn(`[dev-trigger] pill (${source}) INVALID_HORSE: ${JSON.stringify(res)}`);
+    return res;
+  }
+  const isHorse = horseParsed.isHorse;
+
+  const targetWindow = 'mainWindow' in opts ? opts.mainWindow : mainWindow;
+  const quitting = 'isQuitting' in opts ? Boolean(opts.isQuitting) : isQuitting;
+  const spared =
+    typeof opts.isSpared === 'function'
+      ? Boolean(opts.isSpared())
+      : 'spared' in opts
+        ? Boolean(opts.spared)
+        : Boolean(isTraySpared || (latestPanelState && (latestPanelState.spared || latestPanelState.fluteVisible)));
+
+  if (quitting || !targetWindow || (typeof targetWindow.isDestroyed === 'function' && targetWindow.isDestroyed())) {
+    const res = {
+      ok: false,
+      dispatched: false,
+      blocked: true,
+      type: 'pill',
+      pillId,
+      isHorse,
+      reason: 'window_unavailable',
+      source,
+      timestamp: nowMs,
+    };
+    logFn(`[dev-trigger] pill:${pillId} (${source}) BLOCKED: ${JSON.stringify(res)}`);
+    return res;
+  }
+
+  if (spared) {
+    const res = {
+      ok: false,
+      dispatched: false,
+      blocked: true,
+      type: 'pill',
+      pillId,
+      isHorse,
+      reason: 'spared',
+      source,
+      timestamp: nowMs,
+    };
+    logFn(`[dev-trigger] pill:${pillId} (${source}) BLOCKED: ${JSON.stringify(res)}`);
+    return res;
+  }
+
+  const colorId = isHorse ? pillEffectsCore.HORSE_PILL_COLOR_ID : (pillId % 13) + 1;
+  const displayName = pillEffectsCore.getPillDisplayName(pillId) || `pill#${pillId}`;
+  const progressLabel = isHorse ? `[大] pillId=${pillId}` : '';
+
+  targetWindow.webContents.send(CHANNELS.DEV_TRIGGER, {
+    kind: 'pill_direct',
+    pillId,
+    isHorse,
+    horse: isHorse ? 1 : 0,
+    colorId,
+    displayName,
+    progressLabel,
+    source,
+    timestamp: nowMs,
+  });
+
+  const okRes = {
+    ok: true,
+    dispatched: true,
+    blocked: false,
+    type: 'pill',
+    pillId,
+    isHorse,
+    horse: isHorse ? 1 : 0,
+    colorId,
+    displayName,
+    channel: CHANNELS.DEV_TRIGGER,
+    reason: 'dispatched',
+    source,
+    timestamp: nowMs,
+  };
+  logFn(`[dev-trigger] pill:${pillId}${isHorse ? '[大]' : ''} ${displayName} (${source}) OK`);
+  return okRes;
+}
+
+/**
+ * 开发态「每 5 秒自动巡演 50 种药丸（含大药丸版）」控制器（严格双保险门控：仅 !app.isPackaged && BABY_PLUM_ENABLE_DEV_TRIGGERS=1 允许）。
+ * 支持 intervalMs(1000..30000)、start(0..49)、horse(0|1)、切项清场、横幅+终端双标号、自动完结与统一 showcase_stop。
+ */
+function createDevPillShowcaseController(deps = null) {
+  const controllerDeps = deps && typeof deps === 'object' ? deps : {};
+  let active = false;
+  let timer = null;
+  let runId = 0;
+  let currentPillId = 0;
+  let currentIsHorse = false;
+  let currentIntervalMs = DEV_PILL_SHOWCASE_DEFAULT_INTERVAL_MS;
+  let clearTimerFn = clearTimeout;
+  let activeTargetWindow = null;
+
+  function clearScheduledTimer() {
+    if (timer !== null) {
+      try {
+        clearTimerFn(timer);
+      } catch (_err) {
+        /* 静默清理定时器 */
+      }
+      timer = null;
+    }
+  }
+
+  function isRunning() {
+    return active;
+  }
+
+  function getStatus() {
+    return {
+      active,
+      currentPillId,
+      isHorse: currentIsHorse,
+      intervalMs: currentIntervalMs,
+      totalSteps: DEV_PILL_SHOWCASE_TOTAL,
+    };
+  }
+
+  function stop(reason = 'http_stop', options = null) {
+    const opts = options && typeof options === 'object' ? options : {};
+    const logFn = typeof opts.log === 'function' ? opts.log : console.log;
+    const source = typeof opts.source === 'string' && opts.source ? opts.source : 'http';
+    const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+
+    if (opts.checkGate && !isDevTriggersAllowed(opts)) {
+      const blockedRes = {
+        ok: false,
+        stopped: false,
+        blocked: true,
+        type: 'showcase_stop',
+        reason: 'dev_triggers_disabled',
+        source,
+        statusCode: 403,
+        timestamp: nowMs,
+      };
+      logFn(`[dev-pill-showcase] stop (${source}) BLOCKED: ${JSON.stringify(blockedRes)}`);
+      return blockedRes;
+    }
+
+    const wasRunning = active;
+    const stoppedAtPillId = currentPillId;
+    runId += 1;
+    active = false;
+    clearScheduledTimer();
+
+    const targetWindow = 'mainWindow' in opts ? opts.mainWindow : activeTargetWindow || mainWindow;
+    activeTargetWindow = null;
+
+    if (
+      opts.notifyRenderer !== false &&
+      targetWindow &&
+      !(typeof targetWindow.isDestroyed === 'function' && targetWindow.isDestroyed()) &&
+      targetWindow.webContents &&
+      typeof targetWindow.webContents.send === 'function'
+    ) {
+      try {
+        targetWindow.webContents.send(CHANNELS.DEV_TRIGGER, {
+          kind: 'showcase_stop',
+          reason,
+          source,
+          timestamp: nowMs,
+        });
+      } catch (_err) {
+        /* 窗口关闭时静默忽略 */
+      }
+    }
+
+    const res = {
+      ok: true,
+      stopped: true,
+      blocked: false,
+      wasRunning,
+      stoppedAtPillId,
+      type: 'showcase_stop',
+      reason,
+      source,
+      timestamp: nowMs,
+    };
+    logFn(
+      `[dev-pill-showcase] stopped (reason=${reason}, wasRunning=${wasRunning}, stoppedAtPillId=${stoppedAtPillId})`
+    );
+    return res;
+  }
+
+  function start(rawParams = null, options = null) {
+    const params = rawParams && typeof rawParams === 'object' ? rawParams : {};
+    const opts = options && typeof options === 'object' ? options : {};
+    const logFn = typeof opts.log === 'function' ? opts.log : console.log;
+    const source = typeof opts.source === 'string' && opts.source ? opts.source : 'http';
+    const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+    const setTimer = typeof opts.setTimeoutFn === 'function' ? opts.setTimeoutFn : setTimeout;
+    const clearTimer = typeof opts.clearTimeoutFn === 'function' ? opts.clearTimeoutFn : clearTimeout;
+
+    if (!isDevTriggersAllowed(opts)) {
+      const blockedRes = {
+        ok: false,
+        started: false,
+        blocked: true,
+        type: 'pill_showcase',
+        reason: 'dev_triggers_disabled',
+        source,
+        statusCode: 403,
+        timestamp: nowMs,
+      };
+      logFn(`[dev-pill-showcase] start (${source}) BLOCKED: ${JSON.stringify(blockedRes)}`);
+      return blockedRes;
+    }
+
+    const rawInterval = params.intervalMs;
+    let intervalMs = DEV_PILL_SHOWCASE_DEFAULT_INTERVAL_MS;
+    if (rawInterval !== undefined && rawInterval !== null && String(rawInterval).trim() !== '') {
+      const parsedInterval = Number(rawInterval);
+      if (
+        !Number.isSafeInteger(parsedInterval) ||
+        parsedInterval < DEV_PILL_SHOWCASE_MIN_INTERVAL_MS ||
+        parsedInterval > DEV_PILL_SHOWCASE_MAX_INTERVAL_MS
+      ) {
+        const invalidRes = {
+          ok: false,
+          started: false,
+          blocked: false,
+          type: 'pill_showcase',
+          intervalMs: rawInterval,
+          reason: 'invalid_interval_ms',
+          source,
+          statusCode: 400,
+          timestamp: nowMs,
+        };
+        logFn(`[dev-pill-showcase] start (${source}) INVALID: ${JSON.stringify(invalidRes)}`);
+        return invalidRes;
+      }
+      intervalMs = parsedInterval;
+    }
+
+    const rawStart = params.start;
+    let startPillId = pillEffectsCore.PILL_EFFECT_MIN_ID;
+    if (rawStart !== undefined && rawStart !== null && String(rawStart).trim() !== '') {
+      const parsedStart = Number(rawStart);
+      if (
+        !Number.isSafeInteger(parsedStart) ||
+        parsedStart < pillEffectsCore.PILL_EFFECT_MIN_ID ||
+        parsedStart > pillEffectsCore.PILL_EFFECT_MAX_ID
+      ) {
+        const invalidRes = {
+          ok: false,
+          started: false,
+          blocked: false,
+          type: 'pill_showcase',
+          start: rawStart,
+          reason: 'invalid_start_index',
+          source,
+          statusCode: 400,
+          timestamp: nowMs,
+        };
+        logFn(`[dev-pill-showcase] start (${source}) INVALID: ${JSON.stringify(invalidRes)}`);
+        return invalidRes;
+      }
+      startPillId = parsedStart;
+    }
+
+    const horseParsed = parseDevHorseFlag(params.horse);
+    if (!horseParsed.ok) {
+      const invalidRes = {
+        ok: false,
+        started: false,
+        blocked: false,
+        type: 'pill_showcase',
+        horse: params.horse,
+        reason: 'invalid_horse_flag',
+        source,
+        statusCode: 400,
+        timestamp: nowMs,
+      };
+      logFn(`[dev-pill-showcase] start (${source}) INVALID_HORSE: ${JSON.stringify(invalidRes)}`);
+      return invalidRes;
+    }
+    const isHorse = horseParsed.isHorse;
+
+    const getTargetWindow = () => ('mainWindow' in opts ? opts.mainWindow : mainWindow);
+    const getIsQuitting = () => ('isQuitting' in opts ? Boolean(opts.isQuitting) : isQuitting);
+    const getIsSpared = () =>
+      typeof opts.isSpared === 'function'
+        ? Boolean(opts.isSpared())
+        : 'spared' in opts
+          ? Boolean(opts.spared)
+          : Boolean(isTraySpared || (latestPanelState && (latestPanelState.spared || latestPanelState.fluteVisible)));
+
+    const initialWin = getTargetWindow();
+    if (
+      getIsQuitting() ||
+      !initialWin ||
+      (typeof initialWin.isDestroyed === 'function' && initialWin.isDestroyed())
+    ) {
+      const res = {
+        ok: false,
+        started: false,
+        blocked: true,
+        type: 'pill_showcase',
+        reason: 'window_unavailable',
+        source,
+        timestamp: nowMs,
+      };
+      logFn(`[dev-pill-showcase] start (${source}) BLOCKED: ${JSON.stringify(res)}`);
+      return res;
+    }
+
+    if (getIsSpared()) {
+      const res = {
+        ok: false,
+        started: false,
+        blocked: true,
+        type: 'pill_showcase',
+        reason: 'spared',
+        source,
+        timestamp: nowMs,
+      };
+      logFn(`[dev-pill-showcase] start (${source}) BLOCKED: ${JSON.stringify(res)}`);
+      return res;
+    }
+
+    if (active) {
+      stop('restarted', { notifyRenderer: false, log: () => {} });
+    }
+    const siblingCardCtrl = controllerDeps.cardShowcaseController || devCardShowcaseController;
+    if (siblingCardCtrl && typeof siblingCardCtrl.isRunning === 'function' && siblingCardCtrl.isRunning()) {
+      siblingCardCtrl.stop('switched_to_pill_showcase', { notifyRenderer: false, log: () => {} });
+    }
+
+    clearTimerFn = clearTimer;
+    activeTargetWindow = initialWin;
+    runId += 1;
+    const myRunId = runId;
+    active = true;
+    currentIntervalMs = intervalMs;
+    currentPillId = startPillId;
+    currentIsHorse = isHorse;
+
+    const dispatchStep = (pillId) => {
+      const win = getTargetWindow();
+      if (
+        !active ||
+        runId !== myRunId ||
+        getIsQuitting() ||
+        !win ||
+        (typeof win.isDestroyed === 'function' && win.isDestroyed())
+      ) {
+        stop('window_unavailable', { notifyRenderer: false, log: logFn });
+        return null;
+      }
+      if (getIsSpared()) {
+        stop('spared', { notifyRenderer: false, log: logFn });
+        return null;
+      }
+
+      const stepNumber = pillId + 1;
+      const stepStr = String(stepNumber).padStart(2, '0');
+      const progressTag = isHorse
+        ? `[${stepStr}/${DEV_PILL_SHOWCASE_TOTAL}][大]`
+        : `[${stepStr}/${DEV_PILL_SHOWCASE_TOTAL}]`;
+      const bannerProgressLabel = `${progressTag} pillId=${pillId}`;
+      const displayName = pillEffectsCore.getPillDisplayName(pillId) || `pill#${pillId}`;
+      const colorId = isHorse ? pillEffectsCore.HORSE_PILL_COLOR_ID : (pillId % 13) + 1;
+      const stepNow = Date.now();
+      currentPillId = pillId;
+
+      win.webContents.send(CHANNELS.DEV_TRIGGER, {
+        kind: 'pill_showcase_step',
+        pillId,
+        isHorse,
+        horse: isHorse ? 1 : 0,
+        colorId,
+        stepIndex: stepNumber,
+        totalSteps: DEV_PILL_SHOWCASE_TOTAL,
+        progressLabel: bannerProgressLabel,
+        displayName,
+        intervalMs,
+        source,
+        timestamp: stepNow,
+      });
+      logFn(`[dev-pill-showcase] ${progressTag} pillId=${pillId} ${displayName}`);
+
+      if (pillId >= pillEffectsCore.PILL_EFFECT_MAX_ID) {
+        active = false;
+        clearScheduledTimer();
+        logFn(`[dev-pill-showcase] completed (${DEV_PILL_SHOWCASE_TOTAL}/${DEV_PILL_SHOWCASE_TOTAL})`);
+      } else {
+        clearScheduledTimer();
+        timer = setTimer(() => {
+          timer = null;
+          if (!active || runId !== myRunId) return;
+          dispatchStep(pillId + 1);
+        }, intervalMs);
+      }
+
+      return { pillId, isHorse, colorId, displayName, progressLabel: bannerProgressLabel, stepIndex: stepNumber };
+    };
+
+    const first = dispatchStep(startPillId);
+    if (!first) {
+      return {
+        ok: false,
+        started: false,
+        blocked: true,
+        type: 'pill_showcase',
+        reason: 'dispatch_aborted',
+        source,
+        timestamp: nowMs,
+      };
+    }
+
+    return {
+      ok: true,
+      started: true,
+      blocked: false,
+      type: 'pill_showcase',
+      start: startPillId,
+      horse: isHorse ? 1 : 0,
+      isHorse,
+      intervalMs,
+      totalSteps: DEV_PILL_SHOWCASE_TOTAL,
+      currentStep: first.stepIndex,
+      currentPillId: first.pillId,
+      displayName: first.displayName,
+      progressLabel: first.progressLabel,
+      channel: CHANNELS.DEV_TRIGGER,
+      source,
+      timestamp: nowMs,
+    };
+  }
+
+  return {
+    start,
+    stop,
+    isRunning,
+    getStatus,
+  };
+}
+
+const devPillShowcaseController = createDevPillShowcaseController();
+
 function dispatchDevCardShowcaseTrigger(params = null, options = null) {
   return devCardShowcaseController.start(params, options);
 }
 
+function dispatchDevPillShowcaseTrigger(params = null, options = null) {
+  return devPillShowcaseController.start(params, options);
+}
+
+/**
+ * 统一叫停当前正在运行的卡牌巡演或药丸巡演，清空全部定时器并通知渲染端同时执行
+ * resetTransientCardEffects() + resetTransientPillEffects()。
+ */
+function dispatchDevShowcaseStop(options = null, controllers = null) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const logFn = typeof opts.log === 'function' ? opts.log : console.log;
+  const source = typeof opts.source === 'string' && opts.source ? opts.source : 'http';
+  const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+
+  if (opts.checkGate !== false && !isDevTriggersAllowed(opts)) {
+    const blockedRes = {
+      ok: false,
+      stopped: false,
+      blocked: true,
+      type: 'showcase_stop',
+      reason: 'dev_triggers_disabled',
+      source,
+      statusCode: 403,
+      timestamp: nowMs,
+    };
+    logFn(`[dev-showcase] unified stop (${source}) BLOCKED: ${JSON.stringify(blockedRes)}`);
+    return blockedRes;
+  }
+
+  const cardCtrl =
+    controllers && controllers.cardController ? controllers.cardController : devCardShowcaseController;
+  const pillCtrl =
+    controllers && controllers.pillController ? controllers.pillController : devPillShowcaseController;
+
+  const cardWasRunning = Boolean(cardCtrl && typeof cardCtrl.isRunning === 'function' && cardCtrl.isRunning());
+  const pillWasRunning = Boolean(pillCtrl && typeof pillCtrl.isRunning === 'function' && pillCtrl.isRunning());
+
+  const cardStopRes = cardCtrl
+    ? cardCtrl.stop('http_stop', Object.assign({}, opts, { checkGate: false, notifyRenderer: false }))
+    : null;
+  const pillStopRes = pillCtrl
+    ? pillCtrl.stop('http_stop', Object.assign({}, opts, { checkGate: false, notifyRenderer: false }))
+    : null;
+
+  const targetWindow = 'mainWindow' in opts ? opts.mainWindow : mainWindow;
+  const stopKind = cardWasRunning && !pillWasRunning ? 'card_showcase_stop' : 'showcase_stop';
+  if (
+    opts.notifyRenderer !== false &&
+    targetWindow &&
+    !(typeof targetWindow.isDestroyed === 'function' && targetWindow.isDestroyed()) &&
+    targetWindow.webContents &&
+    typeof targetWindow.webContents.send === 'function'
+  ) {
+    try {
+      targetWindow.webContents.send(CHANNELS.DEV_TRIGGER, {
+        kind: stopKind,
+        unifiedStop: true,
+        reason: 'http_stop',
+        source,
+        timestamp: nowMs,
+      });
+    } catch (_err) {
+      /* 窗口关闭时静默忽略 */
+    }
+  }
+
+  return {
+    ok: true,
+    stopped: true,
+    blocked: false,
+    wasRunning: cardWasRunning || pillWasRunning,
+    stoppedCard: cardWasRunning,
+    stoppedPill: pillWasRunning,
+    stoppedAtStep: cardStopRes && Number.isFinite(cardStopRes.stoppedAtStep) ? cardStopRes.stoppedAtStep : 0,
+    stoppedAtPillId: pillStopRes && Number.isFinite(pillStopRes.stoppedAtPillId) ? pillStopRes.stoppedAtPillId : 0,
+    type: 'showcase_stop',
+    reason: 'http_stop',
+    source,
+    timestamp: nowMs,
+  };
+}
+
 function dispatchDevCardShowcaseStop(options = null) {
-  return devCardShowcaseController.stop(
-    'http_stop',
+  return dispatchDevShowcaseStop(
+    Object.assign({ checkGate: true }, options && typeof options === 'object' ? options : null)
+  );
+}
+
+function dispatchDevPillShowcaseStop(options = null) {
+  return dispatchDevShowcaseStop(
     Object.assign({ checkGate: true }, options && typeof options === 'object' ? options : null)
   );
 }
@@ -6314,6 +6941,11 @@ function createDevTriggerHttpServer(deps = null) {
       ? opts.dispatchCard
       : (cardId, extra) =>
           dispatchDevCardTrigger(cardId, Object.assign({ source: 'http' }, opts, extra || null));
+  const dispatchPillFn =
+    typeof opts.dispatchPill === 'function'
+      ? opts.dispatchPill
+      : (pillId, extra) =>
+          dispatchDevPillTrigger(pillId, Object.assign({ source: 'http' }, opts, extra || null));
   const dispatchSpecialDropFn =
     typeof opts.dispatchSpecialDrop === 'function'
       ? opts.dispatchSpecialDrop
@@ -6323,14 +6955,35 @@ function createDevTriggerHttpServer(deps = null) {
       ? opts.dispatchChest
       : (kind) => dispatchDevChestTrigger(kind, Object.assign({ source: 'http' }, opts));
   const showcaseController = opts.showcaseController || devCardShowcaseController;
+  const pillShowcaseController = opts.pillShowcaseController || devPillShowcaseController;
   const dispatchCardShowcaseFn =
     typeof opts.dispatchCardShowcase === 'function'
       ? opts.dispatchCardShowcase
-      : (params) => showcaseController.start(params, Object.assign({ source: 'http' }, opts));
-  const dispatchCardShowcaseStopFn =
-    typeof opts.dispatchCardShowcaseStop === 'function'
-      ? opts.dispatchCardShowcaseStop
-      : () => showcaseController.stop('http_stop', Object.assign({ source: 'http', checkGate: true }, opts));
+      : (params) => {
+          if (pillShowcaseController && pillShowcaseController.isRunning()) {
+            pillShowcaseController.stop('switched_to_card_showcase', { notifyRenderer: false, log: () => {} });
+          }
+          return showcaseController.start(params, Object.assign({ source: 'http' }, opts));
+        };
+  const dispatchPillShowcaseFn =
+    typeof opts.dispatchPillShowcase === 'function'
+      ? opts.dispatchPillShowcase
+      : (params) => {
+          if (showcaseController && showcaseController.isRunning()) {
+            showcaseController.stop('switched_to_pill_showcase', { notifyRenderer: false, log: () => {} });
+          }
+          return pillShowcaseController.start(params, Object.assign({ source: 'http' }, opts));
+        };
+  const dispatchShowcaseStopFn =
+    typeof opts.dispatchShowcaseStop === 'function'
+      ? opts.dispatchShowcaseStop
+      : typeof opts.dispatchCardShowcaseStop === 'function'
+        ? opts.dispatchCardShowcaseStop
+        : () =>
+            dispatchDevShowcaseStop(Object.assign({ source: 'http', checkGate: true }, opts), {
+              cardController: showcaseController,
+              pillController: pillShowcaseController,
+            });
 
   return http.createServer((req, res) => {
     const sendJson = (statusCode, body) => {
@@ -6371,6 +7024,10 @@ function createDevTriggerHttpServer(deps = null) {
       const cardId = parsedUrl.searchParams.get('cardId');
       const reversed = parsedUrl.searchParams.get('reversed');
       result = dispatchCardFn(cardId, { reversed });
+    } else if (type === 'pill') {
+      const pillId = parsedUrl.searchParams.get('pillId');
+      const horse = parsedUrl.searchParams.get('horse');
+      result = dispatchPillFn(pillId, { horse });
     } else if (type === 'special_drop') {
       const kind = parsedUrl.searchParams.get('kind');
       result = dispatchSpecialDropFn(kind);
@@ -6381,8 +7038,13 @@ function createDevTriggerHttpServer(deps = null) {
       const intervalMs = parsedUrl.searchParams.get('intervalMs');
       const start = parsedUrl.searchParams.get('start');
       result = dispatchCardShowcaseFn({ intervalMs, start });
+    } else if (type === 'pill_showcase') {
+      const intervalMs = parsedUrl.searchParams.get('intervalMs');
+      const start = parsedUrl.searchParams.get('start');
+      const horse = parsedUrl.searchParams.get('horse');
+      result = dispatchPillShowcaseFn({ intervalMs, start, horse });
     } else if (type === 'showcase_stop') {
-      result = dispatchCardShowcaseStopFn();
+      result = dispatchShowcaseStopFn();
     } else {
       result = dispatchFn(type);
     }
@@ -6441,6 +7103,9 @@ function startDevTriggerHttpServer(deps = null) {
 function stopDevTriggerHttpServer() {
   if (devCardShowcaseController.isRunning()) {
     devCardShowcaseController.stop('window_quit', { notifyRenderer: false });
+  }
+  if (devPillShowcaseController.isRunning()) {
+    devPillShowcaseController.stop('window_quit', { notifyRenderer: false });
   }
   if (!devTriggerHttpServer) return;
   const server = devTriggerHttpServer;
@@ -7317,14 +7982,23 @@ module.exports = {
   dispatchDevReminderTrigger,
   resolveDevTarotCardId,
   dispatchDevCardTrigger,
+  dispatchDevPillTrigger,
   dispatchDevSpecialDropTrigger,
   dispatchDevChestTrigger,
   createDevCardShowcaseController,
+  createDevPillShowcaseController,
   dispatchDevCardShowcaseTrigger,
   dispatchDevCardShowcaseStop,
+  dispatchDevPillShowcaseTrigger,
+  dispatchDevPillShowcaseStop,
+  dispatchDevShowcaseStop,
   DEV_CARD_SHOWCASE_DEFAULT_INTERVAL_MS,
   DEV_CARD_SHOWCASE_MIN_INTERVAL_MS,
   DEV_CARD_SHOWCASE_MAX_INTERVAL_MS,
+  DEV_PILL_SHOWCASE_DEFAULT_INTERVAL_MS,
+  DEV_PILL_SHOWCASE_MIN_INTERVAL_MS,
+  DEV_PILL_SHOWCASE_MAX_INTERVAL_MS,
+  DEV_PILL_SHOWCASE_TOTAL,
   createDevTriggerHttpServer,
   startDevTriggerHttpServer,
   stopDevTriggerHttpServer,

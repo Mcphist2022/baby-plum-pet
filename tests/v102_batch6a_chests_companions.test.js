@@ -186,32 +186,32 @@ test('Batch6A-1: 原版箱子与药丸资产清单核验（68 核心 + 77 扩展
   assert.equal(serialized.includes('undefined_teleport'), false, 'must NEVER include Rep+ undefined_teleport.wav');
 });
 
-test('Batch6A-2: 互斥掉落轮盘原项 100% 保持原值、3%/1% 箱子仅从兜底区间扣 4%、喂食维持 50:50 及防套娃', () => {
-  // 1. 招式轮盘（slam/spin/bounce）：原有 3%+5%+5%+5%+10%=28% 保持绝对不变，箱子 3%+1%=4% 仅从原 72% 兜底扣至 68%
+test('Batch6A-2: 互斥掉落轮盘 Batch 6B 调优（金/幸运/炸弹不变，卡牌/药丸/普通箱/金箱 10%，全从兜底扣）及喂食 50:50 与防套娃', () => {
+  // 1. 招式轮盘（slam/spin/bounce）：3%+5%+10%+10%+10%+10%+10%=58%，兜底 42%，总和严格 100%
   const skillDist = v102Drops.computeWheelDistribution('slam', 0);
   assert.equal(skillDist.totalRate, 1);
   const byKind = new Map(skillDist.slots.map((s) => [s.kind, s.rate]));
   assert.ok(Math.abs(byKind.get('golden_penny') - 0.03) < 1e-9);
   assert.ok(Math.abs(byKind.get('lucky_penny') - 0.05) < 1e-9);
-  assert.ok(Math.abs(byKind.get('card') - 0.05) < 1e-9);
-  assert.ok(Math.abs(byKind.get('pill') - 0.05) < 1e-9);
+  assert.ok(Math.abs(byKind.get('card') - 0.1) < 1e-9);
+  assert.ok(Math.abs(byKind.get('pill') - 0.1) < 1e-9);
   assert.ok(Math.abs(byKind.get('mega_troll_bomb') - 0.1) < 1e-9);
-  assert.ok(Math.abs(byKind.get('chest_normal') - 0.03) < 1e-9);
-  assert.ok(Math.abs(byKind.get('chest_golden') - 0.01) < 1e-9);
-  assert.ok(Math.abs(skillDist.noneRate - 0.68) < 1e-9, '4% must be deducted ONLY from the 72% unhit fallback -> 68%');
+  assert.ok(Math.abs(byKind.get('chest_normal') - 0.1) < 1e-9);
+  assert.ok(Math.abs(byKind.get('chest_golden') - 0.1) < 1e-9);
+  assert.ok(Math.abs(skillDist.noneRate - 0.42) < 1e-9, 'skill fallback must be 42%');
 
-  // 2. 待机轮盘（idle_action）：原 18% 保持绝对不变，箱子 4% 仅从原 82% 兜底扣至 78%，不含炸弹
+  // 2. 待机轮盘（idle_action）：3%+5%+10%+10%+10%+10%=48%，兜底 52%，不含炸弹
   const idleDist = v102Drops.computeWheelDistribution('idle_action', 0);
   assert.equal(idleDist.totalRate, 1);
   const idleByKind = new Map(idleDist.slots.map((s) => [s.kind, s.rate]));
   assert.equal(idleByKind.has('mega_troll_bomb'), false);
   assert.ok(Math.abs(idleByKind.get('golden_penny') - 0.03) < 1e-9);
   assert.ok(Math.abs(idleByKind.get('lucky_penny') - 0.05) < 1e-9);
-  assert.ok(Math.abs(idleByKind.get('card') - 0.05) < 1e-9);
-  assert.ok(Math.abs(idleByKind.get('pill') - 0.05) < 1e-9);
-  assert.ok(Math.abs(idleByKind.get('chest_normal') - 0.03) < 1e-9);
-  assert.ok(Math.abs(idleByKind.get('chest_golden') - 0.01) < 1e-9);
-  assert.ok(Math.abs(idleDist.noneRate - 0.78) < 1e-9);
+  assert.ok(Math.abs(idleByKind.get('card') - 0.1) < 1e-9);
+  assert.ok(Math.abs(idleByKind.get('pill') - 0.1) < 1e-9);
+  assert.ok(Math.abs(idleByKind.get('chest_normal') - 0.1) < 1e-9);
+  assert.ok(Math.abs(idleByKind.get('chest_golden') - 0.1) < 1e-9);
+  assert.ok(Math.abs(idleDist.noneRate - 0.52) < 1e-9);
 
   // 3. 喂食轮盘（happy）：无兜底区间，严格保持原卡牌 50% / 药丸 50% 不变
   const happyDist = v102Drops.computeWheelDistribution('happy', 10);
@@ -223,7 +223,7 @@ test('Batch6A-2: 互斥掉落轮盘原项 100% 保持原值、3%/1% 箱子仅从
   assert.equal(happyByKind.has('chest_normal'), false);
   assert.equal(happyByKind.has('chest_golden'), false);
 
-  // 4. 区间精准命中箱子（[0.28, 0.31) 普通箱子、[0.31, 0.32) 金箱子）与 fromChest 防套娃
+  // 4. 区间精准命中箱子（[0.38, 0.48) 普通箱子、[0.48, 0.58) 金箱子）与 fromChest 防套娃
   const fullAssets = {
     golden_penny: true,
     lucky_penny: true,
@@ -233,14 +233,14 @@ test('Batch6A-2: 互斥掉落轮盘原项 100% 保持原值、3%/1% 箱子仅从
     chest_normal: true,
     chest_golden: true,
   };
-  const rNormal = new v102Drops.V102DropEngine({ random: () => 0.295 }).rollSingleDrop('slam', {
+  const rNormal = new v102Drops.V102DropEngine({ random: () => 0.42 }).rollSingleDrop('slam', {
     dailyLuck: 0,
     availableAssets: fullAssets,
   });
   assert.equal(rNormal.drop, 'chest_normal');
   assert.equal(rNormal.suppressNormalCoin, true);
 
-  const rGolden = new v102Drops.V102DropEngine({ random: () => 0.315 }).rollSingleDrop('slam', {
+  const rGolden = new v102Drops.V102DropEngine({ random: () => 0.52 }).rollSingleDrop('slam', {
     dailyLuck: 0,
     availableAssets: fullAssets,
   });

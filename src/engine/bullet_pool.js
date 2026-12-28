@@ -177,6 +177,8 @@
       isSplitChild: false,
       tintColor: null,
       visualScale: 1,
+      smokeBurstColor: null,
+      fromPill: false,
     };
   }
 
@@ -260,6 +262,8 @@
     slot.isSplitChild = false;
     slot.tintColor = null;
     slot.visualScale = 1;
+    slot.smokeBurstColor = null;
+    slot.fromPill = false;
   }
 
   class BulletPool {
@@ -394,7 +398,8 @@
       }
       const count = Math.min(this._maxSmokes, positiveInt(spec.count, 14));
       const baseDuration = positiveNumber(spec.durationMs, 650);
-      const palette = ['#f8fafc', '#e2e8f0', '#cbd5e1', '#94a3b8'];
+      const customColor = typeof spec.color === 'string' && spec.color.trim().length > 0 ? spec.color.trim() : null;
+      const palette = customColor ? [customColor] : ['#f8fafc', '#e2e8f0', '#cbd5e1', '#94a3b8'];
       let spawned = 0;
 
       for (let k = 0; k < count; k += 1) {
@@ -603,6 +608,9 @@
       targetSlot.isSplitChild = isSplitChild;
       targetSlot.tintColor = tintColor;
       targetSlot.visualScale = visualScale;
+      targetSlot.smokeBurstColor =
+        typeof spec.smokeBurstColor === 'string' && spec.smokeBurstColor.length > 0 ? spec.smokeBurstColor : null;
+      targetSlot.fromPill = Boolean(spec.fromPill);
 
       if (!reusedOldest) {
         this._activeBulletCount += 1;
@@ -872,6 +880,7 @@
               const landRadius = b.radius;
               const landColor = b.tintColor || b.color;
               const landTheme = b.colorTheme;
+              const landSmokeColor = b.smokeBurstColor;
               const inView =
                 !hasBounds || (landX >= 0 && landX <= viewport.width && landY >= 0 && landY <= viewport.height);
 
@@ -903,6 +912,9 @@
 
               if (inView) {
                 this.spawnSplash({ x: landX, y: landY, radius: landRadius, color: landColor, colorTheme: landTheme });
+                if (landSmokeColor) {
+                  this.spawnSmokeBurst({ x: landX, y: landY, count: 10, color: landSmokeColor, durationMs: 700 });
+                }
               }
               continue;
             }

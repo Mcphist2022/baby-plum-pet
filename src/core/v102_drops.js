@@ -4,10 +4,11 @@
  * 单一职责：
  *   - 严格贯彻「单动作最多只掉 1 件东西」铁律：每个合法动作仅掷 1 次 r ∈ [0, 1)，划分严格不重叠区间；
  *   - 彻底移除拖拽（dragging）掉落触发权；系统态、轻提醒、被炸弹飞、卡牌衍生演出严禁参与掉落；
- *   - 三大招式（slam / spin / bounce）：单次掷骰区间
- *       金硬币 3%×mult | 幸运硬币 5%×mult | 卡牌 5%×mult | 药丸 5%×mult（Batch 4B 正式开启） | 红笑脸炸弹固定 10%
+ *   - 三大招式（slam / spin / bounce）：单次掷骰区间（dailyLuck = 0 基准）
+ *       金硬币 3%×mult | 幸运硬币 5%×mult | 卡牌 10%×mult | 药丸 10%×mult | 红笑脸炸弹固定 10% | 普通箱子 10% | 金箱子 10%
+ *       合计特殊项 58%，剩余 42% 为未命中/只掉普通硬币兜底区间；高幸运叠加时安全钳制确保兜底 >= 0 且总和严格 100%；
  *     命中且通过守卫时，同时置 suppressNormalCoin = true 抑制该动作普通硬币掉落；
- *   - 6 种待机自主动作（idle_action）：同款正面区间（不含红笑脸炸弹）；
+ *   - 6 种待机自主动作（idle_action）：同款正面区间（不含红笑脸炸弹，合计 48%，兜底 52%）；
  *   - 喂食开心（happy）：100% 专属 50% 卡牌 / 50% 药丸区间（不受幸运加成，绝不掉硬币/炸弹）；
  *   - 拦截不顺延：落入任一区间但因 disabled / 并发上限 / 守卫 / 缺素材被拦截时，直接按未掉落结算，绝不顺延给其他物品；
  *   - 并发上限：金硬币 <= 1、超级即爆炸弹 <= 1、桌面卡牌 <= 3；
@@ -33,9 +34,9 @@
   const LUCK_MULTIPLIER_PER_POINT = 0.05;
   const GOLDEN_PENNY_DISAPPEAR_RATE = 0.08;
   const GOLDEN_PENNY_OFFLINE_MAX_COINS = 30;
-  const CHEST_NORMAL_RATE = 0.03;
-  const CHEST_GOLDEN_RATE = 0.01;
-  const CHEST_TOTAL_SHARE = 0.04;
+  const CHEST_NORMAL_RATE = 0.1;
+  const CHEST_GOLDEN_RATE = 0.1;
+  const CHEST_TOTAL_SHARE = 0.2;
 
   function roundRate(v) {
     return Math.round(v * 1e6) / 1e6;
@@ -94,8 +95,10 @@
     Object.freeze({ id: 'pill', weight: 0.5 }),
   ]);
 
-  // 招式与待机互斥轮盘：原有非金币特殊掉落 100% 保持原值不变；
-  // 新增普通箱子 3% + 金箱子 1%（共 4%）全部且仅从剩余“未命中 / 只掉金币”兜底区间扣除，总和严格 100%
+  // 招式与待机互斥轮盘（Batch 6B 调优）：
+  //   - 金硬币 3%、幸运硬币 5%、招式红笑脸炸弹 10% 保持原值不变；
+  //   - 卡牌 10%、药丸 10%、普通箱子 10%、金箱子 10% 全部上调至 10%，新增份额全部且仅从剩余「未命中 / 只掉金币」兜底区间扣除；
+  //   - dailyLuck = 0 时：招式特殊项合计 58% + 兜底 42% = 100%；待机特殊项合计 48% + 兜底 52% = 100%。
   const DEFAULT_DROP_TABLE = Object.freeze({
     golden_penny: Object.freeze({
       id: 'golden_penny',
@@ -117,7 +120,7 @@
       id: 'card',
       enabled: true,
       scope: 'all_actions',
-      baseRate: 0.05,
+      baseRate: 0.1,
       luckAffected: true,
       maxActive: 3,
     }),
@@ -125,7 +128,7 @@
       id: 'pill',
       enabled: true,
       scope: 'all_actions',
-      baseRate: 0.05,
+      baseRate: 0.1,
       luckAffected: true,
       maxActive: 3,
     }),
@@ -141,7 +144,7 @@
       id: 'chest_normal',
       enabled: true,
       scope: 'all_actions',
-      baseRate: CHEST_NORMAL_RATE, // 0.03 (3%)
+      baseRate: CHEST_NORMAL_RATE, // 0.10 (10%)
       luckAffected: false,
       maxActive: 2,
     }),
@@ -149,7 +152,7 @@
       id: 'chest_golden',
       enabled: true,
       scope: 'all_actions',
-      baseRate: CHEST_GOLDEN_RATE, // 0.01 (1%)
+      baseRate: CHEST_GOLDEN_RATE, // 0.10 (10%)
       luckAffected: false,
       maxActive: 2,
     }),
@@ -236,12 +239,13 @@
 
     const order = SKILL_ACTION_SET.has(action) ? SKILL_WHEEL_ORDER : IDLE_WHEEL_ORDER;
     for (let i = 0; i < order.length; i += 1) {
+      if (cursor >= 1) break;
       const kind = order[i];
       const rate = computeDropRate(kind, dailyLuck, dropTable);
       if (rate <= 0) continue;
-      const next = Math.min(1, cursor + rate);
+      const next = roundRate(Math.min(1, cursor + rate));
       if (next > cursor) {
-        intervals.push({ kind, start: cursor, end: next, rate: next - cursor });
+        intervals.push({ kind, start: cursor, end: next, rate: roundRate(next - cursor) });
         cursor = next;
       }
     }

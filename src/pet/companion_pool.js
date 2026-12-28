@@ -1063,6 +1063,28 @@
       return this._finalizeChestOpen(slot, options);
     }
 
+    clearFromPill() {
+      let cleared = 0;
+      for (let i = 0; i < this._slots.length; i += 1) {
+        if (this._slots[i].active && this._slots[i].fromPill) {
+          resetSlot(this._slots[i]);
+          cleared += 1;
+        }
+      }
+      return cleared;
+    }
+
+    clearTransientNonInteractive() {
+      let cleared = 0;
+      for (let i = 0; i < this._slots.length; i += 1) {
+        if (this._slots[i].active && !this._slots[i].interactive) {
+          resetSlot(this._slots[i]);
+          cleared += 1;
+        }
+      }
+      return cleared;
+    }
+
     clear() {
       for (let i = 0; i < this._slots.length; i += 1) {
         resetSlot(this._slots[i]);

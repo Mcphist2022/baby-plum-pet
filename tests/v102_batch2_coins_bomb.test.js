@@ -227,17 +227,17 @@ test('Batch2-4: 统一掉落判定引擎（Batch 3 升级为全局单掉落互�
   assert.equal(v102Drops.computeLuckMultiplier(10), 1.5);
   assert.equal(v102Drops.computeLuckMultiplier(99), 1.5);
 
-  // 金硬币/幸运硬币/卡牌受幸运加成（100% 保持原值不被稀释），红笑脸炸弹固定 10% 不受加成，箱子 3%/1% 仅从兜底区间扣除
+  // 金硬币 3%、幸运硬币 5% 受幸运加成保持原值；Batch 6B 卡牌/药丸/普通箱子/金箱子均调至 10%，红笑脸炸弹固定 10%
   assert.ok(Math.abs(v102Drops.computeDropRate('golden_penny', 0) - 0.03) < 1e-9);
   assert.ok(Math.abs(v102Drops.computeDropRate('golden_penny', 10) - 0.045) < 1e-9);
   assert.ok(Math.abs(v102Drops.computeDropRate('lucky_penny', 0) - 0.05) < 1e-9);
   assert.ok(Math.abs(v102Drops.computeDropRate('lucky_penny', 10) - 0.075) < 1e-9);
-  assert.ok(Math.abs(v102Drops.computeDropRate('card', 0) - 0.05) < 1e-9);
-  assert.ok(Math.abs(v102Drops.computeDropRate('card', 10) - 0.075) < 1e-9);
+  assert.ok(Math.abs(v102Drops.computeDropRate('card', 0) - 0.10) < 1e-9);
+  assert.ok(Math.abs(v102Drops.computeDropRate('card', 10) - 0.15) < 1e-9);
   assert.ok(Math.abs(v102Drops.computeDropRate('mega_troll_bomb', 0) - 0.10) < 1e-9);
   assert.ok(Math.abs(v102Drops.computeDropRate('mega_troll_bomb', 10) - 0.10) < 1e-9);
-  assert.ok(Math.abs(v102Drops.computeDropRate('chest_normal', 0) - 0.03) < 1e-9);
-  assert.ok(Math.abs(v102Drops.computeDropRate('chest_golden', 0) - 0.01) < 1e-9);
+  assert.ok(Math.abs(v102Drops.computeDropRate('chest_normal', 0) - 0.10) < 1e-9);
+  assert.ok(Math.abs(v102Drops.computeDropRate('chest_golden', 0) - 0.10) < 1e-9);
 
   // Batch 3 卡牌开启、Batch 4B 药丸正式开启
   assert.equal(v102Drops.DEFAULT_DROP_TABLE.card.enabled, true);

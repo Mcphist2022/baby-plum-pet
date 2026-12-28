@@ -474,20 +474,20 @@ test('Batch4B-3: 桌面药丸单行羊皮纸横幅（[HUD 图标] [官中药丸�
 
 test('Batch4B-4: v102_drops 药丸自然掉落开启 + 拦截 fromPill/fromCard + 状态机 triggerPillSkill 防套娃', () => {
   assert.equal(v102Drops.DEFAULT_DROP_TABLE.pill.enabled, true);
-  assert.equal(v102Drops.DEFAULT_DROP_TABLE.pill.baseRate, 0.05);
+  assert.equal(v102Drops.DEFAULT_DROP_TABLE.pill.baseRate, 0.1);
   assert.equal(v102Drops.DEFAULT_DROP_TABLE.pill.maxActive, 3);
 
   const fullAssets = { golden_penny: true, lucky_penny: true, card: true, pill: true, mega_troll_bomb: true };
 
-  // 招式/待机/喂食自然命中 pill 区间均正常掉落且抑制普通币
-  const skillPill = new v102Drops.V102DropEngine({ random: () => 0.15 }).rollSingleDrop('slam', {
+  // 招式/待机/喂食自然命中 pill 区间（[0.18, 0.28)）均正常掉落且抑制普通币
+  const skillPill = new v102Drops.V102DropEngine({ random: () => 0.22 }).rollSingleDrop('slam', {
     dailyLuck: 0,
     availableAssets: fullAssets,
   });
   assert.equal(skillPill.drop, 'pill');
   assert.equal(skillPill.suppressNormalCoin, true);
 
-  const idlePill = new v102Drops.V102DropEngine({ random: () => 0.15 }).rollSingleDrop('idle_action', {
+  const idlePill = new v102Drops.V102DropEngine({ random: () => 0.22 }).rollSingleDrop('idle_action', {
     dailyLuck: 0,
     availableAssets: fullAssets,
   });
@@ -500,7 +500,7 @@ test('Batch4B-4: v102_drops 药丸自然掉落开启 + 拦截 fromPill/fromCard 
   assert.equal(happyPill.drop, 'pill');
 
   // 严格拦截 fromPill:true 与 fromCard:true 防套娃
-  const zeroEngine = new v102Drops.V102DropEngine({ random: () => 0.15 });
+  const zeroEngine = new v102Drops.V102DropEngine({ random: () => 0.22 });
   for (const act of ['slam', 'spin', 'bounce', 'happy', 'idle_action']) {
     for (const flag of [{ fromPill: true }, { fromCard: true }]) {
       const blocked = zeroEngine.rollSingleDrop(act, Object.assign({ availableAssets: fullAssets }, flag));
@@ -606,7 +606,8 @@ test('Batch4B-6: 面板药丸图鉴渲染（15 外形 + 50 效果极性标注）
   assert.equal(initialVm.effectHeader, '已收集 0 / 50');
   assert.equal(initialVm.appearances[13].displayTitle, '#14 ???');
   assert.equal(initialVm.effects[0].displayName, '???');
-  assert.equal(initialVm.effects[0].polarityLabel, '正');
+  assert.equal(initialVm.effects[0].polarityLabel, '中');
+  assert.equal(initialVm.effects[2].polarityLabel, '正');
 
   const baseCfg = mainExports.sanitizeBusinessConfig({});
   const afterGold = mainExports.handleCollectPocketPillInMain(

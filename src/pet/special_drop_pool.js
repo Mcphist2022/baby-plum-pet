@@ -573,6 +573,18 @@
       this._syncActiveCount();
     }
 
+    clearFromPill() {
+      let cleared = 0;
+      for (let i = 0; i < this._maxDrops; i += 1) {
+        if (this._drops[i].active && this._drops[i].fromPill) {
+          resetDropSlot(this._drops[i]);
+          cleared += 1;
+        }
+      }
+      this._syncActiveCount();
+      return cleared;
+    }
+
     clear() {
       for (let i = 0; i < this._maxDrops; i += 1) {
         resetDropSlot(this._drops[i]);

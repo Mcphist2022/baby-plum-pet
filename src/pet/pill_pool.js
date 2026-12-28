@@ -162,6 +162,8 @@
       hudCrop: null,
       source: '',
       fromChest: false,
+      fromPill: false,
+      excludeEffectIds: null,
       phase: 'appear', // 'appear' | 'idle' | 'hop' | 'collect'
       startX: 0,
       startY: 0,
@@ -202,6 +204,8 @@
     slot.hudCrop = null;
     slot.source = '';
     slot.fromChest = false;
+    slot.fromPill = false;
+    slot.excludeEffectIds = null;
     slot.phase = 'appear';
     slot.startX = 0;
     slot.startY = 0;
@@ -382,6 +386,10 @@
       const clampedStart = clampToWorkArea(spec.originX, spec.originY, spec.workArea, spec.viewport, PILL_WORK_AREA_MARGIN_PX);
 
       let fixedEffectId = null;
+      const excludeEffectIds =
+        Array.isArray(spec.excludeEffectIds) && spec.excludeEffectIds.length > 0
+          ? spec.excludeEffectIds.map((v) => Number(v)).filter((v) => Number.isSafeInteger(v) && v >= 0 && v <= 49)
+          : null;
       if (
         spec.effectId !== null &&
         spec.effectId !== undefined &&
@@ -390,6 +398,14 @@
         Number(spec.effectId) <= 49
       ) {
         fixedEffectId = Number(spec.effectId);
+      } else if (
+        excludeEffectIds &&
+        excludeEffectIds.length > 0 &&
+        !meta.isGold &&
+        this._pillEffects &&
+        typeof this._pillEffects.drawPillEffectId === 'function'
+      ) {
+        fixedEffectId = this._pillEffects.drawPillEffectId(() => this._rand01(), excludeEffectIds);
       }
 
       resetPillSlot(targetSlot);
@@ -407,6 +423,8 @@
       targetSlot.hudCrop = meta.hudCrop;
       targetSlot.source = typeof spec.source === 'string' ? spec.source : '';
       targetSlot.fromChest = Boolean(spec.fromChest);
+      targetSlot.fromPill = Boolean(spec.fromPill);
+      targetSlot.excludeEffectIds = excludeEffectIds;
       targetSlot.phase = 'appear';
       targetSlot.startX = clampedStart.x;
       targetSlot.startY = clampedStart.y;
@@ -443,6 +461,7 @@
           y: targetSlot.targetY,
           source: targetSlot.source,
           fromChest: targetSlot.fromChest,
+          fromPill: targetSlot.fromPill,
           timestamp: Number.isFinite(spec.timestamp) ? spec.timestamp : this._now(),
         });
       }
@@ -843,6 +862,18 @@
         }
         this._activeParticleCount = alive;
       }
+    }
+
+    clearFromPill() {
+      let cleared = 0;
+      for (let i = 0; i < this._maxPills; i += 1) {
+        if (this._pills[i].active && this._pills[i].fromPill) {
+          resetPillSlot(this._pills[i]);
+          cleared += 1;
+        }
+      }
+      this._syncActivePillCount();
+      return cleared;
     }
 
     clear() {

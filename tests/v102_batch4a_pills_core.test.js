@@ -64,7 +64,15 @@ test('Batch4A-1: 50 种药丸效果全覆盖（0..49）、安全可复原、无�
   // 2. 全部 50 种效果（0..49）齐全，强制极性、无负向扣款/扣属性、全部带 fromPill: true
   assert.equal(pillEffects.ALL_PILL_EFFECT_IDS.length, 50);
   const validPolarities = new Set(['positive', 'negative', 'neutral']);
-  const validHorseSfx = new Set(['thumbs_up_amplified', 'thumbs_down_amplified', 'fart_mega']);
+  const validHorseSfx = new Set([
+    'thumbs_up_amplified',
+    'thumbs_down_amplified',
+    'fart_mega',
+    'pill_derp',
+    'pill_teleport',
+    'pill_battery_charge',
+    'pill_vomit',
+  ]);
 
   for (let id = 0; id <= 49; id += 1) {
     const eff = pillEffects.getPillEffect(id);
@@ -96,27 +104,28 @@ test('Batch4A-1: 50 种药丸效果全覆盖（0..49）、安全可复原、无�
     assert.equal(outcome.suppressNormalCoin, true);
   }
 
-  // 4. PillTempEffectController 覆盖刷新与到期 100% 自动复原
+  // 4. PillTempEffectController 覆盖刷新与到期 100% 自动复原（Batch 6B 设计文档数值）
   const ctrl = new pillEffects.PillTempEffectController();
-  ctrl.applyFromResolvedPill(pillEffects.resolvePillConsumption({ colorId: 1, effectId: 32 })); // 变大 1.4x (10s)
-  assert.equal(ctrl.getState().scaleMultiplier, 1.4);
-  assert.equal(ctrl.getState().aura, 'golden');
+  ctrl.applyFromResolvedPill(pillEffects.resolvePillConsumption({ colorId: 1, effectId: 32 })); // 变大 1.45x (10s)，无旧占位光环
+  assert.equal(ctrl.getState().scaleMultiplier, 1.45);
+  assert.equal(ctrl.getState().aura, null);
 
-  // 覆盖刷新为变小胶囊 0.68x (10s)，绝不叠加乘算
+  // 覆盖刷新为变小胶囊 0.5x (10s)，绝不叠加乘算
   ctrl.applyFromResolvedPill(pillEffects.resolvePillConsumption({ colorId: 2, effectId: 33 }));
-  assert.equal(ctrl.getState().scaleMultiplier, 0.68);
+  assert.equal(ctrl.getState().scaleMultiplier, 0.5);
   assert.equal(ctrl.getState().scaleRemainingMs, 10000);
 
-  // 同时施加复古视野滤镜、麻痹定身、摇晃与加速
-  ctrl.applyFromResolvedPill(pillEffects.resolvePillConsumption({ colorId: 3, effectId: 37 })); // Retro Vision
+  // 同时施加麻痹定身（石化滤镜）、复古视野滤镜、摇晃与加速
   ctrl.applyFromResolvedPill(pillEffects.resolvePillConsumption({ colorId: 4, effectId: 22 })); // Paralysis
+  ctrl.applyFromResolvedPill(pillEffects.resolvePillConsumption({ colorId: 3, effectId: 37 })); // Retro Vision
   ctrl.applyFromResolvedPill(pillEffects.resolvePillConsumption({ colorId: 5, effectId: 27 })); // R U A Wizard?
   ctrl.applyFromResolvedPill(pillEffects.resolvePillConsumption({ colorId: 6, effectId: 42 })); // I'm Excited!!!
   const active = ctrl.getState();
   assert.equal(active.filter, 'retro_pixel');
+  assert.equal(active.pixelateLevel, 6);
   assert.equal(active.frozen, true);
   assert.equal(active.wobble, true);
-  assert.equal(active.speedMultiplier, 1.6);
+  assert.equal(active.speedMultiplier, 1.8);
 
   // 推进超过全部持续时间 -> 100% 复原默认初始态
   ctrl.update(12000);
@@ -186,9 +195,11 @@ test('Batch4A-2: 金药丸（#14）80% 留场概率、单颗硬上限 10 次与�
   assert.equal(horseCoins.reward.coins, baseCoins.reward.coins * 2);
   assert.equal(horseCoins.reward.xp, baseCoins.reward.xp * 2);
   assert.equal(horseCoins.sfx, 'thumbs_up_amplified');
-  assert.ok(horseCoins.auraDurationMs > baseCoins.auraDurationMs);
   assert.ok(horseCoins.auraIntensity > 1);
   assert.equal(horseCoins.fromPill, true);
+  const baseAuraPill = pillEffects.getPillEffect(2); // 钢铁双蛋（显式金属蓝冷光）
+  const horseAuraPill = pillEffects.resolvePillConsumption({ colorId: 15, effectId: 2 });
+  assert.ok(horseAuraPill.auraDurationMs > baseAuraPill.auraDurationMs);
 
   // 大药丸负面效果 -> thumbs_down_amplified
   const horseNeg = pillEffects.resolvePillConsumption({ colorId: 15, effectId: 1 });

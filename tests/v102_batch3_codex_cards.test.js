@@ -135,8 +135,8 @@ test('Batch3-1: 全局单掉落互斥轮盘（拖拽零掉落、招式/待机互
     assert.equal(res.suppressNormalCoin, true);
   }
 
-  // 2. 三大招式（dailyLuck = 0）互斥区间边界核验：
-  //    [0, 0.03) golden_penny | [0.03, 0.08) lucky_penny | [0.08, 0.13) card | [0.13, 0.18) pill(disabled) | [0.18, 0.28) bomb | [0.28, 1) none
+  // 2. 三大招式（dailyLuck = 0）互斥区间边界核验（Batch 6B 调优）：
+  //    [0, 0.03) golden_penny | [0.03, 0.08) lucky_penny | [0.08, 0.18) card | [0.18, 0.28) pill | [0.28, 0.38) bomb | [0.38, 0.48) chest_normal | [0.48, 0.58) chest_golden | [0.58, 1) none
   const probe = (r, action = 'slam', extra = {}) =>
     new v102Drops.V102DropEngine({ random: () => r }).rollSingleDrop(
       action,
@@ -151,22 +151,22 @@ test('Batch3-1: 全局单掉落互斥轮盘（拖拽零掉落、招式/待机互
   assert.equal(rLucky.drop, 'lucky_penny');
   assert.equal(rLucky.suppressNormalCoin, true);
 
-  const rCard = probe(0.10);
+  const rCard = probe(0.12);
   assert.equal(rCard.drop, 'card');
   assert.equal(rCard.suppressNormalCoin, true);
 
-  // Batch 4B 药丸区间已正式开启：落入 [0.13, 0.18) 直接掉落 pill 并抑制普通硬币
-  const rPill = probe(0.15);
+  // Batch 6B 药丸区间为 [0.18, 0.28)
+  const rPill = probe(0.22);
   assert.equal(rPill.drop, 'pill');
   assert.equal(rPill.rolledKind, 'pill');
   assert.equal(rPill.blockedReason, null);
   assert.equal(rPill.suppressNormalCoin, true);
 
-  const rBomb = probe(0.22);
+  const rBomb = probe(0.32);
   assert.equal(rBomb.drop, 'mega_troll_bomb');
   assert.equal(rBomb.suppressNormalCoin, true);
 
-  const rMiss = probe(0.35);
+  const rMiss = probe(0.65);
   assert.equal(rMiss.drop, null);
   assert.equal(rMiss.rolledKind, null);
   assert.equal(rMiss.suppressNormalCoin, false);
@@ -177,23 +177,23 @@ test('Batch3-1: 全局单掉落互斥轮盘（拖拽零掉落、招式/待机互
   assert.equal(rGoldCap.rolledKind, 'golden_penny');
   assert.equal(rGoldCap.blockedReason, 'cap_reached');
 
-  const rCardMissing = probe(0.10, 'bounce', {
+  const rCardMissing = probe(0.12, 'bounce', {
     availableAssets: Object.assign({}, fullAssets, { card: false }),
   });
   assert.equal(rCardMissing.drop, null);
   assert.equal(rCardMissing.rolledKind, 'card');
   assert.equal(rCardMissing.blockedReason, 'missing_assets');
 
-  const rBombGuard = probe(0.22, 'slam', { bombAllowed: false });
+  const rBombGuard = probe(0.32, 'slam', { bombAllowed: false });
   assert.equal(rBombGuard.drop, null);
   assert.equal(rBombGuard.rolledKind, 'mega_troll_bomb');
   assert.equal(rBombGuard.blockedReason, 'guard_blocked');
 
-  // 4. 6 种待机自主动作（idle_action）：正面区间一致，绝对不含红笑脸炸弹
+  // 4. 6 种待机自主动作（idle_action）：正面区间一致，绝对不含红笑脸炸弹（特殊项 48% + 兜底 52%）
   const idleIntervals = v102Drops.buildActionWheelIntervals('idle_action', 0);
   assert.equal(idleIntervals.some((iv) => iv.kind === 'mega_troll_bomb'), false);
-  assert.equal(probe(0.22, 'idle_action').drop, null);
-  assert.equal(probe(0.10, 'idle_action').drop, 'card');
+  assert.equal(probe(0.55, 'idle_action').drop, null);
+  assert.equal(probe(0.12, 'idle_action').drop, 'card');
 
   // 5. 喂食开心（happy）：无兜底区间，严格保持原 50% 卡牌 / 50% 药丸不变
   const happyCard = probe(0.499, 'happy', { dailyLuck: 10 });

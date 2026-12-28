@@ -44,7 +44,7 @@
   const PICKUP_HOVER_LIFT_Y = -2;
   const PICKUP_HOVER_SCALE = 1.06;
 
-  // 糖梅临时视觉滤镜映射（供 44 张塔罗牌与药丸复用，到期 100% 复原）
+  // 糖梅临时视觉滤镜映射（供 44 张塔罗牌与 50 种药丸复用，到期 100% 复原）
   const PET_TEMP_FILTER_MAP = Object.freeze({
     blood_rage: 'sepia(0.55) hue-rotate(-38deg) saturate(2.3) brightness(0.92)',
     pale_bone: 'grayscale(78%) brightness(1.32) contrast(1.12)',
@@ -55,6 +55,12 @@
     lost_ghost: 'grayscale(55%) brightness(1.28) contrast(0.95)',
     hue_shift: 'hue-rotate(155deg) saturate(1.5)',
     retro_pixel: 'contrast(1.35) saturate(1.4)',
+    gloomy_gray: 'grayscale(72%) brightness(0.76) contrast(1.08)',
+    heavy_blue_gray: 'grayscale(48%) sepia(0.32) hue-rotate(175deg) brightness(0.86)',
+    anxious_red: 'sepia(0.42) hue-rotate(-32deg) saturate(2.1) brightness(0.96)',
+    metallic_blue: 'sepia(0.35) hue-rotate(172deg) saturate(2.2) brightness(1.18) contrast(1.15)',
+    pacman_flash: 'brightness(1.35) contrast(1.25) saturate(1.6)',
+    rainbow_cycle: 'saturate(1.85) brightness(1.12)',
   });
 
   // 缺图兜底占位点阵（仅无 babyplum.png 或无头单测时使用）
@@ -880,7 +886,11 @@
       banner && typeof banner.progressLabel === 'string' && banner.progressLabel.trim().length > 0
         ? banner.progressLabel.trim()
         : '';
-    const titleStr = progressLabel ? `${baseName} ${progressLabel}` : baseName;
+    const titleStr = progressLabel
+      ? progressLabel.startsWith('[')
+        ? `${progressLabel} ${baseName}`
+        : `${baseName} ${progressLabel}`
+      : baseName;
     const isNew = Boolean(banner && banner.isNew);
     const badgeStr = isNew ? resolveCardBannerNewBadgeText(bmfont) : '';
     const textScale = 0.76;
@@ -924,7 +934,8 @@
       : { width: 0, height: 0 };
 
     const contentW = iconSize + gapIconText + titleMetrics.width + gapNew + badgeMetrics.width;
-    const boxW = Math.max(116, Math.min(356, Math.ceil(contentW + padX * 2)));
+    const maxBoxW = progressLabel ? 460 : 356;
+    const boxW = Math.max(116, Math.min(maxBoxW, Math.ceil(contentW + padX * 2)));
 
     return {
       boxW,
@@ -1264,12 +1275,31 @@
 
         const eased = 1 - (1 - t) * (1 - t);
         const sizeKey = sw.size === 'large' ? 'large' : sw.size === 'small' ? 'small' : 'medium';
-        const maxRx = (sizeKey === 'large' ? 142 : sizeKey === 'medium' ? 96 : 64) * s;
+        const baseMaxRx =
+          Number.isFinite(sw.maxRadius) && sw.maxRadius > 10
+            ? sw.maxRadius
+            : sizeKey === 'large'
+              ? 142
+              : sizeKey === 'medium'
+                ? 96
+                : 64;
+        const maxRx = baseMaxRx * s;
         const rx = Math.max(10, maxRx * (0.22 + 0.78 * eased));
         const ry = rx * 0.42;
         const alpha = Math.max(0, (1 - t) * (sizeKey === 'large' ? 0.92 : 0.8));
 
         ctx.save();
+        if (typeof sw.fillColor === 'string' && sw.fillColor) {
+          ctx.globalAlpha = alpha * 0.65;
+          ctx.fillStyle = sw.fillColor;
+          ctx.beginPath();
+          if (typeof ctx.ellipse === 'function') {
+            ctx.ellipse(Math.round(sw.x), Math.round(sw.y), rx, ry, 0, 0, Math.PI * 2);
+          } else {
+            ctx.arc(Math.round(sw.x), Math.round(sw.y), rx, 0, Math.PI * 2);
+          }
+          ctx.fill();
+        }
         // 外圈尘土扩散波纹
         ctx.globalAlpha = alpha * 0.55;
         ctx.strokeStyle = '#e7d7c1';
@@ -2931,44 +2961,304 @@
           ctx.stroke();
         }
       } else if (aura === 'toxic_gas') {
-        ctx.globalAlpha = 0.3 * pulse;
-        ctx.fillStyle = '#4ade80';
+        // #0 毒气：浓绿毒雾扩散
+        const wave = (now % 900) / 900;
+        ctx.globalAlpha = 0.28 * pulse;
+        ctx.fillStyle = '#22c55e';
         ctx.beginPath();
-        ctx.arc(cx, cy, r * 1.2, 0, Math.PI * 2);
+        ctx.arc(cx, cy, r * (1.1 + wave * 0.45), 0, Math.PI * 2);
         ctx.fill();
-      } else if (aura === 'bad_trip' || aura === 'goofy_face') {
-        ctx.globalAlpha = 0.26 * pulse;
-        ctx.fillStyle = aura === 'bad_trip' ? '#a855f7' : '#f472b6';
+        ctx.globalAlpha = 0.55 * (1 - wave * 0.6);
+        ctx.strokeStyle = '#86efac';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * (1.2 + wave * 0.65), 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (aura === 'metallic_blue') {
+        // #2 钢铁双蛋：金属蓝冷光
+        ctx.globalAlpha = 0.25 * pulse;
+        ctx.fillStyle = '#38bdf8';
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.15, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 0.78 * pulse;
+        ctx.strokeStyle = '#bae6fd';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.28, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (aura === 'heal_warm_ring') {
+        // #5 生命全满：暖红+金光治愈环
+        ctx.globalAlpha = 0.22 * pulse;
+        ctx.fillStyle = '#fb7185';
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.18, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 0.8 * pulse;
+        ctx.strokeStyle = '#fde047';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.32, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (aura === 'warm_red_ring') {
+        // #7 生命上升：暖红光环
+        ctx.globalAlpha = 0.22 * pulse;
+        ctx.fillStyle = '#f87171';
         ctx.beginPath();
         ctx.arc(cx, cy, r * 1.14, 0, Math.PI * 2);
         ctx.fill();
-      } else if (aura === 'pretty_fly') {
-        const orbitR = r * 1.28;
-        const baseAng = now * 0.005;
-        for (let k = 0; k < 2; k += 1) {
-          const ang = baseAng + k * Math.PI;
-          const fx = Math.round(cx + Math.cos(ang) * orbitR);
-          const fy = Math.round(cy + Math.sin(ang) * orbitR * 0.72);
-          ctx.globalAlpha = 0.9;
-          ctx.fillStyle = '#1f2937';
-          ctx.fillRect(fx - 3, fy - 2, 6, 4);
-          ctx.fillStyle = '#e2e8f0';
-          ctx.fillRect(fx - 4, fy - 4, 3, 2);
-          ctx.fillRect(fx + 1, fy - 4, 3, 2);
-        }
-      } else if (aura === 'pink_charm' || aura === 'lemon_glow' || aura === 'rainbow_sunshine') {
-        const fill =
-          aura === 'pink_charm' ? '#f472b6' : aura === 'lemon_glow' ? '#fde047' : '#38bdf8';
-        ctx.globalAlpha = 0.26 * pulse;
-        ctx.fillStyle = fill;
-        ctx.beginPath();
-        ctx.arc(cx, cy, r * 1.16, 0, Math.PI * 2);
-        ctx.fill();
-      } else if (aura === 'retro_pixel') {
-        ctx.globalAlpha = 0.4 * pulse;
-        ctx.strokeStyle = '#38bdf8';
+        ctx.globalAlpha = 0.72 * pulse;
+        ctx.strokeStyle = '#fca5a5';
         ctx.lineWidth = 2;
-        ctx.strokeRect(Math.round(cx - r), Math.round(cy - r), Math.round(r * 2), Math.round(r * 2));
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.26, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (aura === 'electric_sparks') {
+        // #20 48小时能量！：周身黄色电流火花
+        ctx.globalAlpha = 0.22 * pulse;
+        ctx.fillStyle = '#fef08a';
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.14, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 0.92;
+        ctx.strokeStyle = '#facc15';
+        ctx.lineWidth = 2.2;
+        for (let b = 0; b < 5; b += 1) {
+          const baseAng = now * 0.009 + (b * Math.PI * 2) / 5;
+          ctx.beginPath();
+          ctx.moveTo(cx + Math.cos(baseAng) * r * 0.85, cy + Math.sin(baseAng) * r * 0.85);
+          ctx.lineTo(cx + Math.cos(baseAng + 0.18) * r * 1.38, cy + Math.sin(baseAng + 0.18) * r * 1.38);
+          ctx.lineTo(cx + Math.cos(baseAng + 0.34) * r * 1.05, cy + Math.sin(baseAng + 0.34) * r * 1.05);
+          ctx.stroke();
+        }
+      } else if (aura === 'pheromone_mist') {
+        // #24 费洛蒙：粉红爱心雾气
+        ctx.globalAlpha = 0.24 * pulse;
+        ctx.fillStyle = '#f472b6';
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.22, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 0.72 * pulse;
+        ctx.strokeStyle = '#fbcfe8';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.34, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (aura === 'percs_shield') {
+        // #28 止痛药！：浅蓝半透明护盾光圈
+        ctx.globalAlpha = 0.2 * pulse;
+        ctx.fillStyle = '#7dd3fc';
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.24, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 0.75;
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.32, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (aura === 'power_pill_flash') {
+        // #36 大力丸！：蓝白高亮吃豆人无敌闪烁
+        const isBlue = Math.floor(now / 110) % 2 === 0;
+        ctx.globalAlpha = 0.3;
+        ctx.fillStyle = isBlue ? '#2563eb' : '#f8fafc';
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.22, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 0.9;
+        ctx.strokeStyle = isBlue ? '#93c5fd' : '#ffffff';
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.32, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (aura === 'rainbow_sunshine') {
+        // #45 漫步阳光！：七彩彩虹跑马灯闪烁
+        const hue = Math.floor((now * 0.42) % 360);
+        ctx.globalAlpha = 0.28 * pulse;
+        ctx.fillStyle = `hsl(${hue}, 95%, 64%)`;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.24, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 0.85;
+        ctx.strokeStyle = `hsl(${(hue + 90) % 360}, 95%, 68%)`;
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.34, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    /**
+     * 层 1B：药丸专属地面水渍/焦油滩（#26 柠檬派对亮黄水渍、#39 强效泻药褐色打滑渍、#40 黑色粘稠焦油滩冒黑泡）。
+     */
+    _drawPillPuddles(puddles) {
+      if (!Array.isArray(puddles) || puddles.length === 0) return;
+      const ctx = this.ctx;
+      const now = Date.now();
+      for (let i = 0; i < puddles.length; i += 1) {
+        const p = puddles[i];
+        if (!p || !p.active) continue;
+        const alpha = Number.isFinite(p.alpha) ? Math.min(1, Math.max(0, p.alpha)) : 1;
+        if (alpha <= 0.01) continue;
+        const px = Math.round(p.x);
+        const py = Math.round(p.y);
+        const rx = Math.max(14, Math.round(p.radius || 46));
+        const ry = Math.max(8, Math.round(rx * 0.48));
+        ctx.save();
+        ctx.globalAlpha = alpha * 0.86;
+        if (p.kind === 'lemon') {
+          ctx.fillStyle = '#facc15';
+          ctx.beginPath();
+          ctx.ellipse(px, py, rx, ry, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#fef08a';
+          ctx.beginPath();
+          ctx.ellipse(px - rx * 0.22, py - ry * 0.16, rx * 0.48, ry * 0.42, 0, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (p.kind === 'brown_slip') {
+          ctx.fillStyle = '#78350f';
+          ctx.beginPath();
+          ctx.ellipse(px, py, rx, ry, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#b45309';
+          ctx.beginPath();
+          ctx.ellipse(px + rx * 0.12, py - ry * 0.12, rx * 0.52, ry * 0.36, 0, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (p.kind === 'black_tar') {
+          ctx.fillStyle = '#0f172a';
+          ctx.beginPath();
+          ctx.ellipse(px, py, rx, ry, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#334155';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+          // 冒黑泡动画
+          for (let b = 0; b < 3; b += 1) {
+            const phase = ((now * 0.002 + b * 0.33) % 1);
+            const bx = px + Math.round(Math.cos(b * 2.1) * rx * 0.45);
+            const by = py - Math.round(phase * 14);
+            const br = Math.max(2, Math.round(4 * (1 - phase * 0.5)));
+            ctx.fillStyle = '#1e293b';
+            ctx.beginPath();
+            ctx.arc(bx, by, br, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = '#64748b';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
+      }
+    }
+
+    /**
+     * 层 4B-2：药丸专属面部/头顶像素贴纸与状态标识（呆滞鬼脸/呆毛/小灰乌云/声呐眼/???/脸红/斗鸡眼/Zzz）。
+     */
+    _drawPetOverlayBadge(pet) {
+      if (!pet || pet.visible === false || !pet.tempOverlayBadge) return;
+      const badge = pet.tempOverlayBadge;
+      const ctx = this.ctx;
+      const baseScale = normalizeRenderScale(pet.scale);
+      const tempScaleMult =
+        Number.isFinite(pet.tempScaleMultiplier) && pet.tempScaleMultiplier > 0 ? pet.tempScaleMultiplier : 1;
+      const scale = baseScale * tempScaleMult * (Number.isFinite(pet.tempOverlayScale) ? pet.tempOverlayScale : 1);
+      const extraLift = Number.isFinite(pet.extraLiftPx) && pet.extraLiftPx > 0 ? pet.extraLiftPx : 0;
+      const cx = Math.round(pet.x);
+      const cy = Math.round(pet.y - extraLift);
+      const headY = Math.round(cy - 24 * baseScale * tempScaleMult);
+      const now = Date.now();
+
+      ctx.save();
+      ctx.imageSmoothingEnabled = false;
+      if (badge === 'derp_face') {
+        // #8 我嗑药了：滑稽呆滞歪眼 + 口水贴纸
+        const eyeOff = Math.round(6 * scale);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(cx - eyeOff - 4, cy - 5, 8, 8);
+        ctx.fillRect(cx + eyeOff - 4, cy - 3, 8, 8);
+        ctx.fillStyle = '#111827';
+        ctx.fillRect(cx - eyeOff - 3, cy - 4, 3, 3);
+        ctx.fillRect(cx + eyeOff + 1, cy + 1, 3, 3);
+        ctx.fillStyle = '#38bdf8';
+        const droolH = 5 + Math.round(Math.sin(now * 0.008) * 2);
+        ctx.fillRect(cx + 3, cy + 6, 3, droolH);
+      } else if (badge === 'puberty_ahoge') {
+        // #9 青春期：头顶像素呆毛
+        const sway = Math.round(Math.sin(now * 0.01) * 2);
+        ctx.strokeStyle = '#3b2416';
+        ctx.lineWidth = Math.max(2, Math.round(1.5 * scale));
+        ctx.beginPath();
+        ctx.moveTo(cx, headY + 4);
+        ctx.lineTo(cx + 4 + sway, headY - 12);
+        ctx.lineTo(cx + 12 + sway, headY - 8);
+        ctx.stroke();
+      } else if (badge === 'gray_cloud') {
+        // #17 幸运下降：头顶小灰乌云 + 细雨丝
+        const floatY = headY - 14 + Math.round(Math.sin(now * 0.006) * 2);
+        ctx.fillStyle = '#64748b';
+        ctx.beginPath();
+        ctx.arc(cx - 8, floatY, 7, 0, Math.PI * 2);
+        ctx.arc(cx, floatY - 4, 9, 0, Math.PI * 2);
+        ctx.arc(cx + 9, floatY, 7, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#94a3b8';
+        const dropPhase = (now % 500) / 500;
+        ctx.fillRect(cx - 5, floatY + 6 + Math.round(dropPhase * 8), 2, 4);
+        ctx.fillRect(cx + 4, floatY + 4 + Math.round(((dropPhase + 0.5) % 1) * 8), 2, 4);
+      } else if (badge === 'dizzy_stars') {
+        // #19 传送药丸落地懵圈旋转星星
+        for (let k = 0; k < 3; k += 1) {
+          const ang = now * 0.008 + (k * Math.PI * 2) / 3;
+          const sx = cx + Math.round(Math.cos(ang) * 18);
+          const sy = headY - 4 + Math.round(Math.sin(ang) * 6);
+          ctx.fillStyle = '#fde047';
+          ctx.fillRect(sx - 2, sy - 2, 5, 5);
+        }
+      } else if (badge === 'sonar_eyes') {
+        // #23 洞悉万物！：双眼放金光
+        const eyeOff = Math.round(5 * scale);
+        ctx.fillStyle = '#fef08a';
+        ctx.beginPath();
+        ctx.arc(cx - eyeOff, cy - 3, 4, 0, Math.PI * 2);
+        ctx.arc(cx + eyeOff, cy - 3, 4, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (badge === 'amnesia_q') {
+        // #25 失忆 / #31 ???：头顶 ??? 气泡
+        const floatY = headY - 12 + Math.round(Math.sin(now * 0.008) * 3);
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillRect(cx - 18, floatY - 12, 36, 16);
+        ctx.strokeStyle = '#1e293b';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(cx - 18, floatY - 12, 36, 16);
+        ctx.fillStyle = '#7e22ce';
+        ctx.font = '700 12px monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('???', cx, floatY - 4);
+      } else if (badge === 'blush') {
+        // #26 柠檬派对：羞涩脸红
+        ctx.fillStyle = 'rgba(244, 114, 182, 0.72)';
+        ctx.fillRect(cx - 13, cy + 1, 7, 4);
+        ctx.fillRect(cx + 6, cy + 1, 7, 4);
+      } else if (badge === 'wizard_eyes') {
+        // #27 你是巫师吗？：斗鸡眼晕眩态
+        const spin = Math.round(Math.sin(now * 0.02) * 2);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(cx - 10, cy - 5, 8, 8);
+        ctx.fillRect(cx + 2, cy - 5, 8, 8);
+        ctx.fillStyle = '#9333ea';
+        ctx.fillRect(cx - 4 + spin, cy - 2, 3, 3);
+        ctx.fillRect(cx + 2 - spin, cy - 2, 3, 3);
+      } else if (badge === 'sleepy_zzz') {
+        // #41 我好困…：飘浮 Zzz
+        const phase = (now % 1800) / 1800;
+        ctx.fillStyle = '#93c5fd';
+        ctx.font = '700 13px monospace';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.globalAlpha = Math.max(0.25, 1 - phase * 0.7);
+        ctx.fillText('Zzz', cx + 12 + Math.round(phase * 10), headY - 4 - Math.round(phase * 14));
       }
       ctx.restore();
     }
@@ -3030,8 +3320,18 @@
           if (tempAlpha < 1) {
             ctx.globalAlpha *= tempAlpha;
           }
-          if (typeof ctx.filter === 'string' && pet.tempFilter && PET_TEMP_FILTER_MAP[pet.tempFilter]) {
-            ctx.filter = PET_TEMP_FILTER_MAP[pet.tempFilter];
+          if (typeof ctx.filter === 'string' && pet.tempFilter) {
+            if (pet.tempFilter === 'rainbow_cycle') {
+              const hue = Math.floor((nowMs * 0.42) % 360);
+              ctx.filter = `hue-rotate(${hue}deg) saturate(1.85) brightness(1.12)`;
+            } else if (pet.tempFilter === 'pacman_flash') {
+              const isBlue = Math.floor(nowMs / 110) % 2 === 0;
+              ctx.filter = isBlue
+                ? 'sepia(1) hue-rotate(190deg) saturate(3.2) brightness(1.25)'
+                : 'brightness(1.75) contrast(1.25) saturate(0.2)';
+            } else if (PET_TEMP_FILTER_MAP[pet.tempFilter]) {
+              ctx.filter = PET_TEMP_FILTER_MAP[pet.tempFilter];
+            }
           }
           const wobbleOffsetX = pet.tempWobble ? Math.round(Math.sin(nowMs * 0.02) * 4) : 0;
           const wobbleRotRad = pet.tempWobble ? Math.sin(nowMs * 0.014) * 0.14 : 0;
@@ -3050,7 +3350,8 @@
           if (wobbleRotRad !== 0) {
             ctx.rotate(wobbleRotRad);
           }
-          const flipCombined = Boolean(pet.facingFlipX) !== Boolean(f.microFlipX);
+          const flipCombined =
+            (Boolean(pet.facingFlipX) !== Boolean(f.microFlipX)) !== Boolean(pet.tempFlipX);
           if (flipCombined) {
             ctx.scale(-1, 1);
           }
@@ -3065,17 +3366,41 @@
           if (Number.isFinite(f.alphaTint) && f.alphaTint < 255) {
             ctx.globalAlpha *= Math.max(0, f.alphaTint / 255);
           }
-          ctx.drawImage(
-            petImage,
-            f.xCrop,
-            f.yCrop,
-            f.width,
-            f.height,
-            -f.xPivot,
-            -f.yPivot,
-            f.width,
-            f.height
-          );
+          const pixelateLevel =
+            Number.isFinite(pet.tempPixelateLevel) && pet.tempPixelateLevel > 1
+              ? Math.min(16, Math.round(pet.tempPixelateLevel))
+              : 0;
+          if (pixelateLevel > 1 && typeof document !== 'undefined' && typeof document.createElement === 'function') {
+            // #37 复古视觉：真低分辨率下采样马赛克像素化绘制
+            const lowW = Math.max(4, Math.floor(f.width / Math.max(2, pixelateLevel * 0.5)));
+            const lowH = Math.max(4, Math.floor(f.height / Math.max(2, pixelateLevel * 0.5)));
+            if (!this._pixelateCanvas) {
+              this._pixelateCanvas = document.createElement('canvas');
+            }
+            this._pixelateCanvas.width = lowW;
+            this._pixelateCanvas.height = lowH;
+            const pctx = this._pixelateCanvas.getContext('2d');
+            if (pctx) {
+              pctx.imageSmoothingEnabled = false;
+              pctx.clearRect(0, 0, lowW, lowH);
+              pctx.drawImage(petImage, f.xCrop, f.yCrop, f.width, f.height, 0, 0, lowW, lowH);
+              ctx.drawImage(this._pixelateCanvas, 0, 0, lowW, lowH, -f.xPivot, -f.yPivot, f.width, f.height);
+            } else {
+              ctx.drawImage(petImage, f.xCrop, f.yCrop, f.width, f.height, -f.xPivot, -f.yPivot, f.width, f.height);
+            }
+          } else {
+            ctx.drawImage(
+              petImage,
+              f.xCrop,
+              f.yCrop,
+              f.width,
+              f.height,
+              -f.xPivot,
+              -f.yPivot,
+              f.width,
+              f.height
+            );
+          }
           ctx.restore();
         }
       } else {
@@ -3140,6 +3465,9 @@
         ctx.restore();
         ctx.globalAlpha = prevAlpha;
       }
+
+      // 药丸专属头顶/面部贴纸与状态标识
+      this._drawPetOverlayBadge(pet);
     }
 
     /**
@@ -3590,9 +3918,12 @@
       const petScale = frame.pet && Number.isFinite(frame.pet.scale) ? frame.pet.scale : 2;
       const assets = frame.assets && typeof frame.assets === 'object' ? frame.assets : null;
 
-      // 1. 地面红血泊与爆炸焦痕（最底）
+      // 1. 地面红血泊、药丸水渍/焦油滩与爆炸焦痕（最底）
       if (frame.fx && frame.fx.stains) {
         this._drawWaterStains(frame.fx.stains, petScale, assets);
+      }
+      if (frame.fx && frame.fx.pillPuddles) {
+        this._drawPillPuddles(frame.fx.pillPuddles);
       }
       if (frame.fx && frame.fx.bombCraters) {
         this._drawBombCraters(frame.fx.bombCraters, assets);

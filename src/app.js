@@ -1885,12 +1885,17 @@
       };
     }
 
-    // Batch 5B：集中管理全部卡牌多段演出定时器、巡逻飞行路径、追踩位移弧线、冲击波与红烟尾迹，确保 resetTransientCardEffects() 100% 原子清场
+    // Batch 5B/6B：集中管理卡牌与药丸多段演出定时器、位移弧线、冲击波、水渍与尾迹，确保原子清场零残留
     const activeCardTimers = new Set();
+    const activePillTimers = new Set();
     let cardPerimeterFlight = null;
     let cardLeapMotion = null;
+    let pillSlipMotion = null;
     const cardShockwaves = [];
+    const pillPuddles = [];
     let cardTrailCarryMs = 0;
+    let pillTrailCarryMs = 0;
+    let pubertyEatCount = 0;
     let lastCanvasCursor = '';
 
     function clearActiveCardTimers() {
@@ -1900,10 +1905,122 @@
       activeCardTimers.clear();
     }
 
+    function clearActivePillTimers() {
+      for (const timerId of activePillTimers) {
+        window.clearTimeout(timerId);
+      }
+      activePillTimers.clear();
+      if (pillSfxDelayTimer !== null) {
+        window.clearTimeout(pillSfxDelayTimer);
+        pillSfxDelayTimer = null;
+      }
+    }
+
+    function schedulePillTimeout(delayMs, fn) {
+      if (typeof fn !== 'function') return null;
+      const safeDelay = Number.isFinite(delayMs) && delayMs > 0 ? Math.round(delayMs) : 0;
+      const id = window.setTimeout(() => {
+        activePillTimers.delete(id);
+        if (isDestroyed || fluteMode.isSpared()) return;
+        fn();
+      }, safeDelay);
+      activePillTimers.add(id);
+      return id;
+    }
+
+    function spawnPillPuddle(spec = null) {
+      const s = spec && typeof spec === 'object' ? spec : {};
+      if (pillPuddles.length >= 6) {
+        pillPuddles.shift();
+      }
+      pillPuddles.push({
+        active: true,
+        kind: typeof s.kind === 'string' && s.kind ? s.kind : 'lemon',
+        x: Number.isFinite(s.x) ? s.x : currentPet.x,
+        y: Number.isFinite(s.y) ? s.y : currentPet.y + metrics.groundOffsetY,
+        radius: Number.isFinite(s.radius) && s.radius > 0 ? s.radius : 48,
+        ageMs: 0,
+        durationMs: Number.isFinite(s.durationMs) && s.durationMs > 0 ? s.durationMs : 8000,
+        alpha: 1,
+        slowZone: Boolean(s.slowZone),
+        slowMultiplier: Number.isFinite(s.slowMultiplier) && s.slowMultiplier > 0 ? s.slowMultiplier : 0.45,
+        fromPill: true,
+      });
+    }
+
+    function startPillSlipSlide(spec = null) {
+      const s = spec && typeof spec === 'object' ? spec : {};
+      const distance = Number.isFinite(s.distance) && s.distance > 0 ? s.distance : 140;
+      const durationMs = Number.isFinite(s.durationMs) && s.durationMs > 60 ? s.durationMs : 680;
+      const hasCursor = mouse.inside && Number.isFinite(mouse.x) && Number.isFinite(mouse.y);
+      const ang = Number.isFinite(s.angle)
+        ? s.angle
+        : hasCursor
+          ? Math.atan2(mouse.y - currentPet.y, mouse.x - currentPet.x)
+          : Math.random() * Math.PI * 2;
+      const clampedTarget = clampAnchor(
+        { x: anchor.x + Math.cos(ang) * distance, y: anchor.y + Math.sin(ang) * distance },
+        viewport.width,
+        viewport.height,
+        metrics.clampMargin
+      );
+      pillSlipMotion = {
+        elapsedMs: 0,
+        durationMs,
+        startX: anchor.x,
+        startY: anchor.y,
+        targetX: clampedTarget.x,
+        targetY: clampedTarget.y,
+        liftPx: Number.isFinite(s.liftPx) && s.liftPx > 0 ? s.liftPx : 0,
+      };
+    }
+
+    function resetTransientPillEffects(options = null) {
+      const opts = options && typeof options === 'object' ? options : {};
+      clearActivePillTimers();
+      cancelPillBurstSequence();
+      pillSlipMotion = null;
+      pillPuddles.length = 0;
+      pillTrailCarryMs = 0;
+      if (opts.resetSessionCounters) {
+        pubertyEatCount = 0;
+      }
+      if (pillTempEffects && typeof pillTempEffects.reset === 'function') {
+        pillTempEffects.reset();
+      }
+      if (opts.clearCompanions !== false && companionPool && typeof companionPool.clearFromPill === 'function') {
+        companionPool.clearFromPill();
+      }
+      if (opts.clearSpecialDrops && specialDropPool && typeof specialDropPool.clearFromPill === 'function') {
+        specialDropPool.clearFromPill();
+      }
+      if (opts.clearSpawnedPills && pillPool && typeof pillPool.clearFromPill === 'function') {
+        pillPool.clearFromPill();
+      }
+      if (opts.cancelBombs && bombPool && typeof bombPool.cancelActiveBombs === 'function') {
+        bombPool.cancelActiveBombs();
+      }
+      if (stateMachine && typeof stateMachine.resetCardTransientState === 'function') {
+        stateMachine.resetCardTransientState(performance.now());
+      }
+      if (opts.clearBanners && pillPool && typeof pillPool.hideBanner === 'function') {
+        pillPool.hideBanner();
+      }
+      updatePetTransform();
+      return { ok: true };
+    }
+
     function spawnCardShockwave(spec = null) {
       const s = spec && typeof spec === 'object' ? spec : {};
       const size = s.size === 'large' ? 'large' : s.size === 'small' ? 'small' : 'medium';
-      const durationMs = size === 'large' ? 480 : size === 'medium' ? 400 : 340;
+      const durationMs =
+        Number.isFinite(s.durationMs) && s.durationMs > 80
+          ? s.durationMs
+          : size === 'large'
+            ? 480
+            : size === 'medium'
+              ? 400
+              : 340;
       if (cardShockwaves.length >= 8) {
         cardShockwaves.shift();
       }
@@ -1911,6 +2028,8 @@
         x: currentPet.x,
         y: currentPet.y + metrics.groundOffsetY,
         size,
+        maxRadius: Number.isFinite(s.maxRadius) && s.maxRadius > 10 ? s.maxRadius : null,
+        fillColor: typeof s.fillColor === 'string' && s.fillColor ? s.fillColor : null,
         color: typeof s.color === 'string' && s.color ? s.color : '#dc2626',
         ageMs: 0,
         durationMs,
@@ -2113,9 +2232,130 @@
             gravity: 135,
             radius: spec.radius || 10,
             colorTheme: 'red',
-            fromCard: true,
+            fromCard: !spec.fromPill,
+            fromPill: Boolean(spec.fromPill),
           });
         }
+      } else if (pattern === 'pill_range_down') {
+        const count = Number.isSafeInteger(spec.count) && spec.count > 0 ? spec.count : 3;
+        for (let i = 0; i < count; i += 1) {
+          const ang = aimAngle + (i - (count - 1) / 2) * 0.22;
+          bulletPool.spawnBullet({
+            x: ox,
+            y: oy,
+            vx: Math.cos(ang) * 58,
+            vy: Math.sin(ang) * 58,
+            z: 20,
+            vz: 16,
+            gravity: 540,
+            radius: 10,
+            colorTheme: 'red',
+            fromPill: true,
+          });
+        }
+      } else if (pattern === 'pill_range_up') {
+        const speed = 380;
+        bulletPool.spawnBullet({
+          x: ox,
+          y: oy,
+          vx: Math.cos(aimAngle) * speed,
+          vy: Math.sin(aimAngle) * speed,
+          z: 24,
+          vz: 14,
+          gravity: 26,
+          radius: 10,
+          maxLifetimeMs: 3600,
+          colorTheme: 'red',
+          fromPill: true,
+        });
+      } else if (pattern === 'pill_tears_down_heavy') {
+        const speed = 105;
+        bulletPool.spawnBullet({
+          x: ox,
+          y: oy,
+          vx: Math.cos(aimAngle) * speed,
+          vy: Math.sin(aimAngle) * speed,
+          z: 26,
+          vz: 38,
+          gravity: 155,
+          radius: Number.isFinite(spec.radius) ? spec.radius : 20,
+          visualScale: 1.45,
+          colorTheme: 'red',
+          fromPill: true,
+        });
+      } else if (pattern === 'pill_wizard_cross') {
+        const angles = spec.doubleShot
+          ? [aimAngle - Math.PI / 4, aimAngle + Math.PI / 4, aimAngle - (Math.PI * 3) / 4, aimAngle + (Math.PI * 3) / 4]
+          : [aimAngle - Math.PI / 4, aimAngle + Math.PI / 4];
+        for (let i = 0; i < angles.length; i += 1) {
+          const ang = angles[i];
+          bulletPool.spawnBullet({
+            x: ox,
+            y: oy,
+            vx: Math.cos(ang) * 240,
+            vy: Math.sin(ang) * 240,
+            z: 20,
+            vz: 22,
+            gravity: 130,
+            radius: 9.5,
+            colorTheme: 'red',
+            fromPill: true,
+          });
+        }
+      } else if (pattern === 'pill_horf_ipecac') {
+        const count = Number.isSafeInteger(spec.count) && spec.count > 0 ? spec.count : 1;
+        for (let i = 0; i < count; i += 1) {
+          const ang = aimAngle + (i - (count - 1) / 2) * 0.28;
+          bulletPool.spawnBullet({
+            x: ox,
+            y: oy,
+            vx: Math.cos(ang) * 255,
+            vy: Math.sin(ang) * 255,
+            z: 24,
+            vz: 145,
+            gravity: 270,
+            radius: 14,
+            color: '#4ade80',
+            tintColor: '#22c55e',
+            smokeBurstColor: '#4ade80',
+            colorTheme: 'red',
+            fromPill: true,
+          });
+        }
+      } else if (pattern === 'pill_shot_speed_down_bubbles') {
+        const count = Number.isSafeInteger(spec.count) && spec.count > 0 ? spec.count : 5;
+        const lifetimeMs = Number.isFinite(spec.lifetimeMs) && spec.lifetimeMs > 0 ? spec.lifetimeMs : 4000;
+        for (let i = 0; i < count; i += 1) {
+          const ang = aimAngle + (i - (count - 1) / 2) * 0.24;
+          bulletPool.spawnBullet({
+            x: ox + Math.cos(ang) * 14,
+            y: oy + Math.sin(ang) * 14,
+            vx: Math.cos(ang) * 44,
+            vy: Math.sin(ang) * 44,
+            z: 26,
+            vz: 12,
+            gravity: 12,
+            radius: 11,
+            maxLifetimeMs: lifetimeMs,
+            colorTheme: 'red',
+            fromPill: true,
+          });
+        }
+      } else if (pattern === 'pill_shot_speed_up_sniper') {
+        const speed = 640;
+        bulletPool.spawnBullet({
+          x: ox,
+          y: oy,
+          vx: Math.cos(aimAngle) * speed,
+          vy: Math.sin(aimAngle) * speed,
+          z: 22,
+          vz: 6,
+          gravity: 18,
+          radius: 9.5,
+          maxLifetimeMs: 2600,
+          colorTheme: 'red',
+          fromPill: true,
+        });
       }
     }
 
@@ -2450,56 +2690,272 @@
       return { pickedCard, effect, progressLabel };
     }
 
+    function buildPillExecutionContext(resolved, nowMs) {
+      return {
+        rng: Math.random,
+        getMood() {
+          return Number.isFinite(economySnapshot.mood) ? economySnapshot.mood : 100;
+        },
+        playSfx(name, opts) {
+          if (!name) return;
+          audioManager.unlock();
+          audioManager.play(name, opts);
+        },
+        spawnParticles(preset, count = 14, offset = null) {
+          if (!pillPool || !preset) return;
+          const ox = currentPet.x + (offset && Number.isFinite(offset.offsetX) ? offset.offsetX : 0);
+          const oy = currentPet.y + (offset && Number.isFinite(offset.offsetY) ? offset.offsetY : 0);
+          pillPool.spawnParticles(preset, ox, oy, count);
+        },
+        spawnSmoke(count = 10, opts = null) {
+          if (!bulletPool) return;
+          const o = opts && typeof opts === 'object' ? opts : {};
+          const ox = currentPet.x + (Number.isFinite(o.offsetX) ? o.offsetX : 0);
+          const oy = currentPet.y + (Number.isFinite(o.offsetY) ? o.offsetY : 0);
+          bulletPool.spawnSmokeBurst({
+            x: ox,
+            y: oy,
+            count,
+            color: typeof o.color === 'string' && o.color ? o.color : '#e2e8f0',
+            durationMs: 700,
+          });
+        },
+        spawnBloodStain(opts = null) {
+          if (!bulletPool) return;
+          const o = opts && typeof opts === 'object' ? opts : {};
+          const ox = currentPet.x + (Number.isFinite(o.offsetX) ? o.offsetX : 0);
+          const oy = currentPet.y + metrics.groundOffsetY + (Number.isFinite(o.offsetY) ? o.offsetY : 0);
+          bulletPool.spawnStain({
+            x: ox,
+            y: oy,
+            radius: Number.isFinite(o.radius) ? o.radius : 18,
+            durationMs: 3000,
+          });
+        },
+        spawnShockwave(spec) {
+          spawnCardShockwave(spec);
+        },
+        spawnPuddle(spec) {
+          spawnPillPuddle(spec);
+        },
+        startLeap(spec) {
+          const s = spec && typeof spec === 'object' ? spec : {};
+          startPillSlipSlide({
+            distance: 0,
+            durationMs: Number.isFinite(s.durationMs) ? s.durationMs : 460,
+            liftPx: Number.isFinite(s.liftPx) ? s.liftPx : 48,
+          });
+        },
+        startSlipSlide(spec) {
+          startPillSlipSlide(spec);
+        },
+        teleport(mode) {
+          let pt;
+          if (mode === 'short_random') {
+            const ang = Math.random() * Math.PI * 2;
+            const dist = 70 + Math.random() * 90;
+            pt = { x: anchor.x + Math.cos(ang) * dist, y: anchor.y + Math.sin(ang) * dist };
+          } else {
+            pt = pickSafeWorkAreaPoint('random');
+          }
+          anchor = clampAnchor(pt, viewport.width, viewport.height, metrics.clampMargin);
+          orbitBlend = 0;
+          updatePetTransform();
+        },
+        triggerExpression(expressionId, durationMs = 2200) {
+          if (typeof stateMachine.triggerPillExpression === 'function') {
+            stateMachine.triggerPillExpression(expressionId, durationMs);
+          } else if (typeof stateMachine.triggerCardExpression === 'function') {
+            stateMachine.triggerCardExpression(expressionId, durationMs);
+          }
+        },
+        triggerSkill(skill, opts = null) {
+          if (typeof stateMachine.triggerPillSkill === 'function') {
+            stateMachine.triggerPillSkill(
+              skill || 'bounce',
+              Object.assign({}, opts && typeof opts === 'object' ? opts : null, { fromPill: true }),
+              performance.now()
+            );
+          }
+        },
+        fireTears(spec) {
+          emitCardTears(Object.assign({}, spec, { fromPill: true }));
+        },
+        spawnCompanion(kind, opts = null) {
+          if (!companionPool) return null;
+          const o = opts && typeof opts === 'object' ? opts : {};
+          return companionPool.spawn(
+            Object.assign({}, o, {
+              kind,
+              originX: currentPet.x + (Number.isFinite(o.offsetX) ? o.offsetX : 0),
+              originY: currentPet.y + (Number.isFinite(o.offsetY) ? o.offsetY : 0),
+              source: 'pill',
+              fromPill: true,
+              workArea,
+              viewport,
+              timestamp: performance.now(),
+            })
+          );
+        },
+        spawnSpecialDrop(kind, opts = null) {
+          if (!specialDropPool) return false;
+          if (specialDropPool.getActiveDropCount() >= specialDropPool.getMaxDrops()) return false;
+          const spawned = specialDropPool.spawnDrop({
+            kind,
+            originX: currentPet.x,
+            originY: currentPet.y,
+            source: 'pill',
+            fromCard: false,
+            fromPill: true,
+            workArea,
+            viewport,
+            timestamp: performance.now(),
+          });
+          return Boolean(spawned);
+        },
+        spawnBomb(opts = null) {
+          const assetsAvail = getAvailableV102Assets();
+          if (
+            assetsAvail.mega_troll_bomb &&
+            bombPool &&
+            bombPool.getActiveBombCount() < 1 &&
+            !getLocalNonFullscreenBombGuardReason()
+          ) {
+            refreshFullscreenStatusAsync(false).then((fsInfo) => {
+              const fsPaused = Boolean(fsInfo && fsInfo.fullscreenPaused);
+              if (!fsPaused && !isBombGuardBlocked(fsPaused) && bombPool && bombPool.getActiveBombCount() < 1) {
+                bombPool.spawnBomb({
+                  originX: currentPet.x,
+                  originY: currentPet.y,
+                  workArea,
+                  viewport,
+                  guardBlocked: false,
+                  assetsAvailable: true,
+                  fromPill: true,
+                  timestamp: performance.now(),
+                });
+              } else if (bulletPool) {
+                bulletPool.spawnSmokeBurst({ x: currentPet.x, y: currentPet.y, count: 10, durationMs: 600 });
+              }
+            });
+          } else if (bulletPool) {
+            bulletPool.spawnSmokeBurst({ x: currentPet.x, y: currentPet.y, count: 10, durationMs: 600 });
+          }
+        },
+        spawnCoin(kind = 'random', opts = null) {
+          if (!coinPool) return false;
+          let resolvedKind = kind;
+          if (kind === 'random') {
+            const r = Math.random();
+            resolvedKind = r < 0.12 ? 'dime' : r < 0.36 ? 'nickel' : 'penny';
+          }
+          const src = opts && typeof opts.source === 'string' ? opts.source : 'pill';
+          const spawned = coinPool.spawnCoin({
+            kind: resolvedKind,
+            originX: currentPet.x,
+            originY: currentPet.y,
+            source: src,
+            fromPill: true,
+            workArea,
+            viewport,
+            timestamp: performance.now(),
+          });
+          return Boolean(spawned);
+        },
+        collectAllDesktopCoins() {
+          if (!coinPool || typeof coinPool.collectAllActiveCoins !== 'function') return 0;
+          const collected = coinPool.collectAllActiveCoins(performance.now());
+          if (Array.isArray(collected) && collected.length > 0 && bridge && typeof bridge.earnCoins === 'function') {
+            for (let i = 0; i < collected.length; i += 1) {
+              const item = collected[i];
+              bridge.earnCoins({
+                source: 'pickup',
+                kind: item.kind,
+                amount: item.value,
+              });
+            }
+          }
+          return Array.isArray(collected) ? collected.length : 0;
+        },
+        spawnPill(opts = null) {
+          if (!pillPool) return false;
+          const assetsAvail = getAvailableV102Assets();
+          if (!assetsAvail.pill) return false;
+          const o = opts && typeof opts === 'object' ? opts : {};
+          const spawned = pillPool.spawnPill({
+            colorId: Number.isSafeInteger(Number(o.colorId)) ? Number(o.colorId) : null,
+            excludeEffectIds: Array.isArray(o.excludeEffectIds) ? o.excludeEffectIds : [46],
+            catalog: pocketCatalog,
+            originX: currentPet.x,
+            originY: currentPet.y,
+            source: typeof o.source === 'string' ? o.source : 'pill_vurp',
+            fromPill: true,
+            workArea,
+            viewport,
+            assetsAvailable: true,
+            timestamp: performance.now(),
+          });
+          return Boolean(spawned);
+        },
+        applyTempEffect(patch) {
+          if (pillTempEffects && typeof pillTempEffects.applyPatch === 'function') {
+            pillTempEffects.applyPatch(patch);
+          }
+        },
+        schedule(delayMs, fn) {
+          return schedulePillTimeout(delayMs, fn);
+        },
+        incrementPubertyCount(step = 1) {
+          pubertyEatCount += Number.isFinite(step) ? Math.max(1, Math.round(step)) : 1;
+          return pubertyEatCount;
+        },
+        resetPubertyCount() {
+          pubertyEatCount = 0;
+        },
+        adjustDailyLuck(delta) {
+          if (!Number.isFinite(delta) || delta === 0) return;
+          if (bridge && typeof bridge.collectPocketPill === 'function') {
+            bridge
+              .collectPocketPill({
+                colorId: Number(resolved.collectColorId) || 1,
+                effectId: Number(resolved.collectEffectId) || 17,
+                reward: { dailyLuckDelta: Math.round(delta) },
+              })
+              .catch(() => {});
+          }
+        },
+        grantSafeReward(reward) {
+          if (!reward || typeof reward !== 'object') return;
+          if (bridge && typeof bridge.collectPocketPill === 'function') {
+            bridge
+              .collectPocketPill({
+                colorId: Number(resolved.collectColorId) || 1,
+                effectId: Number(resolved.collectEffectId) || 0,
+                reward,
+              })
+              .catch(() => {});
+          }
+        },
+        showToast(text, durationMs = 2200) {
+          if (typeof text === 'string' && text.trim()) {
+            showPetToast(text.trim(), durationMs, performance.now());
+          }
+        },
+      };
+    }
+
     function executePillPetEffect(resolved, nowMs) {
       if (!resolved || typeof resolved !== 'object') return;
-
-      // 1. 吞服音效 + 极性/大药丸强化音效（pill_gulp + thumbs_up / thumbs_down / fart / amplified / fart_mega）
       audioManager.unlock();
+      if (pillEffectsApi && typeof pillEffectsApi.executePillEffect === 'function') {
+        const ctx = buildPillExecutionContext(resolved, nowMs);
+        pillEffectsApi.executePillEffect(resolved, ctx);
+        return;
+      }
+      // 极简兜底
       audioManager.play('pill_gulp');
-      if (pillSfxDelayTimer !== null) {
-        window.clearTimeout(pillSfxDelayTimer);
-        pillSfxDelayTimer = null;
-      }
-      if (resolved.sfx && resolved.sfx !== 'pill_gulp') {
-        const sfxName = resolved.sfx;
-        const sfxVol = resolved.isHorse ? 1.0 : 0.9;
-        pillSfxDelayTimer = window.setTimeout(() => {
-          pillSfxDelayTimer = null;
-          if (isDestroyed) return;
-          audioManager.play(sfxName, { volumeScale: sfxVol });
-        }, 120);
-      }
-
-      // 2. 粒子演出（零交互，自动过期）
-      if (pillPool && resolved.particlePreset) {
-        pillPool.spawnParticles(resolved.particlePreset, currentPet.x, currentPet.y, resolved.isHorse || resolved.isGold ? 18 : 14);
-      }
-
-      // 3. 安全临时状态/视觉特效（覆盖刷新，到期 100% 复原，绝不污染持久存档）
       if (pillTempEffects && typeof pillTempEffects.applyFromResolvedPill === 'function') {
         pillTempEffects.applyFromResolvedPill(resolved);
-      }
-
-      // 4. 衍生安全动作（严格携带 fromPill: true，绝不二次掉落或产币）
-      const act = resolved.action;
-      if (!act || typeof act !== 'object') return;
-
-      if (act.type === 'teleport_random') {
-        const pt = pickSafeWorkAreaPoint('random');
-        anchor = clampAnchor(pt, viewport.width, viewport.height, metrics.clampMargin);
-        orbitBlend = 0;
-        updatePetTransform();
-        if (pillPool) pillPool.spawnParticles('stars', currentPet.x, currentPet.y, 14);
-      } else if (act.type === 'expression') {
-        if (typeof stateMachine.triggerPillExpression === 'function') {
-          stateMachine.triggerPillExpression(act.expressionId || 'happy_giggle', act.durationMs || 2200);
-        } else if (typeof stateMachine.triggerCardExpression === 'function') {
-          stateMachine.triggerCardExpression(act.expressionId || 'happy_giggle', act.durationMs || 2200);
-        }
-      } else if (act.type === 'pill_skill' || act.type === 'chariot_dash') {
-        if (typeof stateMachine.triggerPillSkill === 'function') {
-          stateMachine.triggerPillSkill(act.skill || 'bounce', { durationMs: act.durationMs }, nowMs);
-        }
       }
     }
 
@@ -3599,6 +4055,17 @@
         return;
       }
 
+      // #29 成瘾！：焦虑打颤期间点击宠物会被吓一跳弹开
+      if (
+        event.button === 0 &&
+        pillTempEffects &&
+        pillTempEffects.getState().skittishOnClick &&
+        isPointInCircle(event.clientX, event.clientY, currentPet.x, currentPet.y, currentPet.hitRadius)
+      ) {
+        const recoilAng = Math.atan2(currentPet.y - event.clientY, currentPet.x - event.clientX) || Math.random() * Math.PI * 2;
+        startPillSlipSlide({ angle: recoilAng, distance: 120, durationMs: 360, liftPx: 32 });
+      }
+
       const accepted = inputRouter.handlePointerDown({
         x: event.clientX,
         y: event.clientY,
@@ -3959,6 +4426,7 @@
         if (companionPool) companionPool.clear();
         if (bombPool) bombPool.clear();
         resetTransientCardEffects({ cancelBombs: true, clearBanners: true, restoreFlightOrigin: false });
+        resetTransientPillEffects({ cancelBombs: true, clearBanners: true, clearCompanions: true, clearSpecialDrops: true, clearSpawnedPills: true });
         passThrough.forceThrough({ reason: 'flute-collapse', notifyMain: true });
         syncTrayStateNow();
         syncPanelStateNow();
@@ -4013,6 +4481,7 @@
           if (companionPool) companionPool.clear();
           if (bombPool) bombPool.clear();
           resetTransientCardEffects({ cancelBombs: true, clearBanners: true, restoreFlightOrigin: false });
+          resetTransientPillEffects({ cancelBombs: true, clearBanners: true, clearCompanions: true, clearSpecialDrops: true, clearSpawnedPills: true });
           passThrough.evaluate(mouse, getActiveHitTargets());
         } else if (bombPool) {
           bombPool.cancelActiveBombs();
@@ -4079,6 +4548,7 @@
         if (companionPool) companionPool.clear();
         if (bombPool) bombPool.clear();
         resetTransientCardEffects({ cancelBombs: true, clearBanners: true, restoreFlightOrigin: false });
+        resetTransientPillEffects({ cancelBombs: true, clearBanners: true, clearCompanions: true, clearSpecialDrops: true, clearSpawnedPills: true });
         passThrough.forceThrough({ reason: 'app-quit', notifyMain: true });
         scheduleConfigSave(
           {
@@ -4259,8 +4729,72 @@
         unsubscribers.push(
           bridge.onDevTrigger((payload) => {
             if (!payload || typeof payload.kind !== 'string') return;
-            if (payload.kind === 'card_showcase_stop') {
+            if (
+              payload.kind === 'showcase_stop' ||
+              payload.kind === 'card_showcase_stop' ||
+              payload.kind === 'pill_showcase_stop'
+            ) {
               resetTransientCardEffects({ cancelBombs: true, clearBanners: true });
+              resetTransientPillEffects({
+                cancelBombs: true,
+                clearBanners: true,
+                clearCompanions: true,
+                clearSpecialDrops: true,
+                clearSpawnedPills: true,
+              });
+              return;
+            }
+            if (payload.kind === 'pill_direct' || payload.kind === 'pill_showcase_step') {
+              if (isDestroyed || fluteMode.isSpared()) return;
+              const pillId = Number(payload.pillId);
+              if (!Number.isSafeInteger(pillId) || pillId < 0 || pillId > 49) return;
+              const isHorse = Boolean(payload.isHorse || payload.horse);
+              if (payload.kind === 'pill_showcase_step') {
+                resetTransientCardEffects({ cancelBombs: true, clearBanners: false });
+                resetTransientPillEffects({
+                  cancelBombs: true,
+                  clearBanners: false,
+                  clearCompanions: true,
+                  clearSpecialDrops: true,
+                  clearSpawnedPills: true,
+                });
+              } else {
+                cancelPillBurstSequence();
+              }
+              const colorId = isHorse
+                ? (pillEffectsApi && pillEffectsApi.HORSE_PILL_COLOR_ID) || 15
+                : Number.isSafeInteger(Number(payload.colorId)) && Number(payload.colorId) >= 1 && Number(payload.colorId) <= 13
+                  ? Number(payload.colorId)
+                  : (pillId % 13) + 1;
+              const resolved =
+                pillEffectsApi && typeof pillEffectsApi.resolvePillConsumption === 'function'
+                  ? pillEffectsApi.resolvePillConsumption({ colorId, effectId: pillId })
+                  : null;
+              if (!resolved) return;
+
+              let hudCrop = null;
+              let pickupCrop = null;
+              if (pocketCatalog && Array.isArray(pocketCatalog.pill_colors)) {
+                const colorEntry = pocketCatalog.pill_colors.find((c) => c && Number(c.color_id) === colorId) || null;
+                if (colorEntry) {
+                  hudCrop = colorEntry.hud_crop || null;
+                  pickupCrop = colorEntry.pickup_crop || null;
+                }
+              }
+
+              const progressLabel =
+                typeof payload.progressLabel === 'string' ? payload.progressLabel.trim() : '';
+              if (payload.kind === 'pill_showcase_step') {
+                const labelName =
+                  (typeof payload.displayName === 'string' && payload.displayName) || resolved.name_zh || `pill#${pillId}`;
+                console.log(`[dev-pill-showcase] ${progressLabel} ${labelName}`);
+              }
+              applySinglePillEffectStep(resolved, {
+                hudCrop,
+                pickupCrop,
+                progressLabel,
+                timestamp: performance.now(),
+              });
               return;
             }
             if (payload.kind === 'card_showcase_step') {
@@ -4268,6 +4802,13 @@
               const cardId = Number(payload.cardId);
               if (!Number.isSafeInteger(cardId)) return;
               resetTransientCardEffects({ cancelBombs: true, clearBanners: false });
+              resetTransientPillEffects({
+                cancelBombs: true,
+                clearBanners: false,
+                clearCompanions: true,
+                clearSpecialDrops: true,
+                clearSpawnedPills: true,
+              });
               const allCards = pocketCatalog && pocketCatalog.ready
                 ? [
                     ...(Array.isArray(pocketCatalog.tarot_cards) ? pocketCatalog.tarot_cards : []),
@@ -4390,14 +4931,21 @@
 
       syncViewportIfNeeded();
 
-      // 1. 推进 .anm2 时间轴、招式与 M4 演出（饶恕/溜溜笛/击破复活/番茄钟连招）以及按压微缩放回弹
-      stateMachine.update(safeDtMs, now);
+      // 1. 推进 .anm2 时间轴、招式与 M4 演出（受 #41 好困 0.5× / #42 好兴奋 1.8× 时间流速调制）以及按压微缩放回弹
+      const pillTempPre = pillTempEffects ? pillTempEffects.getState() : null;
+      const pillTimeScale =
+        pillTempPre && Number.isFinite(pillTempPre.timeScale) && pillTempPre.timeScale > 0
+          ? pillTempPre.timeScale
+          : 1;
+      const scaledActionDtMs = Math.min(90, Math.max(0, safeDtMs * pillTimeScale));
+
+      stateMachine.update(scaledActionDtMs, now);
       const pressScale = pressFeedback.update(dtSec);
 
       // 2. 推进固定对象池泪弹、水花、烟雾、3 秒血泊淡出与桌面硬币池（CAPTURE / THROUGH 态均传入最新有限光标坐标供弯勺追踪）
       const cursorPos =
         Number.isFinite(mouse.x) && Number.isFinite(mouse.y) ? { x: mouse.x, y: mouse.y } : null;
-      bulletPool.update(safeDtMs, viewport, cursorPos);
+      bulletPool.update(scaledActionDtMs, viewport, cursorPos);
       if (coinPool) {
         coinPool.update(safeDtMs, now);
         if (typeof coinPool.updateHover === 'function') {
@@ -4449,13 +4997,36 @@
         );
       }
 
-      // 3. 待机原地小半径转圈 + 卡牌专属运动（XXI-世界巡逻飞行、I-魔术师？磁极排斥、III-女皇红烟尾迹）
+      // 3. 待机原地小半径转圈 + 卡牌/药丸专属运动与地面水渍推进
       const petState = stateMachine.getState();
       const cardTempNow = petTempEffects ? petTempEffects.getState() : null;
       const pillTempNow = pillTempEffects ? pillTempEffects.getState() : null;
+
+      let tarSlowFactor = 1;
+      if (pillPuddles.length > 0) {
+        const petGroundY = currentPet.y + metrics.groundOffsetY;
+        for (let i = pillPuddles.length - 1; i >= 0; i -= 1) {
+          const pd = pillPuddles[i];
+          pd.ageMs += safeDtMs;
+          if (pd.ageMs >= pd.durationMs) {
+            pillPuddles.splice(i, 1);
+            continue;
+          }
+          const remain = pd.durationMs - pd.ageMs;
+          pd.alpha = remain < 1200 ? Math.max(0, remain / 1200) : 1;
+          if (pd.slowZone) {
+            const dist = Math.hypot(currentPet.x - pd.x, petGroundY - pd.y);
+            if (dist <= pd.radius * 1.1) {
+              tarSlowFactor = Math.min(tarSlowFactor, pd.slowMultiplier || 0.45);
+            }
+          }
+        }
+      }
+
       const idleSpeedMult =
         (cardTempNow && Number.isFinite(cardTempNow.speedMultiplier) ? cardTempNow.speedMultiplier : 1) *
-        (pillTempNow && Number.isFinite(pillTempNow.speedMultiplier) ? pillTempNow.speedMultiplier : 1);
+        (pillTempNow && Number.isFinite(pillTempNow.speedMultiplier) ? pillTempNow.speedMultiplier : 1) *
+        tarSlowFactor;
       const idleFrozen = Boolean((cardTempNow && cardTempNow.frozen) || (pillTempNow && pillTempNow.frozen));
 
       if (cardShockwaves.length > 0) {
@@ -4507,8 +5078,26 @@
         if (t >= 1) {
           cardLeapMotion = null;
         }
+      } else if (pillSlipMotion) {
+        pillSlipMotion.elapsedMs += safeDtMs;
+        const t = Math.min(1, pillSlipMotion.elapsedMs / Math.max(1, pillSlipMotion.durationMs));
+        const easeOut = 1 - (1 - t) * (1 - t);
+        anchor = clampAnchor(
+          {
+            x: pillSlipMotion.startX + (pillSlipMotion.targetX - pillSlipMotion.startX) * easeOut,
+            y: pillSlipMotion.startY + (pillSlipMotion.targetY - pillSlipMotion.startY) * easeOut,
+          },
+          viewport.width,
+          viewport.height,
+          metrics.clampMargin
+        );
+        orbitBlend = 0;
+        if (t >= 1) {
+          pillSlipMotion = null;
+        }
       } else if (petState === 'idle' && !inputRouter.isPressing() && !idleFrozen) {
-        orbitAngle = (orbitAngle + dtSec * IDLE_ORBIT_RAD_PER_SEC * idleSpeedMult) % (Math.PI * 2);
+        const orbitSpeedMult = pillTempNow && pillTempNow.dizzyOrbit ? Math.max(3.6, idleSpeedMult * 2.5) : idleSpeedMult;
+        orbitAngle = (orbitAngle + dtSec * IDLE_ORBIT_RAD_PER_SEC * orbitSpeedMult) % (Math.PI * 2);
         if (orbitBlend < 1) {
           orbitBlend = Math.min(1, orbitBlend + dtSec / ORBIT_RESUME_DURATION_SEC);
         }
@@ -4528,6 +5117,22 @@
             );
           }
         }
+        // #24 费洛蒙：鼠标靠近时主动粘人贴贴
+        if (pillTempNow && pillTempNow.attractMouse && mouse.inside && Number.isFinite(mouse.x) && Number.isFinite(mouse.y)) {
+          const adx = mouse.x - currentPet.x;
+          const ady = mouse.y - currentPet.y;
+          const dist = Math.hypot(adx, ady);
+          if (dist > 36 && dist < 240) {
+            const ang = Math.atan2(ady, adx);
+            const pull = Math.min(165, dist * 1.45) * dtSec;
+            anchor = clampAnchor(
+              { x: anchor.x + Math.cos(ang) * pull, y: anchor.y + Math.sin(ang) * pull },
+              viewport.width,
+              viewport.height,
+              metrics.clampMargin
+            );
+          }
+        }
       } else if (petState !== 'idle') {
         orbitBlend = 0;
       }
@@ -4540,6 +5145,22 @@
         }
       } else {
         cardTrailCarryMs = 0;
+      }
+
+      if (pillTempNow && pillTempNow.trailPreset && !fluteMode.isSpared()) {
+        pillTrailCarryMs += safeDtMs;
+        if (pillTrailCarryMs >= 160) {
+          pillTrailCarryMs = 0;
+          if (pillTempNow.trailPreset === 'wind_afterimage' && pillPool) {
+            pillPool.spawnParticles('stars', currentPet.x, currentPet.y, 2);
+          } else if (pillTempNow.trailPreset === 'rainbow_sparkle' && pillPool) {
+            pillPool.spawnParticles('confetti', currentPet.x, currentPet.y - 8, 3);
+          } else if (pillTempNow.trailPreset === 'green_gas' && bulletPool) {
+            bulletPool.spawnSmokeBurst({ x: currentPet.x, y: currentPet.y + 10, count: 2, color: '#4ade80', durationMs: 420 });
+          }
+        }
+      } else {
+        pillTrailCarryMs = 0;
       }
       updatePetTransform();
 
@@ -4630,18 +5251,32 @@
         ? pillTempEffects.getState()
         : {
             scaleMultiplier: 1,
+            scaleXMultiplier: 1,
+            scaleYMultiplier: 1,
             speedMultiplier: 1,
+            timeScale: 1,
             filter: null,
+            pixelateLevel: 0,
             aura: null,
             auraIntensity: 1,
+            overlayBadge: null,
+            overlayScale: 1,
             frozen: false,
             wobble: false,
+            flipY: false,
+            flipX: false,
+            shakeIntensity: 0,
+            hoverLiftPx: 0,
           };
       const combinedTempScale = Math.min(
-        1.85,
-        Math.max(0.4, (cardTempState.scaleMultiplier || 1) * (pillTempState.scaleMultiplier || 1))
+        2.0,
+        Math.max(0.3, (cardTempState.scaleMultiplier || 1) * (pillTempState.scaleMultiplier || 1))
       );
       const combinedTempAura = cardTempState.aura || pillTempState.aura || null;
+      const pillSlipLiftPx =
+        pillSlipMotion && pillSlipMotion.liftPx > 0
+          ? Math.round(Math.sin(Math.min(1, pillSlipMotion.elapsedMs / Math.max(1, pillSlipMotion.durationMs)) * Math.PI) * pillSlipMotion.liftPx)
+          : 0;
 
       const frame = {
         state: stateLabel,
@@ -4670,16 +5305,20 @@
           groundY: currentPet.y + metrics.groundOffsetY,
           scale: currentPet.scale,
           tempScaleMultiplier: combinedTempScale,
-          tempScaleXMultiplier: cardTempState.scaleXMultiplier || 1,
-          tempScaleYMultiplier: cardTempState.scaleYMultiplier || 1,
+          tempScaleXMultiplier: (cardTempState.scaleXMultiplier || 1) * (pillTempState.scaleXMultiplier || 1),
+          tempScaleYMultiplier: (cardTempState.scaleYMultiplier || 1) * (pillTempState.scaleYMultiplier || 1),
           cardAura: cardTempState.aura || null,
           pillAura: pillTempState.aura || null,
           tempAura: combinedTempAura,
           tempFilter: cardTempState.filter || pillTempState.filter || null,
+          tempPixelateLevel: pillTempState.pixelateLevel || 0,
+          tempOverlayBadge: pillTempState.overlayBadge || null,
+          tempOverlayScale: pillTempState.overlayScale || 1,
           tempAlpha: Number.isFinite(cardTempState.alpha) ? cardTempState.alpha : 1,
-          tempFlipY: Boolean(cardTempState.flipY),
+          tempFlipY: Boolean(cardTempState.flipY || pillTempState.flipY),
+          tempFlipX: Boolean(pillTempState.flipX),
           tempSpinRotationRad: cardTempState.spinRotationRad || 0,
-          tempShakeIntensity: cardTempState.shakeIntensity || 0,
+          tempShakeIntensity: Math.max(cardTempState.shakeIntensity || 0, pillTempState.shakeIntensity || 0),
           tempGroundShadowWarning: Boolean(cardTempState.groundShadowWarning),
           tempGroundShadowPulseScale: cardTempState.groundShadowPulseScale || 1,
           tempFrozen: Boolean(cardTempState.frozen || pillTempState.frozen),
@@ -4692,7 +5331,11 @@
           facingY: currentPet.facingY,
           facingFlipX: animState.flipX,
           visible: animState.visible && !cardTempState.hidden,
-          extraLiftPx: animState.extraLiftPx + (cardTempState.hoverLiftPx || 0),
+          extraLiftPx:
+            animState.extraLiftPx +
+            (cardTempState.hoverLiftPx || 0) +
+            (pillTempState.hoverLiftPx || 0) +
+            pillSlipLiftPx,
           state: stateLabel,
           anm2Frame,
           spriteImage,
@@ -4740,6 +5383,7 @@
           coinFx: coinPool ? coinPool.getCoinFxSlots() : [],
           cardParticles: cardPool ? cardPool.getParticleSlots() : [],
           cardShockwaves: cardShockwaves.slice(),
+          pillPuddles: pillPuddles.slice(),
           pillParticles: pillPool ? pillPool.getParticleSlots() : [],
           bombs: bombPool ? bombPool.getBombSlots() : [],
           bombExplosions: bombPool ? bombPool.getExplosionSlots() : [],
@@ -4833,8 +5477,10 @@
       if (cardPool) cardPool.clear();
       if (pillPool) pillPool.clear();
       if (specialDropPool) specialDropPool.clear();
+      if (companionPool) companionPool.clear();
       if (bombPool) bombPool.clear();
       resetTransientCardEffects({ cancelBombs: true, clearBanners: true, restoreFlightOrigin: false });
+      resetTransientPillEffects({ cancelBombs: true, clearBanners: true, clearCompanions: true, clearSpecialDrops: true, clearSpawnedPills: true, resetSessionCounters: true });
       debugHud.destroy();
       passThrough.forceThrough({ reason: 'unload', notifyMain: true, forceSend: true });
     }
@@ -5058,6 +5704,8 @@
       pillTempEffects,
       pillBurstRunner,
       triggerPillBurstSequence,
+      resetTransientCardEffects,
+      resetTransientPillEffects,
       v102DropEngine,
       audioManager,
       spawnV102Drop,
