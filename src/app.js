@@ -788,7 +788,7 @@
         })
       : null;
 
-    const [userConfig, skillsFile, initialAssetBundle] = await Promise.all([
+    const [userConfig, skillsFile, initialAssetBundle, initialPocketCatalog] = await Promise.all([
       bridge && typeof bridge.getConfig === 'function'
         ? bridge.getConfig().catch(() => null)
         : Promise.resolve(null),
@@ -798,9 +798,14 @@
       bridge && typeof bridge.getAssetBundle === 'function'
         ? bridge.getAssetBundle().catch(() => null)
         : Promise.resolve(null),
+      bridge && typeof bridge.getPocketCatalog === 'function'
+        ? bridge.getPocketCatalog().catch(() => null)
+        : Promise.resolve(null),
       bmfont ? bmfont.load() : Promise.resolve(null),
     ]);
     let assetBundle = initialAssetBundle;
+    let pocketCatalog =
+      initialPocketCatalog && initialPocketCatalog.ready ? initialPocketCatalog : null;
 
     if (bmfont) {
       ns.bmfont = bmfont;
@@ -1010,6 +1015,32 @@
       v102DropsApi && typeof v102DropsApi.V102DropEngine === 'function'
         ? new v102DropsApi.V102DropEngine()
         : null;
+
+    const cardEffectsApi = ns.cardEffects || null;
+    const petTempEffects =
+      cardEffectsApi && typeof cardEffectsApi.PetTempEffectController === 'function'
+        ? new cardEffectsApi.PetTempEffectController()
+        : null;
+
+    const cardPool = ns.CardPool
+      ? new ns.CardPool({
+          eventBus,
+        })
+      : null;
+
+    const pocketCatalogHelper = ns.pocketCatalog || null;
+    let pocketCodex =
+      pocketCatalogHelper && typeof pocketCatalogHelper.sanitizePocketCodex === 'function'
+        ? pocketCatalogHelper.sanitizePocketCodex(userConfig && userConfig.pocket_codex)
+        : {
+            collected_tarot_ids: [],
+            collected_reverse_tarot_ids: [],
+            collected_pill_color_ids: [],
+            collected_pill_effect_ids: [],
+          };
+
+    // 单动作互斥守卫：当某次招式已命中特殊掉落时，抑制该次招式原有的普通硬币掉落
+    let suppressNormalCoinForCurrentAction = false;
 
     let economySnapshot =
       userConfig && userConfig.economy && typeof userConfig.economy === 'object'
@@ -1357,6 +1388,7 @@
       },
       onSpawnCoin: (spec) => {
         if (!spec || fluteMode.isSpared()) return;
+        if (suppressNormalCoinForCurrentAction) return;
         if (!coinDropEnabled) {
           const resolved = coinPool
             ? coinPool.resolveCoinSpec(Object.assign({}, spec, { luck: getEffectiveLuck() }))
@@ -1485,6 +1517,14 @@
       if (nextBundle.sfx) {
         decodedSfx = await audioManager.preloadFromBundle(nextBundle.sfx);
       }
+      if (bridge && typeof bridge.getPocketCatalog === 'function') {
+        try {
+          const refreshedPocket = await bridge.getPocketCatalog();
+          pocketCatalog = refreshedPocket && refreshedPocket.ready ? refreshedPocket : null;
+        } catch (_err) {
+          /* 保持当前状态 */
+        }
+      }
       syncTrayStateNow();
       syncPanelStateNow();
       return {
@@ -1514,7 +1554,201 @@
           typeof spriteLoader.hasLuckyPennyAssets === 'function' ? spriteLoader.hasLuckyPennyAssets() : false,
         mega_troll_bomb:
           typeof spriteLoader.hasMegaTrollBombAssets === 'function' ? spriteLoader.hasMegaTrollBombAssets() : false,
+        card: Boolean(
+          typeof spriteLoader.hasTarotCardAssets === 'function' &&
+            spriteLoader.hasTarotCardAssets() &&
+            pocketCatalog &&
+            pocketCatalog.ready
+        ),
       };
+    }
+
+    function pickSafeWorkAreaPoint(mode = 'random') {
+      const margin = Math.max(metrics.clampMargin, 64);
+      const ax = workArea && Number.isFinite(workArea.x) ? workArea.x : 0;
+      const ay = workArea && Number.isFinite(workArea.y) ? workArea.y : 0;
+      const aw = workArea && Number.isFinite(workArea.width) && workArea.width > 0 ? workArea.width : viewport.width;
+      const ah = workArea && Number.isFinite(workArea.height) && workArea.height > 0 ? workArea.height : viewport.height;
+      const minX = ax + margin;
+      const maxX = Math.max(minX, ax + aw - margin);
+      const minY = ay + margin;
+      const maxY = Math.max(minY, ay + ah - margin);
+
+      if (mode === 'center') {
+        return { x: Math.round((minX + maxX) / 2), y: Math.round((minY + maxY) / 2) };
+      }
+      if (mode === 'corner') {
+        const corners = [
+          { x: Math.round(minX + 24), y: Math.round(minY + 24) },
+          { x: Math.round(maxX - 24), y: Math.round(minY + 24) },
+          { x: Math.round(minX + 24), y: Math.round(maxY - 24) },
+          { x: Math.round(maxX - 24), y: Math.round(maxY - 24) },
+        ];
+        return corners[Math.floor(Math.random() * corners.length)];
+      }
+      return {
+        x: Math.round(minX + Math.random() * Math.max(1, maxX - minX)),
+        y: Math.round(minY + Math.random() * Math.max(1, maxY - minY)),
+      };
+    }
+
+    function executeCardPetEffect(effect, pickedCard, nowMs) {
+      if (!effect || typeof effect !== 'object') return;
+
+      // 1. 核真翻牌音效 + 卡牌专属特效音
+      audioManager.unlock();
+      audioManager.play(effect.flipSfx || (pickedCard.reversed ? 'card_flip_dark' : 'card_flip_light'));
+      if (effect.sfx && effect.sfx !== effect.flipSfx) {
+        audioManager.play(effect.sfx, { volumeScale: 0.85 });
+      } else if (pickedCard.reversed) {
+        audioManager.play('devil_card', { volumeScale: 0.45 });
+      }
+
+      // 2. 粒子演出（零交互，自动过期）
+      if (cardPool && effect.particlePreset) {
+        cardPool.spawnParticles(effect.particlePreset, currentPet.x, currentPet.y, 16);
+      }
+
+      // 3. 安全临时桌宠演出（严禁套娃掉落，严禁永久污染存档）
+      const act = effect.action;
+      if (!act || typeof act !== 'object') return;
+
+      if (act.type === 'teleport_center') {
+        const pt = pickSafeWorkAreaPoint('center');
+        anchor = clampAnchor(pt, viewport.width, viewport.height, metrics.clampMargin);
+        orbitBlend = 0;
+        updatePetTransform();
+        if (cardPool) cardPool.spawnParticles('stars', currentPet.x, currentPet.y, 14);
+      } else if (act.type === 'teleport_corner') {
+        const pt = pickSafeWorkAreaPoint('corner');
+        anchor = clampAnchor(pt, viewport.width, viewport.height, metrics.clampMargin);
+        orbitBlend = 0;
+        updatePetTransform();
+        if (act.expressionId && typeof stateMachine.triggerCardExpression === 'function') {
+          stateMachine.triggerCardExpression(act.expressionId, act.durationMs || 2400);
+        }
+        if (cardPool) cardPool.spawnParticles('stars', currentPet.x, currentPet.y, 12);
+      } else if (act.type === 'moon_teleport') {
+        const pt = pickSafeWorkAreaPoint('random');
+        anchor = clampAnchor(pt, viewport.width, viewport.height, metrics.clampMargin);
+        orbitBlend = 0;
+        updatePetTransform();
+        if (petTempEffects && act.aura) {
+          petTempEffects.applyTempAura(act.aura, act.durationMs || 8000);
+        }
+        if (cardPool) cardPool.spawnParticles(effect.particlePreset || 'stars', currentPet.x, currentPet.y, 14);
+      } else if (act.type === 'scale_temp') {
+        if (petTempEffects) {
+          petTempEffects.applyTempScale(act.scaleMultiplier || 1.35, act.durationMs || 10000);
+          if (act.aura) {
+            petTempEffects.applyTempAura(act.aura, act.durationMs || 10000);
+          }
+        }
+      } else if (act.type === 'aura') {
+        if (petTempEffects && act.aura) {
+          petTempEffects.applyTempAura(act.aura, act.durationMs || 8000);
+        }
+      } else if (act.type === 'expression') {
+        if (typeof stateMachine.triggerCardExpression === 'function') {
+          stateMachine.triggerCardExpression(act.expressionId || 'happy_giggle', act.durationMs || 2200);
+        }
+      } else if (act.type === 'shadow_dizzy') {
+        if (petTempEffects && act.aura) {
+          petTempEffects.applyTempAura(act.aura, act.durationMs || 3600);
+        }
+        if (typeof stateMachine.triggerCardExpression === 'function') {
+          stateMachine.triggerCardExpression(act.expressionId || 'sleepy_chill', act.durationMs || 3600);
+        }
+      } else if (act.type === 'chariot_dash') {
+        if (petTempEffects && act.aura) {
+          petTempEffects.applyTempAura(act.aura, act.auraDurationMs || 5000);
+        }
+        if (typeof stateMachine.triggerCardSkill === 'function') {
+          stateMachine.triggerCardSkill('bounce', { durationMs: act.durationMs || 2400 }, nowMs);
+        }
+      } else if (act.type === 'card_skill') {
+        if (typeof stateMachine.triggerCardSkill === 'function') {
+          stateMachine.triggerCardSkill(act.skill, { durationMs: act.durationMs }, nowMs);
+        }
+      } else if (act.type === 'card_bomb') {
+        const assetsAvail = getAvailableV102Assets();
+        if (assetsAvail.mega_troll_bomb && bombPool && bombPool.getActiveBombCount() < 1 && !getLocalNonFullscreenBombGuardReason()) {
+          refreshFullscreenStatusAsync(false).then((fsInfo) => {
+            const fsPaused = Boolean(fsInfo && fsInfo.fullscreenPaused);
+            if (!fsPaused && !isBombGuardBlocked(fsPaused) && bombPool && bombPool.getActiveBombCount() < 1) {
+              bombPool.spawnBomb({
+                originX: currentPet.x,
+                originY: currentPet.y,
+                workArea,
+                viewport,
+                guardBlocked: false,
+                assetsAvailable: true,
+                timestamp: performance.now(),
+              });
+            } else {
+              bulletPool.spawnSmokeBurst({ x: currentPet.x, y: currentPet.y, count: 10, durationMs: 600 });
+            }
+          });
+        } else {
+          bulletPool.spawnSmokeBurst({ x: currentPet.x, y: currentPet.y, count: 10, durationMs: 600 });
+        }
+      }
+    }
+
+    function handleDesktopCardCollected(pickedCard, clickNow = performance.now()) {
+      if (!pickedCard || !Number.isSafeInteger(pickedCard.cardId)) return null;
+      const effect =
+        cardEffectsApi && typeof cardEffectsApi.getCardEffect === 'function'
+          ? cardEffectsApi.getCardEffect(pickedCard.cardId)
+          : null;
+
+      executeCardPetEffect(effect, pickedCard, clickNow);
+
+      const isReversed = Boolean(pickedCard.reversed);
+      const localCollectedList = isReversed
+        ? pocketCodex && Array.isArray(pocketCodex.collected_reverse_tarot_ids)
+          ? pocketCodex.collected_reverse_tarot_ids
+          : []
+        : pocketCodex && Array.isArray(pocketCodex.collected_tarot_ids)
+        ? pocketCodex.collected_tarot_ids
+        : [];
+      const preCheckedIsNew = !localCollectedList.includes(Number(pickedCard.cardId));
+
+      const bannerPayload = {
+        cardId: pickedCard.cardId,
+        reversed: isReversed,
+        nameZh: pickedCard.nameZh || '',
+        crop: pickedCard.crop || null,
+        isNew: preCheckedIsNew,
+      };
+      if (cardPool) {
+        cardPool.showBanner(bannerPayload);
+      }
+
+      if (bridge && typeof bridge.collectPocketCard === 'function') {
+        bridge
+          .collectPocketCard({
+            cardId: pickedCard.cardId,
+            reversed: isReversed,
+            reward: effect && effect.reward ? effect.reward : null,
+          })
+          .then((res) => {
+            if (!res || !res.ok) return;
+            if (res.pocket_codex && typeof res.pocket_codex === 'object') {
+              pocketCodex = Object.assign({}, res.pocket_codex);
+            }
+            if (Boolean(res.isNew) !== preCheckedIsNew && cardPool) {
+              cardPool.showBanner(Object.assign({}, bannerPayload, { isNew: Boolean(res.isNew) }));
+            }
+            if (res.justUnlockedReverse) {
+              window.setTimeout(() => {
+                showPetToast('正位图鉴集齐！逆位塔罗已解锁', 3400, performance.now());
+              }, 3300);
+            }
+          })
+          .catch(() => {});
+      }
+      return { pickedCard, effect };
     }
 
     function spawnV102Drop(kind, source = 'action', timestamp = performance.now(), devMeta = null) {
@@ -1633,6 +1867,7 @@
         refreshFullscreenStatusAsync(isDev).then((fsInfo) => {
           const fsPaused = Boolean(fsInfo && fsInfo.fullscreenPaused);
           if (fsPaused || isBombGuardBlocked(fsPaused)) {
+            if (!isDev) suppressNormalCoinForCurrentAction = false;
             emitDev(
               Object.assign(
                 { ok: false },
@@ -1642,6 +1877,7 @@
             return;
           }
           if (!bombPool || bombPool.getActiveBombCount() >= 1) {
+            if (!isDev) suppressNormalCoinForCurrentAction = false;
             emitDev(Object.assign({ ok: false }, buildBombDiagnosticPayload('bomb_already_active', fsInfo)));
             return;
           }
@@ -1655,6 +1891,7 @@
             timestamp: performance.now(),
           });
           if (!spawnedBomb) {
+            if (!isDev) suppressNormalCoinForCurrentAction = false;
             emitDev(Object.assign({ ok: false }, buildBombDiagnosticPayload('spawn_bomb_failed', fsInfo)));
             return;
           }
@@ -1668,30 +1905,87 @@
         return true;
       }
 
+      if (kind === 'card' || kind === 'tarot_card_upright' || kind === 'tarot_card_reverse') {
+        if (!assetsAvail.card || !cardPool || !pocketCatalog || !pocketCatalog.ready) {
+          emitDev({ ok: false, reason: 'missing_tarot_card_assets' });
+          return false;
+        }
+        if (cardPool.getActiveCardCount() >= cardPool.getMaxCards()) {
+          emitDev({ ok: false, reason: 'card_cap_reached' });
+          return false;
+        }
+        const forceReversed =
+          kind === 'tarot_card_reverse' ? true : kind === 'tarot_card_upright' ? false : undefined;
+        const picked =
+          typeof ns.pickRandomTarotCard === 'function'
+            ? ns.pickRandomTarotCard(
+                pocketCatalog,
+                pocketCodex.collected_tarot_ids,
+                Math.random,
+                forceReversed !== undefined ? { forceReversed } : null
+              )
+            : null;
+        if (!picked) {
+          emitDev({ ok: false, reason: 'no_tarot_card_available' });
+          return false;
+        }
+        const spawnedCard = cardPool.spawnCard({
+          card: picked,
+          originX: currentPet.x,
+          originY: currentPet.y,
+          source,
+          workArea,
+          viewport,
+          assetsAvailable: true,
+          timestamp,
+        });
+        if (!spawnedCard) {
+          emitDev({ ok: false, reason: 'spawn_card_failed' });
+          return false;
+        }
+        emitDev({
+          ok: true,
+          x: spawnedCard.targetX,
+          y: spawnedCard.targetY,
+          reason: `card#${spawnedCard.cardId}:${spawnedCard.reversed ? 'reverse' : 'upright'}:${spawnedCard.nameZh}`,
+        });
+        return true;
+      }
+
       emitDev({ ok: false, reason: `unknown_kind:${kind}` });
       return false;
     }
 
     function triggerV102ActionRoll(action, options = {}) {
-      if (!v102DropEngine || fluteMode.isSpared() || !stateMachine.isPetVisible()) return [];
+      if (!v102DropEngine || fluteMode.isSpared() || !stateMachine.isPetVisible()) {
+        return { drop: null, suppressNormalCoin: false };
+      }
       const nowMs =
         options && Number.isFinite(options.timestamp) ? options.timestamp : performance.now();
-      // 仅按本地非全屏状态判定 bombAllowed，全屏态交给 spawnV102Drop 实时刷新复核，彻底杜绝退出全屏后永久卡死
-      const drops = v102DropEngine.rollForAction(action, {
+      const outcome = v102DropEngine.rollSingleDrop(action, {
         dailyLuck: getEffectiveDailyLuck(),
-        nowMs,
         isBombKnockback: Boolean(options && options.isBombKnockback),
+        fromCard: Boolean(options && options.fromCard),
+        isReminder: Boolean(options && options.isReminder),
         activeCounts: {
           golden_penny: coinPool ? coinPool.getActiveCountByKind('golden') : 0,
           mega_troll_bomb: bombPool ? bombPool.getActiveBombCount() : 0,
+          card: cardPool ? cardPool.getActiveCardCount() : 0,
         },
         availableAssets: getAvailableV102Assets(),
         bombAllowed: !getLocalNonFullscreenBombGuardReason(),
       });
-      for (let i = 0; i < drops.length; i += 1) {
-        spawnV102Drop(drops[i], action, nowMs);
+      if (outcome && outcome.drop) {
+        const spawned = spawnV102Drop(outcome.drop, action, nowMs);
+        return {
+          drop: spawned ? outcome.drop : null,
+          suppressNormalCoin: Boolean(spawned && outcome.suppressNormalCoin),
+        };
       }
-      return drops;
+      return {
+        drop: null,
+        suppressNormalCoin: Boolean(outcome && outcome.suppressNormalCoin),
+      };
     }
 
     function syncActiveTearMods() {
@@ -1725,6 +2019,12 @@
         const coinTargets = coinPool.getHitTargets();
         for (let i = 0; i < coinTargets.length; i += 1) {
           targets.push(coinTargets[i]);
+        }
+      }
+      if (cardPool) {
+        const cardTargets = cardPool.getHitTargets();
+        for (let i = 0; i < cardTargets.length; i += 1) {
+          targets.push(cardTargets[i]);
         }
       }
       if (stateMachine.isPetInteractive()) {
@@ -2008,6 +2308,19 @@
               amount: picked.value,
             });
           }
+          return;
+        }
+      }
+
+      // v1.0.2 Batch 3 桌面塔罗牌拾取优先级高于宠物手势（命中卡牌立刻翻牌并消费事件，绝不漏给 input_router）
+      if (event.button === 0 && cardPool) {
+        audioManager.unlock();
+        const clickNow = performance.now();
+        const pickedCard = cardPool.collectCardAt(event.clientX, event.clientY, clickNow);
+        if (pickedCard) {
+          beginPointerPress(event);
+          inputRouter.cancel();
+          handleDesktopCardCollected(pickedCard, clickNow);
           return;
         }
       }
@@ -2391,7 +2704,9 @@
         clearAllPointerPresses();
         closeAgentParchment(false);
         if (coinPool) coinPool.clear();
+        if (cardPool) cardPool.clear();
         if (bombPool) bombPool.clear();
+        if (petTempEffects) petTempEffects.reset();
         passThrough.forceThrough({ reason: 'flute-collapse', notifyMain: true });
         syncTrayStateNow();
         syncPanelStateNow();
@@ -2421,7 +2736,7 @@
             },
           });
         }
-        triggerV102ActionRoll('dragging', { timestamp: ts });
+        // Batch 3 铁律：拖拽彻底移除掉落触发权，仅保留溜溜笛与表情互动
       }),
 
       eventBus.on('pet:idle_action', (payload) => {
@@ -2440,7 +2755,9 @@
         const isSpared = Boolean(payload && payload.reason === 'spared');
         if (isSpared) {
           if (coinPool) coinPool.clear();
+          if (cardPool) cardPool.clear();
           if (bombPool) bombPool.clear();
+          if (petTempEffects) petTempEffects.reset();
           passThrough.evaluate(mouse, getActiveHitTargets());
         } else if (bombPool) {
           bombPool.cancelActiveBombs();
@@ -2460,16 +2777,25 @@
 
       eventBus.on('pet:state_change', (payload) => {
         if (!payload || typeof payload !== 'object') return;
-        if (
-          payload.to === 'slam' ||
-          payload.to === 'spin' ||
-          payload.to === 'bounce' ||
-          payload.to === 'happy'
-        ) {
-          triggerV102ActionRoll(payload.to, {
-            timestamp: Number.isFinite(payload.timestamp) ? payload.timestamp : performance.now(),
-            isBombKnockback: Boolean(payload.isBombKnockback),
-          });
+        const ts = Number.isFinite(payload.timestamp) ? payload.timestamp : performance.now();
+        if (payload.to === 'slam' || payload.to === 'spin' || payload.to === 'bounce') {
+          suppressNormalCoinForCurrentAction = false;
+          if (payload.isBombKnockback || payload.fromCard || payload.isReminder) {
+            suppressNormalCoinForCurrentAction = true;
+          } else {
+            const rollRes = triggerV102ActionRoll(payload.to, {
+              timestamp: ts,
+              isBombKnockback: Boolean(payload.isBombKnockback),
+              fromCard: Boolean(payload.fromCard),
+              isReminder: Boolean(payload.isReminder),
+            });
+            suppressNormalCoinForCurrentAction = Boolean(rollRes && rollRes.suppressNormalCoin);
+          }
+        } else if (payload.to === 'happy') {
+          suppressNormalCoinForCurrentAction = true;
+          triggerV102ActionRoll('happy', { timestamp: ts });
+        } else if (payload.to === 'idle') {
+          suppressNormalCoinForCurrentAction = false;
         }
         if (
           payload.to === 'idle' &&
@@ -2488,7 +2814,9 @@
         clearAllPointerPresses();
         closeAgentParchment(false);
         if (coinPool) coinPool.clear();
+        if (cardPool) cardPool.clear();
         if (bombPool) bombPool.clear();
+        if (petTempEffects) petTempEffects.reset();
         passThrough.forceThrough({ reason: 'app-quit', notifyMain: true });
         scheduleConfigSave(
           {
@@ -2588,6 +2916,12 @@
             if (payload.economy && typeof payload.economy === 'object') {
               economySnapshot = Object.assign({}, payload.economy);
             }
+            if (payload.pocket_codex && typeof payload.pocket_codex === 'object') {
+              pocketCodex =
+                pocketCatalogHelper && typeof pocketCatalogHelper.sanitizePocketCodex === 'function'
+                  ? pocketCatalogHelper.sanitizePocketCodex(payload.pocket_codex)
+                  : Object.assign({}, payload.pocket_codex);
+            }
             let modsDirty = false;
             if (payload.basement && typeof payload.basement === 'object' && Array.isArray(payload.basement.collected_item_ids)) {
               collectedItemIds = normalizeIntegerIdList(payload.basement.collected_item_ids);
@@ -2617,12 +2951,18 @@
       if (typeof bridge.onFeedHappy === 'function') {
         unsubscribers.push(
           bridge.onFeedHappy((payload) => {
+            const wasAlreadyHappy = stateMachine.getState() === 'happy';
+            const nowTs = performance.now();
             eventBus.emit('pet:feed_happy', {
               supplyId: payload && typeof payload.supplyId === 'string' ? payload.supplyId : '',
               supplyName: payload && typeof payload.supplyName === 'string' ? payload.supplyName : '',
               spentCoins: payload && Number.isFinite(payload.spentCoins) ? payload.spentCoins : 0,
-              timestamp: performance.now(),
+              timestamp: nowTs,
             });
+            // 连续喂食刷新 happy 态时（state_change 不重复发射）同样执行一次喂食专属 50:50 轮盘
+            if (wasAlreadyHappy && stateMachine.getState() === 'happy') {
+              triggerV102ActionRoll('happy', { timestamp: nowTs });
+            }
           })
         );
       }
@@ -2755,6 +3095,13 @@
       if (coinPool) {
         coinPool.update(safeDtMs, now);
       }
+      if (cardPool) {
+        cardPool.update(safeDtMs, now);
+        cardPool.updateHover(mouse);
+      }
+      if (petTempEffects) {
+        petTempEffects.update(safeDtMs);
+      }
       if (bombPool) {
         const fsNowMs = Date.now();
         if (
@@ -2838,6 +3185,10 @@
         mouse.inside &&
         isPointInCircle(mouse.x, mouse.y, fluteTarget.x, fluteTarget.y, fluteTarget.hitRadius);
 
+      const tempEffectState = petTempEffects
+        ? petTempEffects.getState()
+        : { scaleMultiplier: 1, aura: null };
+
       const frame = {
         state: stateLabel,
         animName: animState.name,
@@ -2864,6 +3215,8 @@
           groundX: currentPet.x,
           groundY: currentPet.y + metrics.groundOffsetY,
           scale: currentPet.scale,
+          tempScaleMultiplier: tempEffectState.scaleMultiplier,
+          tempAura: tempEffectState.aura,
           pressScaleX: pressScale.scaleX,
           pressScaleY: pressScale.scaleY,
           bodyRadius: currentPet.bodyRadius,
@@ -2888,6 +3241,8 @@
         },
         coins: coinPool ? coinPool.getCoinSlots() : [],
         coinTargets: coinPool ? coinPool.getHitTargets() : [],
+        cards: cardPool ? cardPool.getCardSlots() : [],
+        cardBanner: cardPool ? cardPool.getBannerState() : null,
         walletCoins: Number.isFinite(economySnapshot.coins) ? economySnapshot.coins : 0,
         reminderHint: reminderHint.active
           ? {
@@ -2911,6 +3266,7 @@
           splashes: bulletPool.getSplashSlots(),
           smokes: bulletPool.getSmokeSlots(),
           coinFx: coinPool ? coinPool.getCoinFxSlots() : [],
+          cardParticles: cardPool ? cardPool.getParticleSlots() : [],
           bombs: bombPool ? bombPool.getBombSlots() : [],
           bombExplosions: bombPool ? bombPool.getExplosionSlots() : [],
           bombCraters: bombPool ? bombPool.getCraterSlots() : [],
@@ -3000,7 +3356,9 @@
       clearAllPointerPresses();
       bulletPool.clear();
       if (coinPool) coinPool.clear();
+      if (cardPool) cardPool.clear();
       if (bombPool) bombPool.clear();
+      if (petTempEffects) petTempEffects.reset();
       debugHud.destroy();
       passThrough.forceThrough({ reason: 'unload', notifyMain: true, forceSend: true });
     }
@@ -3089,6 +3447,38 @@
         activeExplosions: bombPool ? bombPool.getActiveExplosionCount() : 0,
         activeCraters: bombPool ? bombPool.getActiveCraterCount() : 0,
       }),
+      getCardStatus: () => ({
+        activeCards: cardPool ? cardPool.getActiveCardCount() : 0,
+        slots: cardPool
+          ? cardPool
+              .getCardSlots()
+              .filter((c) => c.active)
+              .map((c) => ({
+                cardId: c.cardId,
+                reversed: c.reversed,
+                nameZh: c.nameZh,
+                phase: c.phase,
+                x: Math.round(c.x),
+                y: Math.round(c.y),
+              }))
+          : [],
+        banner: cardPool ? cardPool.getBannerState() : null,
+      }),
+      getPocketCodex: () => Object.assign({}, pocketCodex),
+      getTempEffects: () => (petTempEffects ? petTempEffects.getState() : { scaleMultiplier: 1, aura: null }),
+      collectActiveCardForTest: (index = 0) => {
+        if (!cardPool) return null;
+        const active = cardPool.getCardSlots().filter((c) => c.active && !c.collected);
+        const target = active[index] || null;
+        if (!target) return null;
+        // 确保测试可立即拾取
+        if (target.phase === 'appear' && target.animTick < 10) {
+          target.animTick = 10;
+        }
+        const picked = cardPool.collectCardAt(target.x, target.y, performance.now());
+        if (!picked) return null;
+        return handleDesktopCardCollected(picked, performance.now());
+      },
       spawnV102Drop: (kind, source = 'dev_trigger', devMeta = null) =>
         spawnV102Drop(kind, source, performance.now(), devMeta),
       reloadAssetsNow: () =>

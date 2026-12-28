@@ -1,12 +1,16 @@
 /**
- * 糖梅宝宝桌宠 · v1.0.2 统一动作掉落判定引擎（Batch 2，为 Batch 3/4 预留卡牌/药丸插槽）
+ * 糖梅宝宝桌宠 · v1.0.2 全局单掉落互斥轮盘判定引擎（Batch 3 重构版）
  *
  * 单一职责：
- *   - 统一管理招式（slam / spin / bounce）与全动作（含 happy / 6 种待机自主动作 / dragging）掉落判定；
- *   - 强制拖拽防微刷冷却（>= 5000ms），系统态（intro / spare / summon / defeated / hidden）与被炸弹飞绝不参与掉落；
- *   - 方案 A 当日幸运值倍率公式：luckMultiplier = 1 + clamp(dailyLuck, 0, 10) * 0.05（满 +10 为 1.5x）；
- *   - 独立掷骰：金硬币 3%*mult（全动作，同屏<=1）、幸运硬币 5%*mult（全动作）、超级即爆炸弹 10% 固定（仅招式，不受幸运加成，同屏<=1）；
- *   - 预留 card（5%*mult）与 pill（5%*mult）配置位（Batch 2 置为 enabled: false）；
+ *   - 严格贯彻「单动作最多只掉 1 件东西」铁律：每个合法动作仅掷 1 次 r ∈ [0, 1)，划分严格不重叠区间；
+ *   - 彻底移除拖拽（dragging）掉落触发权；系统态、轻提醒、被炸弹飞、卡牌衍生演出严禁参与掉落；
+ *   - 三大招式（slam / spin / bounce）：单次掷骰区间
+ *       金硬币 3%×mult | 幸运硬币 5%×mult | 卡牌 5%×mult | 药丸 5%×mult（Batch 3 占位 enabled:false） | 红笑脸炸弹固定 10%
+ *     命中且通过守卫时，同时置 suppressNormalCoin = true 抑制该动作普通硬币掉落；
+ *   - 6 种待机自主动作（idle_action）：同款正面区间（不含红笑脸炸弹）；
+ *   - 喂食开心（happy）：100% 专属 50% 卡牌 / 50% 药丸区间（不受幸运加成，绝不掉硬币/炸弹；药丸未开启时占位空转不顺延）；
+ *   - 拦截不顺延：落入任一区间但因 disabled / 并发上限 / 守卫 / 缺素材被拦截时，直接按未掉落结算，绝不顺延给其他物品；
+ *   - 并发上限：金硬币 <= 1、超级即爆炸弹 <= 1、桌面卡牌 <= 3；
  *   - 提供金硬币关闭桌面掉币/热切清场时的真实 8% 终止循环折算模拟（单次硬上限 30 枚）。
  *
  * 禁止：
@@ -27,20 +31,21 @@
 
   const MAX_DAILY_LUCK = 10;
   const LUCK_MULTIPLIER_PER_POINT = 0.05;
-  const DRAG_DROP_COOLDOWN_MS = 5000;
   const GOLDEN_PENNY_DISAPPEAR_RATE = 0.08;
   const GOLDEN_PENNY_OFFLINE_MAX_COINS = 30;
 
   const SKILL_ACTIONS = Object.freeze(['slam', 'spin', 'bounce']);
+  const IDLE_DROP_ACTIONS = Object.freeze(['idle_action']);
+  const HAPPY_DROP_ACTIONS = Object.freeze(['happy']);
   const ALL_DROP_ACTIONS = Object.freeze([
     'slam',
     'spin',
     'bounce',
     'happy',
     'idle_action',
-    'dragging',
   ]);
   const SYSTEM_EXCLUDED_ACTIONS = Object.freeze([
+    'dragging',
     'intro',
     'spare',
     'spared',
@@ -50,10 +55,30 @@
     'leaving',
     'quitting',
     'bounce_knockback',
+    'reminder',
+    'card_effect',
   ]);
 
   const SKILL_ACTION_SET = new Set(SKILL_ACTIONS);
   const ALL_ACTION_SET = new Set(ALL_DROP_ACTIONS);
+
+  const SKILL_WHEEL_ORDER = Object.freeze([
+    'golden_penny',
+    'lucky_penny',
+    'card',
+    'pill',
+    'mega_troll_bomb',
+  ]);
+  const IDLE_WHEEL_ORDER = Object.freeze([
+    'golden_penny',
+    'lucky_penny',
+    'card',
+    'pill',
+  ]);
+  const HAPPY_WHEEL_SLOTS = Object.freeze([
+    Object.freeze({ id: 'card', weight: 0.5 }),
+    Object.freeze({ id: 'pill', weight: 0.5 }),
+  ]);
 
   const DEFAULT_DROP_TABLE = Object.freeze({
     golden_penny: Object.freeze({
@@ -72,21 +97,13 @@
       luckAffected: true,
       maxActive: null,
     }),
-    mega_troll_bomb: Object.freeze({
-      id: 'mega_troll_bomb',
-      enabled: true,
-      scope: 'skills',
-      baseRate: 0.1,
-      luckAffected: false,
-      maxActive: 1,
-    }),
     card: Object.freeze({
       id: 'card',
-      enabled: false,
+      enabled: true,
       scope: 'all_actions',
       baseRate: 0.05,
       luckAffected: true,
-      maxActive: 1,
+      maxActive: 3,
     }),
     pill: Object.freeze({
       id: 'pill',
@@ -94,6 +111,14 @@
       scope: 'all_actions',
       baseRate: 0.05,
       luckAffected: true,
+      maxActive: 3,
+    }),
+    mega_troll_bomb: Object.freeze({
+      id: 'mega_troll_bomb',
+      enabled: true,
+      scope: 'skills',
+      baseRate: 0.1,
+      luckAffected: false,
       maxActive: 1,
     }),
   });
@@ -141,7 +166,7 @@
   }
 
   /**
-   * 计算指定掉落物的实际单次掷骰概率。
+   * 计算指定掉落物的实际单次掷骰区间宽度。
    * @param {string} kind
    * @param {number} [dailyLuck=0]
    * @param {object} [dropTable=DEFAULT_DROP_TABLE]
@@ -153,6 +178,42 @@
     if (!entry) return 0;
     const mult = entry.luckAffected ? computeLuckMultiplier(dailyLuck) : 1;
     return Math.min(1, Math.max(0, entry.baseRate * mult));
+  }
+
+  /**
+   * 构建指定动作的严格不重叠互斥轮盘区间（不含守卫裁剪，确保被拦截项绝不顺延污染邻近掉率）。
+   * @param {string} action
+   * @param {number} [dailyLuck=0]
+   * @param {object} [dropTable=DEFAULT_DROP_TABLE]
+   * @returns {Array<{ kind: string, start: number, end: number, rate: number }>}
+   */
+  function buildActionWheelIntervals(action, dailyLuck = 0, dropTable = DEFAULT_DROP_TABLE) {
+    if (typeof action !== 'string' || !ALL_ACTION_SET.has(action)) return [];
+    const intervals = [];
+    let cursor = 0;
+
+    if (action === 'happy') {
+      for (let i = 0; i < HAPPY_WHEEL_SLOTS.length; i += 1) {
+        const slot = HAPPY_WHEEL_SLOTS[i];
+        const next = Math.min(1, cursor + slot.weight);
+        intervals.push({ kind: slot.id, start: cursor, end: next, rate: next - cursor });
+        cursor = next;
+      }
+      return intervals;
+    }
+
+    const order = SKILL_ACTION_SET.has(action) ? SKILL_WHEEL_ORDER : IDLE_WHEEL_ORDER;
+    for (let i = 0; i < order.length; i += 1) {
+      const kind = order[i];
+      const rate = computeDropRate(kind, dailyLuck, dropTable);
+      if (rate <= 0) continue;
+      const next = Math.min(1, cursor + rate);
+      if (next > cursor) {
+        intervals.push({ kind, start: cursor, end: next, rate: next - cursor });
+        cursor = next;
+      }
+    }
+    return intervals;
   }
 
   /**
@@ -198,37 +259,14 @@
     };
   }
 
-  function defaultNow() {
-    if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
-      return performance.now();
-    }
-    return Date.now();
-  }
-
   class V102DropEngine {
     constructor(options = {}) {
       this._dropTable = normalizeDropTable(options.dropTable);
       this._random = typeof options.random === 'function' ? options.random : Math.random;
-      this._now = typeof options.now === 'function' ? options.now : defaultNow;
-      this._dragCooldownMs =
-        typeof options.dragCooldownMs === 'number' &&
-        Number.isFinite(options.dragCooldownMs) &&
-        options.dragCooldownMs >= 0
-          ? options.dragCooldownMs
-          : DRAG_DROP_COOLDOWN_MS;
-      this._lastDragDropAtMs = -Infinity;
     }
 
     getDropTable() {
       return this._dropTable;
-    }
-
-    getLastDragDropAtMs() {
-      return this._lastDragDropAtMs;
-    }
-
-    resetCooldowns() {
-      this._lastDragDropAtMs = -Infinity;
     }
 
     _rand01() {
@@ -238,97 +276,155 @@
     }
 
     /**
-     * 对一次宠物动作执行独立掉落掷骰。
-     * @param {string} action 'slam'|'spin'|'bounce'|'happy'|'idle_action'|'dragging'
+     * 对一次宠物动作执行「单次掷骰严格互斥轮盘」判定（绝不顺延、单动作最多 1 件掉落）。
+     * @param {string} action 'slam'|'spin'|'bounce'|'happy'|'idle_action'
      * @param {object} [context]
      * @param {number} [context.dailyLuck=0]
-     * @param {number} [context.nowMs]
      * @param {boolean} [context.isBombKnockback=false]
-     * @param {object} [context.activeCounts] { golden_penny?: number, mega_troll_bomb?: number, ... }
-     * @param {object} [context.availableAssets] { golden_penny?: boolean, lucky_penny?: boolean, mega_troll_bomb?: boolean, ... }
+     * @param {boolean} [context.fromCard=false]
+     * @param {boolean} [context.isReminder=false]
+     * @param {object} [context.activeCounts] { golden_penny?: number, mega_troll_bomb?: number, card?: number, pill?: number }
+     * @param {object} [context.availableAssets] { golden_penny?: boolean, lucky_penny?: boolean, mega_troll_bomb?: boolean, card?: boolean, pill?: boolean }
      * @param {boolean} [context.bombAllowed=true]
-     * @returns {string[]} 本次命中的掉落项 ID 列表
+     * @returns {{ drop: string | null, rolledKind: string | null, blockedReason: string | null, suppressNormalCoin: boolean, roll: number }}
      */
-    rollForAction(action, context = {}) {
+    rollSingleDrop(action, context = {}) {
       if (typeof action !== 'string' || !ALL_ACTION_SET.has(action)) {
-        return [];
+        return {
+          drop: null,
+          rolledKind: null,
+          blockedReason: 'excluded_action',
+          suppressNormalCoin: false,
+          roll: -1,
+        };
       }
-      if (context && context.isBombKnockback === true) {
-        return [];
+      if (
+        context &&
+        (context.isBombKnockback === true || context.fromCard === true || context.isReminder === true)
+      ) {
+        return {
+          drop: null,
+          rolledKind: null,
+          blockedReason: 'excluded_action',
+          suppressNormalCoin: true,
+          roll: -1,
+        };
       }
 
-      const nowMs =
-        context && typeof context.nowMs === 'number' && Number.isFinite(context.nowMs)
-          ? context.nowMs
-          : this._now();
-
-      // 拖拽防微刷冷却（>= 5000ms）
-      if (action === 'dragging') {
-        if (nowMs - this._lastDragDropAtMs < this._dragCooldownMs) {
-          return [];
-        }
-        this._lastDragDropAtMs = nowMs;
-      }
-
-      const isSkill = SKILL_ACTION_SET.has(action);
+      const isHappy = action === 'happy';
       const dailyLuck = clampDailyLuck(context && context.dailyLuck);
-      const activeCounts = context && context.activeCounts && typeof context.activeCounts === 'object'
-        ? context.activeCounts
-        : {};
-      const availableAssets = context && context.availableAssets && typeof context.availableAssets === 'object'
-        ? context.availableAssets
-        : {};
+      const activeCounts =
+        context && context.activeCounts && typeof context.activeCounts === 'object'
+          ? context.activeCounts
+          : {};
+      const availableAssets =
+        context && context.availableAssets && typeof context.availableAssets === 'object'
+          ? context.availableAssets
+          : {};
       const bombAllowed = !context || context.bombAllowed !== false;
 
-      const results = [];
-      const order = ['golden_penny', 'lucky_penny', 'mega_troll_bomb', 'card', 'pill'];
+      const intervals = buildActionWheelIntervals(action, dailyLuck, this._dropTable);
+      const r = this._rand01();
 
-      for (let i = 0; i < order.length; i += 1) {
-        const key = order[i];
-        const entry = this._dropTable[key];
-        if (!entry || !entry.enabled) continue;
-
-        // 动作分级校验
-        if (entry.scope === 'skills' && !isSkill) continue;
-
-        // 红笑脸炸弹额外防打扰守卫
-        if (key === 'mega_troll_bomb' && !bombAllowed) continue;
-
-        // 老用户 68 核心态缺失扩展资产时静默跳过
-        if (availableAssets[key] === false) continue;
-
-        // 并发上限守卫
-        if (entry.maxActive !== null) {
-          const active = Number.isFinite(activeCounts[key]) ? activeCounts[key] : 0;
-          if (active >= entry.maxActive) continue;
-        }
-
-        const rate = computeDropRate(key, dailyLuck, this._dropTable);
-        if (rate <= 0) continue;
-
-        if (this._rand01() < rate) {
-          results.push(key);
+      let rolledKind = null;
+      for (let i = 0; i < intervals.length; i += 1) {
+        if (r >= intervals[i].start && r < intervals[i].end) {
+          rolledKind = intervals[i].kind;
+          break;
         }
       }
 
-      return results;
+      if (!rolledKind) {
+        return {
+          drop: null,
+          rolledKind: null,
+          blockedReason: null,
+          suppressNormalCoin: isHappy,
+          roll: r,
+        };
+      }
+
+      const entry = this._dropTable[rolledKind];
+      if (!entry || !entry.enabled) {
+        return {
+          drop: null,
+          rolledKind,
+          blockedReason: 'disabled',
+          suppressNormalCoin: isHappy,
+          roll: r,
+        };
+      }
+
+      if (rolledKind === 'mega_troll_bomb' && !bombAllowed) {
+        return {
+          drop: null,
+          rolledKind,
+          blockedReason: 'guard_blocked',
+          suppressNormalCoin: isHappy,
+          roll: r,
+        };
+      }
+
+      if (availableAssets[rolledKind] === false) {
+        return {
+          drop: null,
+          rolledKind,
+          blockedReason: 'missing_assets',
+          suppressNormalCoin: isHappy,
+          roll: r,
+        };
+      }
+
+      if (entry.maxActive !== null) {
+        const active = Number.isFinite(activeCounts[rolledKind]) ? activeCounts[rolledKind] : 0;
+        if (active >= entry.maxActive) {
+          return {
+            drop: null,
+            rolledKind,
+            blockedReason: 'cap_reached',
+            suppressNormalCoin: isHappy,
+            roll: r,
+          };
+        }
+      }
+
+      return {
+        drop: rolledKind,
+        rolledKind,
+        blockedReason: null,
+        suppressNormalCoin: true,
+        roll: r,
+      };
+    }
+
+    /**
+     * 向后兼容包装：返回单元素或空数组（长度严格 <= 1）。
+     */
+    rollForAction(action, context = {}) {
+      const outcome = this.rollSingleDrop(action, context);
+      return outcome.drop ? [outcome.drop] : [];
     }
   }
 
   return {
     MAX_DAILY_LUCK,
     LUCK_MULTIPLIER_PER_POINT,
-    DRAG_DROP_COOLDOWN_MS,
     GOLDEN_PENNY_DISAPPEAR_RATE,
     GOLDEN_PENNY_OFFLINE_MAX_COINS,
     SKILL_ACTIONS,
+    IDLE_DROP_ACTIONS,
+    HAPPY_DROP_ACTIONS,
     ALL_DROP_ACTIONS,
     SYSTEM_EXCLUDED_ACTIONS,
+    SKILL_WHEEL_ORDER,
+    IDLE_WHEEL_ORDER,
+    HAPPY_WHEEL_SLOTS,
     DEFAULT_DROP_TABLE,
     clampDailyLuck,
     computeLuckMultiplier,
     normalizeDropTable,
     computeDropRate,
+    buildActionWheelIntervals,
     simulateGoldenPennyBurst,
     V102DropEngine,
   };

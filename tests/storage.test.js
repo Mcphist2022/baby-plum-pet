@@ -10,6 +10,7 @@ const {
   SCHEMA_VERSION,
   DEFAULT_ECONOMY,
   DEFAULT_BASEMENT,
+  DEFAULT_POCKET_CODEX,
   DEFAULT_CONFIG,
   Storage,
   createMemoryAdapter,
@@ -41,6 +42,7 @@ test('DEFAULT_CONFIG 与 data/config.default.json 一致，且 schema_version �
     disabled_interactive_ids: [],
     economy: DEFAULT_ECONOMY,
     basement: DEFAULT_BASEMENT,
+    pocket_codex: DEFAULT_POCKET_CODEX,
   });
 });
 
@@ -79,6 +81,7 @@ test('save 强制写入 schema_version: 1、补齐默认值并丢弃未知字段
     disabled_interactive_ids: [],
     economy: DEFAULT_ECONOMY,
     basement: DEFAULT_BASEMENT,
+    pocket_codex: DEFAULT_POCKET_CODEX,
   });
 
   const persisted = JSON.parse(adapter.read('config.json'));
@@ -116,6 +119,7 @@ test('读取部分配置时合并默认值，类型错误回退默认值，schem
     disabled_interactive_ids: [],
     economy: DEFAULT_ECONOMY,
     basement: DEFAULT_BASEMENT,
+    pocket_codex: DEFAULT_POCKET_CODEX,
   });
 
   const partial = new Storage({
@@ -137,6 +141,7 @@ test('读取部分配置时合并默认值，类型错误回退默认值，schem
     disabled_interactive_ids: [],
     economy: DEFAULT_ECONOMY,
     basement: DEFAULT_BASEMENT,
+    pocket_codex: DEFAULT_POCKET_CODEX,
   });
 
   // 旧配置显式写入 muted: true 且缺省 sfx_volume / coin_drop_enabled：保留 muted: true 并平滑补齐新字段
@@ -159,6 +164,7 @@ test('读取部分配置时合并默认值，类型错误回退默认值，schem
     disabled_interactive_ids: [],
     economy: DEFAULT_ECONOMY,
     basement: DEFAULT_BASEMENT,
+    pocket_codex: DEFAULT_POCKET_CODEX,
   });
 
   assert.equal(normalizeConfig({ scale: Number.NaN }).scale, 2);
@@ -195,6 +201,7 @@ test('update 保留未修改字段并持久化，非法补丁字段不破坏已�
     disabled_interactive_ids: [],
     economy: DEFAULT_ECONOMY,
     basement: DEFAULT_BASEMENT,
+    pocket_codex: DEFAULT_POCKET_CODEX,
   });
   assert.deepEqual(storage.load(), updated);
 
@@ -233,6 +240,7 @@ test('update 在损坏配置上可用、强制 schema_version: 1、支持 positi
     disabled_interactive_ids: [],
     economy: DEFAULT_ECONOMY,
     basement: DEFAULT_BASEMENT,
+    pocket_codex: DEFAULT_POCKET_CODEX,
   });
   assert.deepEqual(JSON.parse(adapter.read('config.json')), created);
 
@@ -270,6 +278,7 @@ test('update 与 normalizeConfig 对 Schema 外键及危险键做纵深防御', 
     disabled_interactive_ids: [],
     economy: DEFAULT_ECONOMY,
     basement: DEFAULT_BASEMENT,
+    pocket_codex: DEFAULT_POCKET_CODEX,
   });
   assert.equal({}.polluted, undefined);
   assert.equal(Object.prototype.polluted, undefined);
@@ -402,6 +411,7 @@ test('localStorage 风格适配器按前缀读写并支持完整存取', () => {
     disabled_interactive_ids: [],
     economy: DEFAULT_ECONOMY,
     basement: DEFAULT_BASEMENT,
+    pocket_codex: DEFAULT_POCKET_CODEX,
   });
 });
 

@@ -1000,6 +1000,12 @@
       if (meta && meta.isBombKnockback === true) {
         payload.isBombKnockback = true;
       }
+      if (meta && meta.fromCard === true) {
+        payload.fromCard = true;
+      }
+      if (meta && meta.isReminder === true) {
+        payload.isReminder = true;
+      }
       this._eventBus.emit('pet:state_change', payload);
       return true;
     }
@@ -1053,11 +1059,13 @@
       this._transition('happy', timestamp);
     }
 
-    _startSlam(timestamp) {
+    _startSlam(timestamp, overrides = null) {
       const cfg = this._skills.slam;
       const animName = cfg.anm2_name;
       const durationTicks = this._getAnimDurationTicks(animName);
       const shootFrame = this._getShootFrame(animName, cfg.shoot_frame);
+      const fromCard = Boolean(overrides && overrides.fromCard);
+      const isReminder = Boolean(overrides && overrides.isReminder);
 
       this._introDescendActive = false;
       this._petVisible = true;
@@ -1068,6 +1076,8 @@
         durationTicks,
         shootFrame,
         shotFired: false,
+        fromCard,
+        isReminder,
         soyStreamActive: false,
         soyElapsedMs: 0,
         soyCarryMs: 0,
@@ -1080,10 +1090,10 @@
       };
       this._facingFlipX = false;
       this._setAnimation(animName, 0);
-      this._transition('slam', timestamp);
+      this._transition('slam', timestamp, { fromCard, isReminder });
     }
 
-    _startSpin(payload, timestamp) {
+    _startSpin(payload, timestamp, overrides = null) {
       const cfg = this._skills.spin;
       const animName = cfg.anm2_name;
       const durationTicks = this._getAnimDurationTicks(animName);
@@ -1173,6 +1183,9 @@
         : baseBulletCount;
       const emitStepMs = bulletCount > 1 ? cfg.emit_duration_ms / (bulletCount - 1) : cfg.emit_duration_ms;
 
+      const fromCard = Boolean(overrides && overrides.fromCard);
+      const isReminder = Boolean(overrides && overrides.isReminder);
+
       this._introDescendActive = false;
       this._petVisible = true;
       this._extraLiftPx = 0;
@@ -1181,6 +1194,8 @@
         animName,
         durationTicks,
         shootFrame,
+        fromCard,
+        isReminder,
         spinDir,
         facingFlipX,
         dirX: ux,
@@ -1209,7 +1224,7 @@
 
       this._facingFlipX = facingFlipX;
       this._setAnimation(animName, 0);
-      this._transition('spin', timestamp);
+      this._transition('spin', timestamp, { fromCard, isReminder });
     }
 
     _pickDiagonalLaunchVelocity(speed) {
@@ -1257,6 +1272,10 @@
           ? overrides.durationMs
           : cfg.duration_ms;
 
+      const isBombKnockback = Boolean(overrides && overrides.isBombKnockback);
+      const fromCard = Boolean(overrides && overrides.fromCard);
+      const isReminder = Boolean(overrides && overrides.isReminder);
+
       this._introDescendActive = false;
       this._petVisible = true;
       this._extraLiftPx = 0;
@@ -1272,6 +1291,9 @@
         coinDropsCount: 0,
         durationMs,
         followUpSlam: Boolean(overrides && overrides.followUpSlam),
+        isBombKnockback,
+        fromCard,
+        isReminder,
         endDurationTicks: this._getAnimDurationTicks(cfg.anm2_end),
         x: startPos.x,
         y: startPos.y,
@@ -1283,7 +1305,9 @@
       this._movingUp = vy < 0;
       this._setAnimation(windupAnim, startTick);
       this._transition('bounce', timestamp, {
-        isBombKnockback: Boolean(overrides && overrides.isBombKnockback),
+        isBombKnockback,
+        fromCard,
+        isReminder,
       });
     }
 
@@ -1330,6 +1354,52 @@
       return true;
     }
 
+    /**
+     * 塔罗牌衍生的安全招式演出（带 fromCard: true 标记，绝不掉落普通硬币、绝不二次进入全局掉落轮盘）。
+     */
+    triggerCardSkill(skill, options = null, timestamp = this._now()) {
+      if (!this._skillsEnabled || !this.isPetInteractive() || !this._petVisible) return false;
+      if (this._state !== 'idle' && this._state !== 'happy') return false;
+      const ts = Number.isFinite(timestamp) ? timestamp : this._now();
+      const opts = options && typeof options === 'object' ? options : {};
+      this._clearSkillRuntime();
+      if (skill === 'slam') {
+        this._startSlam(ts, { fromCard: true });
+        return true;
+      }
+      if (skill === 'spin') {
+        this._startSpin(null, ts, { fromCard: true });
+        return true;
+      }
+      if (skill === 'bounce') {
+        this._startBounce(null, ts, {
+          durationMs: Number.isFinite(opts.durationMs) && opts.durationMs > 0 ? opts.durationMs : 2200,
+          fastStart: true,
+          fromCard: true,
+        });
+        return true;
+      }
+      return false;
+    }
+
+    /**
+     * 塔罗牌衍生微表情演出（仅改变视觉表现，不发射 pet:idle_action、绝不触发动作掉落）。
+     */
+    triggerCardExpression(actionId, durationMs = 2000) {
+      if (this._quitting || !this.isPetInteractive() || this._state !== 'idle') return false;
+      const safeId =
+        typeof actionId === 'string' && MICRO_EXPRESSION_IDS.includes(actionId)
+          ? actionId
+          : 'sleepy_chill';
+      this._microExpression = {
+        id: safeId,
+        elapsedMs: 0,
+        durationMs: Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 2000,
+        flipX: this._rand01() < 0.5,
+      };
+      return true;
+    }
+
     _startPomodoroAlert(timestamp) {
       this._pendingPomodoroAlert = false;
       this._clearSkillRuntime();
@@ -1337,6 +1407,7 @@
         durationMs: this._pomodoroAlert.alert_bounce_ms,
         followUpSlam: this._pomodoroAlert.alert_follow_slam,
         fastStart: true,
+        isReminder: true,
       });
     }
 
@@ -1467,7 +1538,7 @@
 
       this._emitAudio('slam', timestamp);
 
-      if (this._onSpawnCoin) {
+      if (this._onSpawnCoin && !(runtime && (runtime.fromCard || runtime.isReminder || runtime.isBombKnockback))) {
         this._onSpawnCoin({
           source: 'slam',
           originX: ground.x,
@@ -1853,7 +1924,7 @@
         runtime.emitStarted = true;
         runtime.emitCarryMs = 0;
         this._emitAudio('spin', now);
-        if (this._onSpawnCoin) {
+        if (this._onSpawnCoin && !runtime.fromCard && !runtime.isReminder && !runtime.isBombKnockback) {
           const ground = this._safeGroundPoint({ x: runtime.currentX, y: runtime.currentY });
           this._onSpawnCoin({
             source: 'spin',
@@ -1947,8 +2018,14 @@
       }
       if (bounced && runtime.flightElapsedMs < runtime.durationMs) {
         this._emitBounceSpray(runtime.x, runtime.y, runtime.vx, runtime.vy, now);
-        // 台球反弹第 1 次撞墙触发高面额判定（单次反弹最多 2 次掉落）
-        if (this._onSpawnCoin && runtime.coinDropsCount === 0) {
+        // 台球反弹第 1 次撞墙触发高面额判定（单次反弹严格上限 1 枚，贯彻单动作最多 1 掉落）
+        if (
+          this._onSpawnCoin &&
+          runtime.coinDropsCount === 0 &&
+          !runtime.isBombKnockback &&
+          !runtime.fromCard &&
+          !runtime.isReminder
+        ) {
           runtime.coinDropsCount += 1;
           const ground = this._safeGroundPoint({ x: runtime.x, y: runtime.y });
           this._onSpawnCoin({
@@ -1974,8 +2051,15 @@
       if (this._onPositionChange) {
         this._onPositionChange({ x: runtime.x, y: runtime.y });
       }
-      // 台球反弹收尾触发第 2 次（或兜底第 1 次）高面额判定，单次反弹严格上限 2 枚
-      if (this._onSpawnCoin && runtime.launched && runtime.coinDropsCount < 2) {
+      // 台球反弹收尾仅在尚未掉落过硬币时兜底触发 1 次高面额判定，单次反弹严格上限 1 枚
+      if (
+        this._onSpawnCoin &&
+        runtime.launched &&
+        runtime.coinDropsCount < 1 &&
+        !runtime.isBombKnockback &&
+        !runtime.fromCard &&
+        !runtime.isReminder
+      ) {
         runtime.coinDropsCount += 1;
         const ground = this._safeGroundPoint({ x: runtime.x, y: runtime.y });
         this._onSpawnCoin({
@@ -2041,12 +2125,13 @@
         const finalX = runtime.x;
         const finalY = runtime.y;
         const shouldFollowSlam = Boolean(runtime.followUpSlam);
+        const wasReminder = Boolean(runtime.isReminder);
         this._clearSkillRuntime();
         if (this._onPositionChange) {
           this._onPositionChange({ x: finalX, y: finalY });
         }
         if (shouldFollowSlam) {
-          this._startSlam(now);
+          this._startSlam(now, { isReminder: wasReminder });
         } else {
           this._transition('idle', now);
         }

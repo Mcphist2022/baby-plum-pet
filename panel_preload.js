@@ -38,6 +38,7 @@ const PANEL_CHANNELS = Object.freeze({
   BASEMENT_TRIGGER_DICE: 'baby-plum:basement-trigger-dice',
   BASEMENT_CLOSE_DICE: 'baby-plum:basement-close-dice',
   BASEMENT_QUERY_COLLECTION: 'baby-plum:basement-query-collection',
+  GET_POCKET_CATALOG: 'baby-plum:get-pocket-catalog',
   UPDATE_GET_STATE: 'baby-plum:update-get-state',
   UPDATE_CHECK: 'baby-plum:update-check',
   UPDATE_ACTION: 'baby-plum:update-action',
@@ -215,6 +216,10 @@ const babyPlumPanelApi = Object.freeze({
       }
     }
     return ipcRenderer.invoke(PANEL_CHANNELS.BASEMENT_QUERY_COLLECTION, safeFilters);
+  },
+
+  getPocketCatalog() {
+    return ipcRenderer.invoke(PANEL_CHANNELS.GET_POCKET_CATALOG);
   },
 
   getUpdateState() {

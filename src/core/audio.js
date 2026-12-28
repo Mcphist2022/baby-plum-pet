@@ -59,6 +59,10 @@
     pill_gulp: 1.0,
     pill_vomit: 1.0,
     moms_random_pill: 1.0,
+    card_flip_light: 1.0,
+    card_flip_dark: 1.0,
+    card_holy: 0.92,
+    card_unholy: 0.92,
   });
 
   /**
@@ -68,6 +72,10 @@
     pickup_lucky: Object.freeze(['penny_pickup']),
     bomb_explosion_0: Object.freeze(['bomb_explosion_1', 'explosion_strong1']),
     bomb_explosion_1: Object.freeze(['bomb_explosion_0', 'explosion_strong1']),
+    card_flip_light: Object.freeze(['paper_in', 'book_page_turn']),
+    card_flip_dark: Object.freeze(['devil_card', 'paper_out', 'book_page_turn']),
+    card_holy: Object.freeze(['powerup_1', 'card_flip_light', 'paper_in']),
+    card_unholy: Object.freeze(['devil_card', 'card_flip_dark', 'paper_out']),
   });
 
   function normalizeSfxVolume(value, fallback = DEFAULT_SFX_VOLUME) {

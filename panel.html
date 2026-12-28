@@ -54,7 +54,7 @@
             </div>
           </div>
 
-          <!-- 底层 · 5-Tab 导航撕边纸（养成 / 换肤 / 定时 / 地下室 / 设置，设置固定末栏） -->
+          <!-- 底层 · 6-Tab 导航撕边纸（养成 / 换肤 / 定时 / 地下室 / 图鉴 / 设置，设置固定末栏） -->
           <nav class="tab-nav" role="tablist" aria-label="功能分区">
             <button
               class="tab-item active"
@@ -99,6 +99,17 @@
             >
               <span class="cursor-icon" aria-hidden="true"></span>
               <canvas class="bm-canvas tab-bm" data-tab-label="地下室" aria-hidden="true"></canvas>
+            </button>
+            <button
+              class="tab-item"
+              data-tab="codex"
+              role="tab"
+              aria-selected="false"
+              aria-label="图鉴收藏"
+              type="button"
+            >
+              <span class="cursor-icon" aria-hidden="true"></span>
+              <canvas class="bm-canvas tab-bm" data-tab-label="图鉴" aria-hidden="true"></canvas>
             </button>
             <button
               class="tab-item"
@@ -384,12 +395,6 @@
                       <canvas id="bm-basement-quick-refresh" class="bm-canvas" aria-hidden="true"></canvas>
                     </button>
                   </div>
-                  <div class="basement-collection-line">
-                    <button id="btn-open-codex" class="basement-codex-entry-btn" type="button" aria-label="打开道具图鉴">
-                      <span class="mini-cursor" aria-hidden="true"></span>
-                      <canvas id="bm-basement-collection" class="bm-canvas" aria-label="图鉴进度"></canvas>
-                    </button>
-                  </div>
                 </div>
 
                 <!-- 阶段 2：原版门锁页（纯羊皮纸 + 左上角入口 + 居中门图直点开锁） -->
@@ -466,8 +471,39 @@
                   </div>
                 </div>
 
-                <!-- 阶段 3D：单图集像素道具图鉴（纯羊皮纸无框零滚动条） -->
-                <div id="basement-stage-codex" class="basement-stage" data-stage="codex">
+              </section>
+
+              <!-- 5. 独立图鉴（三入口目录页 + 道具图鉴 / 卡牌图鉴 / 药丸图鉴，纯羊皮纸零滚动条） -->
+              <section id="tab-codex" class="tab-pane" role="tabpanel" aria-label="图鉴收藏">
+                <!-- 图鉴目录页：居中三入口（死亡证明 / 黑桃 A / 全蓝药丸） -->
+                <div id="codex-stage-hub" class="codex-stage active" data-codex-stage="hub">
+                  <div class="codex-hub-list">
+                    <button id="btn-codex-entry-items" class="codex-entry-row" data-codex-entry="items" type="button" aria-label="道具图鉴">
+                      <span class="mini-cursor" aria-hidden="true"></span>
+                      <canvas id="codex-entry-icon-items" class="codex-entry-icon" width="40" height="36" aria-hidden="true"></canvas>
+                      <canvas id="bm-codex-entry-items" class="bm-canvas codex-entry-label-bm" aria-hidden="true"></canvas>
+                      <canvas id="bm-codex-entry-items-count" class="bm-canvas codex-entry-count-bm" aria-label="道具图鉴进度"></canvas>
+                    </button>
+                    <button id="btn-codex-entry-cards" class="codex-entry-row" data-codex-entry="cards" type="button" aria-label="卡牌图鉴">
+                      <span class="mini-cursor" aria-hidden="true"></span>
+                      <canvas id="codex-entry-icon-cards" class="codex-entry-icon" width="40" height="36" aria-hidden="true"></canvas>
+                      <canvas id="bm-codex-entry-cards" class="bm-canvas codex-entry-label-bm" aria-hidden="true"></canvas>
+                      <canvas id="bm-codex-entry-cards-count" class="bm-canvas codex-entry-count-bm" aria-label="卡牌图鉴进度"></canvas>
+                    </button>
+                    <button id="btn-codex-entry-pills" class="codex-entry-row" data-codex-entry="pills" type="button" aria-label="药丸图鉴">
+                      <span class="mini-cursor" aria-hidden="true"></span>
+                      <canvas id="codex-entry-icon-pills" class="codex-entry-icon" width="40" height="36" aria-hidden="true"></canvas>
+                      <canvas id="bm-codex-entry-pills" class="bm-canvas codex-entry-label-bm" aria-hidden="true"></canvas>
+                      <canvas id="bm-codex-entry-pills-count" class="bm-canvas codex-entry-count-bm" aria-label="药丸图鉴进度"></canvas>
+                    </button>
+                  </div>
+                  <div class="codex-hub-hint-line" role="status">
+                    <canvas id="bm-codex-hub-hint" class="bm-canvas"></canvas>
+                  </div>
+                </div>
+
+                <!-- 图鉴子页 1：道具图鉴（完整复用现网 9×5 网格与兼容开关） -->
+                <div id="codex-stage-items" class="codex-stage" data-codex-stage="items">
                   <div class="codex-topbar">
                     <button id="btn-codex-back" class="codex-back-btn" type="button" aria-label="入口">
                       <span class="mini-cursor" aria-hidden="true"></span>
@@ -516,6 +552,80 @@
                     <canvas id="bm-codex-detail-title" class="bm-canvas codex-detail-line"></canvas>
                     <canvas id="bm-codex-detail-desc1" class="bm-canvas codex-detail-line"></canvas>
                     <canvas id="bm-codex-detail-desc2" class="bm-canvas codex-detail-line"></canvas>
+                  </div>
+                </div>
+
+                <!-- 图鉴子页 2：卡牌图鉴（正位 22 格一页 / 逆位 22 格一页，未集齐正位前显示解锁提示） -->
+                <div id="codex-stage-cards" class="codex-stage" data-codex-stage="cards">
+                  <div class="codex-topbar">
+                    <button id="btn-cards-codex-back" class="codex-back-btn" type="button" aria-label="入口">
+                      <span class="mini-cursor" aria-hidden="true"></span>
+                      <canvas class="bm-canvas back-bm" data-back-label="入口" aria-hidden="true"></canvas>
+                    </button>
+                    <div class="codex-filters codex-subtabs" role="group" aria-label="塔罗牌分类">
+                      <button class="codex-filter-btn active" data-card-codex-mode="upright" type="button" aria-label="正位">
+                        <canvas class="bm-canvas card-codex-mode-bm" data-label="正位" aria-hidden="true"></canvas>
+                        <span class="codex-dot" aria-hidden="true"></span>
+                      </button>
+                      <button class="codex-filter-btn" data-card-codex-mode="reverse" type="button" aria-label="逆位">
+                        <canvas class="bm-canvas card-codex-mode-bm" data-label="逆位" aria-hidden="true"></canvas>
+                        <span class="codex-dot" aria-hidden="true"></span>
+                      </button>
+                    </div>
+                    <canvas id="bm-cards-codex-count" class="bm-canvas codex-count-bm" aria-label="卡牌图鉴计数"></canvas>
+                  </div>
+                  <div id="cards-codex-grid-wrap" class="codex-canvas-wrap cards-codex-canvas-wrap">
+                    <canvas id="cards-codex-canvas" width="288" height="168" aria-label="卡牌图鉴网格"></canvas>
+                  </div>
+                  <div id="cards-codex-lock-view" class="cards-codex-lock-view hidden" role="status">
+                    <canvas id="bm-cards-lock-title" class="bm-canvas"></canvas>
+                    <canvas id="bm-cards-lock-sub" class="bm-canvas"></canvas>
+                  </div>
+                  <div class="codex-detail" role="status" aria-live="polite">
+                    <canvas id="bm-cards-detail-title" class="bm-canvas codex-detail-line"></canvas>
+                    <canvas id="bm-cards-detail-desc1" class="bm-canvas codex-detail-line"></canvas>
+                    <canvas id="bm-cards-detail-desc2" class="bm-canvas codex-detail-line"></canvas>
+                  </div>
+                </div>
+
+                <!-- 图鉴子页 3：药丸图鉴（外形 15 格一页 / 效果 50 格 9×5 两页，效果详情仅显官中标题） -->
+                <div id="codex-stage-pills" class="codex-stage" data-codex-stage="pills">
+                  <div class="codex-topbar">
+                    <button id="btn-pills-codex-back" class="codex-back-btn" type="button" aria-label="入口">
+                      <span class="mini-cursor" aria-hidden="true"></span>
+                      <canvas class="bm-canvas back-bm" data-back-label="入口" aria-hidden="true"></canvas>
+                    </button>
+                    <div class="codex-filters codex-subtabs" role="group" aria-label="药丸图鉴分类">
+                      <button class="codex-filter-btn active" data-pill-codex-mode="appearance" type="button" aria-label="外形">
+                        <canvas class="bm-canvas pill-codex-mode-bm" data-label="外形" aria-hidden="true"></canvas>
+                        <span class="codex-dot" aria-hidden="true"></span>
+                      </button>
+                      <button class="codex-filter-btn" data-pill-codex-mode="effect" type="button" aria-label="效果">
+                        <canvas class="bm-canvas pill-codex-mode-bm" data-label="效果" aria-hidden="true"></canvas>
+                        <span class="codex-dot" aria-hidden="true"></span>
+                      </button>
+                    </div>
+                    <canvas id="bm-pills-codex-count" class="bm-canvas codex-count-bm" aria-label="药丸图鉴计数"></canvas>
+                  </div>
+                  <div id="pills-appearance-wrap" class="codex-canvas-wrap pills-appearance-wrap">
+                    <canvas id="pills-appearance-canvas" width="288" height="150" aria-label="药丸外形网格"></canvas>
+                  </div>
+                  <div id="pills-effect-wrap" class="codex-canvas-wrap hidden">
+                    <canvas id="pills-effect-canvas" width="288" height="160" aria-label="药丸效果网格"></canvas>
+                  </div>
+                  <div id="pills-effect-pager" class="codex-pager hidden" aria-label="药丸效果翻页">
+                    <button id="btn-pills-prev" class="codex-pager-btn" type="button" aria-label="上一页">
+                      <canvas id="bm-pills-prev" class="bm-canvas" aria-hidden="true"></canvas>
+                    </button>
+                    <canvas id="bm-pills-page" class="bm-canvas codex-page-bm" aria-label="药丸效果页码"></canvas>
+                    <button id="btn-pills-next" class="codex-pager-btn" type="button" aria-label="下一页">
+                      <canvas id="bm-pills-next" class="bm-canvas" aria-hidden="true"></canvas>
+                    </button>
+                  </div>
+                  <div class="codex-detail" role="status" aria-live="polite">
+                    <canvas id="bm-pills-detail-title" class="bm-canvas codex-detail-line"></canvas>
+                    <canvas id="bm-pills-detail-desc1" class="bm-canvas codex-detail-line"></canvas>
+                    <canvas id="bm-pills-detail-desc2" class="bm-canvas codex-detail-line"></canvas>
                   </div>
                 </div>
               </section>
@@ -677,6 +787,7 @@
     <script src="./src/core/audio.js"></script>
     <script src="./src/core/economy.js"></script>
     <script src="./src/core/item_catalog.js"></script>
+    <script src="./src/core/pocket_catalog.js"></script>
     <script src="./src/pet/sprite_loader.js"></script>
     <script src="./src/features/pomodoro.js"></script>
     <script src="./src/panel/basement_ui.js"></script>

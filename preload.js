@@ -70,6 +70,8 @@ const CHANNELS = Object.freeze({
   REMINDER_HOURLY: 'baby-plum:reminder-hourly',
   REMINDER_SEDENTARY: 'baby-plum:reminder-sedentary',
   GET_FULLSCREEN_STATUS: 'baby-plum:get-fullscreen-status',
+  GET_POCKET_CATALOG: 'baby-plum:get-pocket-catalog',
+  POCKET_COLLECT_CARD: 'baby-plum:pocket-collect-card',
   DEV_TRIGGER: 'baby-plum:dev-trigger',
   DEV_TRIGGER_RESULT: 'baby-plum:dev-trigger-result',
   ASSETS_RELOADED: 'baby-plum:assets-reloaded',
@@ -560,6 +562,38 @@ const babyPlumApi = Object.freeze({
   getFullscreenStatus(options) {
     const force = Boolean(options && typeof options === 'object' && options.force);
     return ipcRenderer.invoke(CHANNELS.GET_FULLSCREEN_STATUS, { force });
+  },
+
+  /**
+   * 读取启动期已缓存在内存的 v1.0.2 口袋图鉴（塔罗牌正/逆位 + 药丸 + 黑桃 A 图标）；68 核心态返回 { ready: false, catalog: null }。
+   */
+  getPocketCatalog() {
+    return ipcRenderer.invoke(CHANNELS.GET_POCKET_CATALOG);
+  },
+
+  /**
+   * 拾取桌面塔罗牌后向主进程原子写入图鉴收集记录并结算安全微奖励。
+   */
+  collectPocketCard(payload) {
+    if (!payload || typeof payload !== 'object') {
+      return Promise.resolve({ ok: false, reason: 'invalid_payload' });
+    }
+    const cardId = Number(payload.cardId);
+    if (!Number.isSafeInteger(cardId) || cardId <= 0) {
+      return Promise.resolve({ ok: false, reason: 'invalid_card_id' });
+    }
+    const safeReward = {};
+    if (payload.reward && typeof payload.reward === 'object') {
+      for (const k of ['coins', 'keys', 'dailyLuck', 'vitality', 'fullness', 'mood', 'xp']) {
+        const v = Number(payload.reward[k]);
+        if (Number.isFinite(v) && v > 0) safeReward[k] = Math.floor(v);
+      }
+    }
+    return ipcRenderer.invoke(CHANNELS.POCKET_COLLECT_CARD, {
+      cardId,
+      reversed: Boolean(payload.reversed),
+      reward: safeReward,
+    });
   },
 
   /**

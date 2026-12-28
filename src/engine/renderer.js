@@ -486,6 +486,105 @@
     };
   }
 
+  const CARD_BANNER_NEW_COLOR = '#FF0000';
+
+  /**
+   * 校验当前 BMFont 字库是否包含「新」（U+65B0）与全角「！」（U+FF01）；
+   * 若全角「！」缺失则优雅回退为半角「!」，严禁出现缺字方框。
+   */
+  function resolveCardBannerNewBadgeText(bmfont) {
+    if (!bmfont) return '新！';
+    let hasXin = null;
+    let hasFullBang = null;
+    if (typeof bmfont.hasGlyph === 'function') {
+      hasXin = bmfont.hasGlyph('新');
+      hasFullBang = bmfont.hasGlyph('！');
+    } else if (bmfont._usingBmFont && bmfont._parsed && bmfont._parsed.chars) {
+      hasXin = bmfont._parsed.chars.has(0x65b0);
+      hasFullBang = bmfont._parsed.chars.has(0xff01);
+    }
+    if (hasXin === false) {
+      return 'NEW!';
+    }
+    if (hasFullBang === false) {
+      return '新!';
+    }
+    return '新！';
+  }
+
+  /**
+   * 计算桌面卡牌翻牌羊皮纸单行居中自适应布局：
+   *   - 仅保留 [原版卡面图标 + 间距 + 罗马编号与官中名 + (新卡时: 间距 + 纯红 新！)]；
+   *   - 高度紧收为单行羊皮纸，宽度随文案自适应并留足撕边安全内边距。
+   */
+  function computeCardBannerLayout(banner, bmfont, hasCardSprite) {
+    const titleStr = banner && banner.nameZh ? String(banner.nameZh) : '';
+    const isNew = Boolean(banner && banner.isNew);
+    const badgeStr = isNew ? resolveCardBannerNewBadgeText(bmfont) : '';
+    const textScale = 0.76;
+    const cardW = hasCardSprite ? 24 : 0;
+    const cardH = hasCardSprite ? 36 : 0;
+    const gapCardText = hasCardSprite ? 10 : 0;
+    const gapNew = isNew ? 8 : 0;
+    const padX = 18;
+    const boxH = 52;
+
+    const measurePart = (str, seed) => {
+      if (!str) return { width: 0, height: Math.round(18 * textScale) };
+      if (bmfont && typeof bmfont.measureText === 'function') {
+        try {
+          const m = bmfont.measureText(str, { scale: textScale, jitter: 'handwritten', seed });
+          if (m && Number.isFinite(m.width) && m.width > 0) {
+            return {
+              width: Math.ceil(m.width),
+              height: Math.ceil(
+                Number.isFinite(m.lineHeight) && m.lineHeight > 0 ? m.lineHeight : m.height || 18 * textScale
+              ),
+            };
+          }
+        } catch (_err) {
+          /* 回退估算尺寸 */
+        }
+      }
+      let estW = 0;
+      for (const ch of Array.from(str)) {
+        estW += ch.codePointAt(0) < 128 ? 8 : 13;
+      }
+      return {
+        width: Math.max(12, Math.ceil(estW)),
+        height: Math.max(12, Math.round(18 * textScale)),
+      };
+    };
+
+    const titleMetrics = measurePart(titleStr, `card-bn-t:${banner ? banner.cardId : 0}`);
+    const badgeMetrics = isNew
+      ? measurePart(badgeStr, `card-bn-new:${banner ? banner.cardId : 0}`)
+      : { width: 0, height: 0 };
+
+    const contentW = cardW + gapCardText + titleMetrics.width + gapNew + badgeMetrics.width;
+    const boxW = Math.max(116, Math.min(340, Math.ceil(contentW + padX * 2)));
+
+    return {
+      boxW,
+      boxH,
+      padX,
+      cardW,
+      cardH,
+      gapCardText,
+      gapNew,
+      textScale,
+      titleStr,
+      titleW: titleMetrics.width,
+      titleH: titleMetrics.height,
+      isNew,
+      badgeStr,
+      badgeW: badgeMetrics.width,
+      badgeH: badgeMetrics.height,
+      badgeColor: CARD_BANNER_NEW_COLOR,
+      contentW,
+    };
+  }
+
   class Renderer {
     constructor(canvas, options = {}) {
       if (!canvas || typeof canvas.getContext !== 'function') {
@@ -1440,13 +1539,331 @@
     }
 
     /**
+     * 层 4A-3：桌面塔罗牌实体（正位 005.301 / 逆位 005.300.14 + effect_023_starflash.png 星光，68 核心态缺素材静默跳过零白块）。
+     */
+    _drawCards(cards, assets) {
+      if (!Array.isArray(cards) || cards.length === 0) return;
+      const ctx = this.ctx;
+      if (typeof ctx.drawImage !== 'function') return;
+      const cardImages = assets && assets.cardImages ? assets.cardImages : null;
+      const cardAnm2 = assets && assets.cardAnm2 ? assets.cardAnm2 : null;
+      if (!cardImages || !cardImages.pickup || !cardAnm2) return;
+
+      const starFlashImg = cardImages.starFlash || (assets && assets.starFlashImage) || null;
+
+      for (let i = 0; i < cards.length; i += 1) {
+        const c = cards[i];
+        if (!c || !c.active || !Number.isFinite(c.x) || !Number.isFinite(c.y)) continue;
+        if (c.blinkHidden || c.alpha <= 0.01) continue;
+
+        const anm2 = c.reversed ? cardAnm2.reverse : cardAnm2.upright;
+        if (!anm2) continue;
+
+        const scale = Number.isFinite(c.scale) && c.scale > 0 ? c.scale : 2;
+        const animName = c.phase === 'appear' ? 'Appear' : c.phase === 'collect' ? 'Collect' : 'Idle';
+        const cf = findFirstFrame(anm2, animName, c.animTick || 0);
+        if (!cf || !cf.visible || cf.width <= 0 || cf.height <= 0) continue;
+
+        if (c.phase !== 'collect') {
+          this._drawGroundShadow(c.x, c.y + 4, 12 * (scale / 2), 4.6 * (scale / 2), 0.3 * c.alpha, assets);
+        }
+
+        // 悬停柔光环（可点击视觉提示）
+        if (c.hovered && c.phase !== 'collect') {
+          ctx.save();
+          ctx.globalAlpha = 0.72 * c.alpha;
+          ctx.strokeStyle = c.reversed ? '#c084fc' : '#fde047';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(Math.round(c.x), Math.round(c.y - 6), 19 * (scale / 2), 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        ctx.save();
+        ctx.imageSmoothingEnabled = false;
+        ctx.globalAlpha = Math.min(1, Math.max(0, c.alpha * (cf.alphaTint / 255)));
+        ctx.translate(Math.round(c.x), Math.round(c.y));
+        ctx.translate(cf.xPosition * scale, cf.yPosition * scale);
+        if (cf.rotation !== 0) ctx.rotate((cf.rotation * Math.PI) / 180);
+        const hoverBoost = c.hovered && c.phase !== 'collect' ? 1.08 : 1;
+        ctx.scale((cf.xScale / 100) * scale * hoverBoost, (cf.yScale / 100) * scale * hoverBoost);
+        ctx.drawImage(
+          cardImages.pickup,
+          cf.xCrop,
+          cf.yCrop,
+          cf.width,
+          cf.height,
+          -cf.xPivot,
+          -cf.yPivot,
+          cf.width,
+          cf.height
+        );
+        ctx.restore();
+
+        // 闲置周期星光叠层（effect_023_starflash.png）
+        if (c.phase === 'idle' && isDrawableImage(starFlashImg) && c.sparkleTick < 36) {
+          const sf = findFirstFrame(anm2, 'Sparkle', c.sparkleTick);
+          if (sf && sf.visible && sf.width > 0 && sf.height > 0) {
+            ctx.save();
+            ctx.imageSmoothingEnabled = false;
+            ctx.globalAlpha = Math.min(1, c.alpha * 0.9);
+            ctx.translate(Math.round(c.x), Math.round(c.y - 6));
+            ctx.scale(scale * 0.75, scale * 0.75);
+            ctx.drawImage(
+              starFlashImg,
+              sf.xCrop,
+              sf.yCrop,
+              sf.width,
+              sf.height,
+              -sf.width / 2,
+              -sf.height / 2,
+              sf.width,
+              sf.height
+            );
+            ctx.restore();
+          }
+        }
+      }
+    }
+
+    /**
+     * 层 4A-4：卡牌趣味演出粒子（星芒/彩带/雷电，纯穿透非交互）。
+     */
+    _drawCardParticles(particles) {
+      if (!Array.isArray(particles) || particles.length === 0) return;
+      const ctx = this.ctx;
+      for (let i = 0; i < particles.length; i += 1) {
+        const p = particles[i];
+        if (!p || !p.active || !Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
+        const alpha = Number.isFinite(p.alpha) ? Math.min(1, Math.max(0, p.alpha)) : 0;
+        if (alpha <= 0.01) continue;
+        const s = Math.max(2, Math.round(p.size || 4));
+        const px = Math.round(p.x);
+        const py = Math.round(p.y);
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = p.color || '#fde047';
+        if (p.shape === 'star') {
+          ctx.fillRect(px - s, py - 1, s * 2 + 1, 2);
+          ctx.fillRect(px - 1, py - s, 2, s * 2 + 1);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(px - 1, py - 1, 2, 2);
+        } else if (p.shape === 'bolt') {
+          ctx.fillRect(px - 1, py - s, 2, s);
+          ctx.fillRect(px - 2, py, 3, 2);
+          ctx.fillRect(px, py + 2, 2, s);
+        } else {
+          ctx.fillRect(px - Math.floor(s / 2), py - Math.floor(s / 2), s, s);
+        }
+        ctx.restore();
+      }
+    }
+
+    /**
+     * 层 4C-2：点击翻牌后的以撒风格紧凑单行羊皮纸横幅（左原版卡面 + 右官中名称 + 首次纯红「新！」，3.2s 淡出，100% 穿透）。
+     */
+    _drawCardBanner(banner, pet, viewport, workArea, assets) {
+      if (!banner || !banner.active || !banner.nameZh) return;
+      const alpha = Number.isFinite(banner.alpha) ? Math.min(1, Math.max(0, banner.alpha)) : 0;
+      if (alpha <= 0.01) return;
+
+      const ctx = this.ctx;
+      const bmfont = assets && assets.bmfont && typeof assets.bmfont.drawText === 'function' ? assets.bmfont : null;
+      const cardFrontImg = assets && assets.cardImages ? assets.cardImages.uiCardfronts : null;
+      const hasCardSprite = Boolean(
+        isDrawableImage(cardFrontImg) && banner.crop && typeof ctx.drawImage === 'function'
+      );
+
+      const layout = computeCardBannerLayout(banner, bmfont, hasCardSprite);
+      const rect = computeReminderHintRect(pet, layout.boxW, layout.boxH, viewport, workArea);
+      const x = rect.x;
+      const y = rect.y;
+
+      const drawText = (text, tx, ty, opts = {}) => {
+        const str = text ? String(text) : '';
+        if (!str) return;
+        const scale = Number.isFinite(opts.scale) ? opts.scale : layout.textScale;
+        const color = opts.color || INK_PRIMARY;
+        if (bmfont) {
+          bmfont.drawText(ctx, str, tx, ty, {
+            scale,
+            color,
+            align: 'left',
+            jitter: opts.jitter || 'handwritten',
+            seed: opts.seed || str,
+          });
+          return;
+        }
+        ctx.save();
+        ctx.font = `700 ${Math.max(10, Math.round(16 * scale))}px "IsaacPixelCJK", "Microsoft YaHei UI", sans-serif`;
+        ctx.fillStyle = color;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        ctx.fillText(str, Math.round(tx), Math.round(ty));
+        ctx.restore();
+      };
+
+      ctx.save();
+      try {
+        ctx.globalAlpha = alpha * 0.97;
+        ctx.imageSmoothingEnabled = false;
+
+        const paperImg = assets && assets.uiPromptRebirthImage ? assets.uiPromptRebirthImage : null;
+        drawTornPaperNineSlice(ctx, paperImg, x, y, layout.boxW, layout.boxH);
+
+        // 单行横向居中排布：[原版卡面图标] + 间距 + [罗马编号与官中名] + (新卡时: 间距 + 纯红 新！)
+        let cursorX = Math.round(x + (layout.boxW - layout.contentW) / 2);
+
+        if (hasCardSprite) {
+          const cardX = cursorX;
+          const cardY = Math.round(y + (layout.boxH - layout.cardH) / 2);
+          ctx.save();
+          ctx.imageSmoothingEnabled = false;
+          ctx.translate(Math.round(cardX + layout.cardW / 2), Math.round(cardY + layout.cardH / 2));
+          if (banner.reversed) {
+            ctx.rotate(Math.PI);
+            if (typeof ctx.filter === 'string') {
+              ctx.filter = 'hue-rotate(-45deg) saturate(1.45) brightness(0.84) contrast(1.12)';
+            }
+          }
+          ctx.drawImage(
+            cardFrontImg,
+            banner.crop.x,
+            banner.crop.y,
+            banner.crop.w,
+            banner.crop.h,
+            -layout.cardW / 2,
+            -layout.cardH / 2,
+            layout.cardW,
+            layout.cardH
+          );
+          ctx.restore();
+          cursorX += layout.cardW + layout.gapCardText;
+        }
+
+        const titleColor = banner.reversed ? '#6b1d45' : INK_PRIMARY;
+        const titleY = Math.round(y + (layout.boxH - layout.titleH) / 2);
+        drawText(layout.titleStr, cursorX, titleY, {
+          scale: layout.textScale,
+          color: titleColor,
+          jitter: 'handwritten',
+          seed: `card-bn-t:${banner.cardId}`,
+        });
+
+        if (layout.isNew && layout.badgeStr) {
+          const badgeX = cursorX + layout.titleW + layout.gapNew;
+          const badgeY = Math.round(y + (layout.boxH - layout.badgeH) / 2);
+          drawText(layout.badgeStr, badgeX, badgeY, {
+            scale: layout.textScale,
+            color: layout.badgeColor,
+            jitter: 'handwritten',
+            seed: `card-bn-new:${banner.cardId}`,
+          });
+        }
+      } finally {
+        ctx.restore();
+      }
+    }
+
+    /**
+     * 层 4B-0：塔罗牌临时光环/氛围视觉特效（安全可复原，到期自动消失）。
+     */
+    _drawPetTempAura(pet) {
+      if (!pet || pet.visible === false || !pet.tempAura) return;
+      const ctx = this.ctx;
+      const scale = normalizeRenderScale(pet.scale);
+      const aura = pet.tempAura;
+      const cx = Math.round(pet.x);
+      const cy = Math.round(pet.y);
+      const r = Math.round(28 * scale * (Number.isFinite(pet.tempScaleMultiplier) ? pet.tempScaleMultiplier : 1));
+      const pulse = 0.78 + 0.22 * Math.sin(Date.now() * 0.008);
+
+      ctx.save();
+      if (aura === 'golden' || aura === 'holy') {
+        ctx.globalAlpha = 0.34 * pulse;
+        ctx.fillStyle = aura === 'golden' ? '#facc15' : '#fef08a';
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.15, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 0.7 * pulse;
+        ctx.strokeStyle = '#fde047';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.25, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (aura === 'devil' || aura === 'blood_rage' || aura === 'dark_lightning') {
+        ctx.globalAlpha = 0.34 * pulse;
+        ctx.fillStyle = '#dc2626';
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.18, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 0.78 * pulse;
+        ctx.strokeStyle = aura === 'dark_lightning' ? '#fca5a5' : '#991b1b';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.3, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (aura === 'moon') {
+        ctx.globalAlpha = 0.26 * pulse;
+        ctx.fillStyle = '#93c5fd';
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 0.65 * pulse;
+        ctx.strokeStyle = '#dbeafe';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.4, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (aura === 'dark_eclipse' || aura === 'shadow_flash') {
+        ctx.globalAlpha = 0.44 * pulse;
+        ctx.fillStyle = '#1e1b4b';
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.45, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 0.8 * pulse;
+        ctx.strokeStyle = '#c084fc';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.12, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (aura === 'void_rift' || aura === 'purple_homing' || aura === 'shield_ring') {
+        ctx.globalAlpha = 0.3 * pulse;
+        ctx.fillStyle = aura === 'shield_ring' ? '#38bdf8' : '#7e22ce';
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.18, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 0.78 * pulse;
+        ctx.strokeStyle = aura === 'shield_ring' ? '#7dd3fc' : '#d8b4fe';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.32, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (aura === 'stone') {
+        ctx.globalAlpha = 0.35;
+        ctx.strokeStyle = '#94a3b8';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.08, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    /**
      * 层 4B：糖梅宝宝本体（优先原版 babyplum.png + .anm2 Q 弹果冻渲染；缺图回退像素占位圆）。
      */
     _drawPet(pet, assets, options = null) {
       if (!pet || pet.visible === false || !Number.isFinite(pet.x) || !Number.isFinite(pet.y)) return;
 
+      this._drawPetTempAura(pet);
+
       const ctx = this.ctx;
-      const scale = normalizeRenderScale(pet.scale);
+      const baseScale = normalizeRenderScale(pet.scale);
+      const tempScaleMult =
+        Number.isFinite(pet.tempScaleMultiplier) && pet.tempScaleMultiplier > 0 ? pet.tempScaleMultiplier : 1;
+      const scale = baseScale * tempScaleMult;
       const extraLift = Number.isFinite(pet.extraLiftPx) && pet.extraLiftPx > 0 ? pet.extraLiftPx : 0;
       const pressScaleX =
         Number.isFinite(pet.pressScaleX) && pet.pressScaleX > 0 ? pet.pressScaleX : 1;
@@ -1461,7 +1878,7 @@
         const f = pet.anm2Frame;
         if (f.visible) {
           const gx = Number.isFinite(pet.groundX) ? pet.groundX : pet.x;
-          const gy = (Number.isFinite(pet.groundY) ? pet.groundY : pet.y + 28 * scale) - extraLift;
+          const gy = (Number.isFinite(pet.groundY) ? pet.groundY : pet.y + 28 * baseScale) - extraLift;
           const dpr = this.dpr;
           const snappedGx = Math.round(gx * dpr) / dpr;
           const snappedGy = Math.round(gy * dpr) / dpr;
@@ -1470,6 +1887,18 @@
 
           ctx.save();
           ctx.imageSmoothingEnabled = false;
+          if (pet.tempAura === 'ghost') {
+            ctx.globalAlpha *= 0.62;
+          }
+          if (typeof ctx.filter === 'string') {
+            if (pet.tempAura === 'stone') {
+              ctx.filter = 'grayscale(90%) contrast(1.1)';
+            } else if (pet.tempAura === 'dark_eclipse') {
+              ctx.filter = 'invert(0.86) hue-rotate(180deg)';
+            } else if (pet.tempAura === 'devil' || pet.tempAura === 'dark_lightning') {
+              ctx.filter = 'saturate(1.45) brightness(0.95)';
+            }
+          }
           ctx.translate(snappedGx, snappedGy);
           const flipCombined = Boolean(pet.facingFlipX) !== Boolean(f.microFlipX);
           if (flipCombined) {
@@ -1915,12 +2344,15 @@
         Boolean(debugHud && typeof debugHud.isVisible === 'function' && debugHud.isVisible()) ||
         Boolean(frame.debugHudVisible);
 
-      // 4. 实体交互层（桌面硬币 → 硬币瞬态星芒特效 → 红笑脸炸弹 → 溜溜笛 → 糖梅宝宝 .anm2 本体 → 爆炸烟雾 → 头顶轻提醒提示 → 双击纯穿透小羊皮纸）
+      // 4. 实体交互层（桌面硬币 → 硬币瞬态星芒特效 → 桌面塔罗牌 → 红笑脸炸弹 → 溜溜笛 → 糖梅宝宝 .anm2 本体 → 卡牌粒子与爆炸烟雾 → 头顶翻牌展示条 / 轻提醒提示 → 双击纯穿透小羊皮纸）
       if (frame.coins && Array.isArray(frame.coins)) {
         this._drawCoins(frame.coins, assets);
       }
       if (frame.fx && frame.fx.coinFx) {
         this._drawCoinFx(frame.fx.coinFx, assets);
+      }
+      if (frame.cards && Array.isArray(frame.cards)) {
+        this._drawCards(frame.cards, assets);
       }
       if (frame.fx && frame.fx.bombs) {
         this._drawBombs(frame.fx.bombs, assets);
@@ -1931,10 +2363,15 @@
       if (frame.pet) {
         this._drawPet(frame.pet, assets, { debugHudVisible });
       }
+      if (frame.fx && frame.fx.cardParticles) {
+        this._drawCardParticles(frame.fx.cardParticles);
+      }
       if (frame.fx && frame.fx.bombExplosions) {
         this._drawBombExplosions(frame.fx.bombExplosions, assets);
       }
-      if (frame.reminderHint && frame.reminderHint.active) {
+      if (frame.cardBanner && frame.cardBanner.active) {
+        this._drawCardBanner(frame.cardBanner, frame.pet, frame.viewport, frame.workArea, assets);
+      } else if (frame.reminderHint && frame.reminderHint.active) {
         this._drawReminderHint(frame.reminderHint, frame.pet, frame.viewport, frame.workArea, assets);
       }
       if (frame.parchment && frame.parchment.visible) {
@@ -1962,5 +2399,7 @@
     PLACEHOLDER_GRID,
     computeParchmentRect,
     computeReminderHintRect,
+    resolveCardBannerNewBadgeText,
+    computeCardBannerLayout,
   };
 });

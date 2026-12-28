@@ -1113,8 +1113,12 @@
         explosion: null,
         crater: null,
       };
+      this.cardAnm2 = {
+        upright: null,
+        reverse: null,
+      };
 
-      // 预加载至内存的精灵图对象（4 套皮肤 + 通用/变体弹幕 + 硬币 + 炸弹 + UI 心形/拾取物）
+      // 预加载至内存的精灵图对象（4 套皮肤 + 通用/变体弹幕 + 硬币 + 炸弹 + 卡牌/药丸 + UI 心形/拾取物）
       this.images = {
         babyplum: null,
         delirium: null,
@@ -1136,6 +1140,10 @@
         bombSpark: null,
         bombExplosion: null,
         bombCrater: null,
+        cardPickup: null,
+        uiCardfronts: null,
+        uiCardspills: null,
+        pillPickup: null,
         starFlash: null,
         uiHearts: null,
         hudPickups: null,
@@ -1209,6 +1217,10 @@
         explosion: parseSafe(xmls.bombExplosion),
         crater: parseSafe(xmls.bombCrater),
       };
+      this.cardAnm2 = {
+        upright: parseSafe(xmls.tarotCard),
+        reverse: parseSafe(xmls.reverseTarotCard),
+      };
 
       const keys = [
         'babyplum',
@@ -1231,6 +1243,10 @@
         'bombSpark',
         'bombExplosion',
         'bombCrater',
+        'cardPickup',
+        'uiCardfronts',
+        'uiCardspills',
+        'pillPickup',
         'starFlash',
         'uiHearts',
         'hudPickups',
@@ -1384,6 +1400,16 @@
       );
     }
 
+    hasTarotCardAssets() {
+      return Boolean(
+        this.cardAnm2 &&
+          this.cardAnm2.upright &&
+          this.cardAnm2.reverse &&
+          this.images.cardPickup &&
+          this.images.uiCardfronts
+      );
+    }
+
     /**
      * 采样糖梅宝宝原版 Boss 动画帧（向后兼容 M3/M4）。
      */
@@ -1467,6 +1493,13 @@
           crater: this.images.bombCrater,
         },
         bombAnm2: this.bombAnm2,
+        cardImages: {
+          pickup: this.images.cardPickup,
+          uiCardfronts: this.images.uiCardfronts,
+          uiCardspills: this.images.uiCardspills,
+          starFlash: this.images.starFlash,
+        },
+        cardAnm2: this.cardAnm2,
         starFlashImage: this.images.starFlash,
         uiHeartsImage: this.images.uiHearts,
         hudPickupsImage: this.images.hudPickups,

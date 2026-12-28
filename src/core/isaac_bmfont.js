@@ -679,6 +679,21 @@
       return this._parsed.kernings.get(`${prevCode}:${currCode}`) || 0;
     }
 
+    /**
+     * 检查当前已加载的 BMFont 字库是否包含指定字符（单字或码点）；未加载 BMFont 时返回 null 表示使用系统字体兜底。
+     */
+    hasGlyph(charOrCode) {
+      if (!this._usingBmFont || !this._parsed || !this._parsed.chars) return null;
+      const code =
+        typeof charOrCode === 'number'
+          ? charOrCode
+          : typeof charOrCode === 'string' && charOrCode.length > 0
+          ? charOrCode.codePointAt(0)
+          : -1;
+      if (!Number.isInteger(code) || code < 0) return false;
+      return this._parsed.chars.has(code);
+    }
+
     _ensureScratchCanvas(width, height) {
       if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
         return null;

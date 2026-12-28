@@ -46,5 +46,11 @@
     "treasure_room": null,
     "dice_room": null,
     "last_dice_result": null
+  },
+  "pocket_codex": {
+    "collected_tarot_ids": [],
+    "collected_reverse_tarot_ids": [],
+    "collected_pill_color_ids": [],
+    "collected_pill_effect_ids": []
   }
 }

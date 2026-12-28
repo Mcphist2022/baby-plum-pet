@@ -794,6 +794,19 @@ function rebuildPocketCatalog({
   const tarotCards = parsed.tarotCards.map((c, idx) => mapCard(c, idx, false));
   const reverseTarotCards = parsed.reverseTarotCards.map((c, idx) => mapCard(c, idx, true));
 
+  // 从 ui_cardfronts.anm2 精确解析黑桃 A（36_AceOfSpades）裁切坐标，供卡牌图鉴入口零新增 PNG 复用
+  let aceOfSpadesAnim = '';
+  let aceOfSpadesCrop = null;
+  for (const [animName, frames] of cardfrontCrops.byName.entries()) {
+    if (!frames || frames.length === 0) continue;
+    const lower = animName.toLowerCase();
+    if (lower === '36_aceofspades' || lower.includes('aceofspades')) {
+      aceOfSpadesAnim = animName;
+      aceOfSpadesCrop = Object.assign({}, frames[0]);
+      break;
+    }
+  }
+
   // 从 ui_cardspills.anm2 与 13 色药丸 .anm2 提取桌面拾取裁切框与 HUD 图标裁切框
   const pillsAnimFrames =
     cardspillCrops.byLower.get('pills') ||
@@ -866,6 +879,13 @@ function rebuildPocketCatalog({
       pill_color_count: pillColors.length,
       pill_effect_count: pillEffects.length,
     },
+    icons: {
+      ace_of_spades: {
+        anim: aceOfSpadesAnim || '36_AceOfSpades',
+        crop: aceOfSpadesCrop,
+      },
+    },
+    ace_of_spades_crop: aceOfSpadesCrop,
     tarot_cards: tarotCards,
     reverse_tarot_cards: reverseTarotCards,
     pill_colors: pillColors,

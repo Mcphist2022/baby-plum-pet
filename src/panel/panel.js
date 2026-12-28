@@ -653,13 +653,13 @@
 
     // 地下室极简纯羊皮纸三段式 UI 控件（100% BMFont 面板像素字体）
     const basementUi = ns.basementUi || null;
+    const pocketCatalogHelper = ns.pocketCatalog || null;
     const basementStageEls = {
       entry: document.getElementById('basement-stage-entry'),
       door: document.getElementById('basement-stage-door'),
       shop: document.getElementById('basement-stage-shop'),
       treasure: document.getElementById('basement-stage-treasure'),
       dice: document.getElementById('basement-stage-dice'),
-      codex: document.getElementById('basement-stage-codex'),
     };
     const roomBtns = {
       shop: document.getElementById('btn-room-shop'),
@@ -680,8 +680,66 @@
     const bmEntryTreasureCd = document.getElementById('bm-entry-treasure-cd');
     const quickRefreshBtn = document.getElementById('btn-basement-quick-refresh');
     const bmQuickRefresh = document.getElementById('bm-basement-quick-refresh');
-    const openCodexBtn = document.getElementById('btn-open-codex');
-    const bmBasementCollection = document.getElementById('bm-basement-collection');
+
+    // 独立图鉴一级页签控件（居中三入口目录 + 道具图鉴 / 卡牌图鉴 / 药丸图鉴）
+    const codexStageEls = {
+      hub: document.getElementById('codex-stage-hub'),
+      items: document.getElementById('codex-stage-items'),
+      cards: document.getElementById('codex-stage-cards'),
+      pills: document.getElementById('codex-stage-pills'),
+    };
+    const codexHubEntryBtns = {
+      items: document.getElementById('btn-codex-entry-items'),
+      cards: document.getElementById('btn-codex-entry-cards'),
+      pills: document.getElementById('btn-codex-entry-pills'),
+    };
+    const codexHubIconCanvases = {
+      items: document.getElementById('codex-entry-icon-items'),
+      cards: document.getElementById('codex-entry-icon-cards'),
+      pills: document.getElementById('codex-entry-icon-pills'),
+    };
+    const codexHubLabelCanvases = {
+      items: document.getElementById('bm-codex-entry-items'),
+      cards: document.getElementById('bm-codex-entry-cards'),
+      pills: document.getElementById('bm-codex-entry-pills'),
+    };
+    const codexHubCountCanvases = {
+      items: document.getElementById('bm-codex-entry-items-count'),
+      cards: document.getElementById('bm-codex-entry-cards-count'),
+      pills: document.getElementById('bm-codex-entry-pills-count'),
+    };
+    const bmCodexHubHint = document.getElementById('bm-codex-hub-hint');
+
+    // 卡牌图鉴控件
+    const cardsCodexBackBtn = document.getElementById('btn-cards-codex-back');
+    const cardCodexModeBtns = Array.from(document.querySelectorAll('[data-card-codex-mode]'));
+    const bmCardsCodexCount = document.getElementById('bm-cards-codex-count');
+    const cardsCodexGridWrapEl = document.getElementById('cards-codex-grid-wrap');
+    const cardsCodexCanvas = document.getElementById('cards-codex-canvas');
+    const cardsCodexLockViewEl = document.getElementById('cards-codex-lock-view');
+    const bmCardsLockTitle = document.getElementById('bm-cards-lock-title');
+    const bmCardsLockSub = document.getElementById('bm-cards-lock-sub');
+    const bmCardsDetailTitle = document.getElementById('bm-cards-detail-title');
+    const bmCardsDetailDesc1 = document.getElementById('bm-cards-detail-desc1');
+    const bmCardsDetailDesc2 = document.getElementById('bm-cards-detail-desc2');
+
+    // 药丸图鉴控件
+    const pillsCodexBackBtn = document.getElementById('btn-pills-codex-back');
+    const pillCodexModeBtns = Array.from(document.querySelectorAll('[data-pill-codex-mode]'));
+    const bmPillsCodexCount = document.getElementById('bm-pills-codex-count');
+    const pillsAppearanceWrapEl = document.getElementById('pills-appearance-wrap');
+    const pillsAppearanceCanvas = document.getElementById('pills-appearance-canvas');
+    const pillsEffectWrapEl = document.getElementById('pills-effect-wrap');
+    const pillsEffectCanvas = document.getElementById('pills-effect-canvas');
+    const pillsEffectPagerEl = document.getElementById('pills-effect-pager');
+    const pillsPrevBtn = document.getElementById('btn-pills-prev');
+    const bmPillsPrev = document.getElementById('bm-pills-prev');
+    const bmPillsPage = document.getElementById('bm-pills-page');
+    const pillsNextBtn = document.getElementById('btn-pills-next');
+    const bmPillsNext = document.getElementById('bm-pills-next');
+    const bmPillsDetailTitle = document.getElementById('bm-pills-detail-title');
+    const bmPillsDetailDesc1 = document.getElementById('bm-pills-detail-desc1');
+    const bmPillsDetailDesc2 = document.getElementById('bm-pills-detail-desc2');
 
     // 阶段 2 门锁控件
     const doorBackBtn = document.getElementById('btn-door-back');
@@ -733,7 +791,15 @@
     const bmCodexDetailDesc1 = document.getElementById('bm-codex-detail-desc1');
     const bmCodexDetailDesc2 = document.getElementById('bm-codex-detail-desc2');
 
-    const basementBackBtns = [doorBackBtn, shopBackBtn, treasureBackBtn, diceBackBtn, codexBackBtn].filter(Boolean);
+    const basementBackBtns = [
+      doorBackBtn,
+      shopBackBtn,
+      treasureBackBtn,
+      diceBackBtn,
+      codexBackBtn,
+      cardsCodexBackBtn,
+      pillsCodexBackBtn,
+    ].filter(Boolean);
 
     let state = {
       skin: 'classic',
@@ -792,6 +858,14 @@
         treasure: { openKeyCost: 1, freeOpenAvailable: false, room: null },
         dice: { openKeyCost: 2, room: null, lastResult: null },
       },
+      pocket_codex: {
+        collected_tarot_ids: [],
+        collected_reverse_tarot_ids: [],
+        collected_pill_color_ids: [],
+        collected_pill_effect_ids: [],
+      },
+      deathCertificateSprite: null,
+      pocketCatalogReady: false,
       hudVisible: false,
       petState: 'idle',
       stateLabel: 'IDLE',
@@ -840,13 +914,17 @@
         })
       : null;
 
-    const [initialState, assetBundle] = await Promise.all([
+    const [initialState, assetBundle, initialPocketCatalog] = await Promise.all([
       bridge && typeof bridge.getState === 'function' ? bridge.getState().catch(() => null) : Promise.resolve(null),
       bridge && typeof bridge.getAssetBundle === 'function'
         ? bridge.getAssetBundle().catch(() => null)
         : Promise.resolve(null),
+      bridge && typeof bridge.getPocketCatalog === 'function'
+        ? bridge.getPocketCatalog().catch(() => null)
+        : Promise.resolve(null),
       bmfont ? bmfont.load() : Promise.resolve(null),
     ]);
+    let pocketCatalog = initialPocketCatalog && initialPocketCatalog.ready ? initialPocketCatalog : null;
 
     if (bmfont) {
       ns.bmfont = bmfont;
@@ -958,7 +1036,7 @@
         const label = canvas ? canvas.getAttribute('data-tab-label') || '' : '';
         const active = btn.dataset.tab === activeTabId;
         paintBmText(canvas, label, {
-          scale: 0.84,
+          scale: 0.78,
           color: active ? PANEL_INK.accent : PANEL_INK.primary,
           jitter: 'handwritten',
           seed: `tab:${btn.dataset.tab}`,
@@ -1704,6 +1782,7 @@
 
       renderTimerDisplay();
       renderBasement();
+      renderCodex();
     }
 
     // ======================== 地下室极简纯羊皮纸三段式 UI 控制器 ========================
@@ -2088,41 +2167,6 @@
       }
     }
 
-    function paintCodexEntryLabel(b) {
-      if (!bmBasementCollection) return;
-      const stats = (b && b.collectionStats) || { collected: 0, total: 720 };
-      const displayTotal = Number.isFinite(stats.total) && stats.total > 0 ? stats.total : 720;
-      paintBmText(bmBasementCollection, `图鉴 ${stats.collected || 0}/${displayTotal}`, {
-        scale: 0.62,
-        color: codexEntryHovered ? PANEL_INK.accent : PANEL_INK.secondary,
-        jitter: 'handwritten',
-        seed: 'basement-collection',
-        padY: 1,
-      });
-    }
-
-    if (openCodexBtn) {
-      openCodexBtn.addEventListener('mouseenter', () => {
-        codexEntryHovered = true;
-        paintCodexEntryLabel(getBasementData());
-      });
-      openCodexBtn.addEventListener('mouseleave', () => {
-        codexEntryHovered = false;
-        paintCodexEntryLabel(getBasementData());
-      });
-      openCodexBtn.addEventListener('click', () => {
-        playUiSfx('book_page_turn');
-        codexPage = 1;
-        codexHoverIndex = -1;
-        codexSelectedItem = null;
-        codexCompatHoverId = null;
-        codexCompatSelectedId = null;
-        codexLastCollectedSig = null;
-        codexLastDisabledSig = null;
-        setBasementStage('codex');
-      });
-    }
-
     function renderBasementEntry(b, images) {
       if (basementUi) {
         basementUi.drawRoomEntryIcon(entryIconCanvases.shop, 'shop', images);
@@ -2132,7 +2176,6 @@
       paintEntryRowLabels();
       paintQuickRefreshLabel(b);
       renderBasementEntryCountdowns(b);
-      paintCodexEntryLabel(b);
     }
 
     function getLiveRestockCooldownMs(b) {
@@ -2767,7 +2810,7 @@
         /* 静默降级，不播错误音 */
       } finally {
         compatToggleBusyIds.delete(itemId);
-        if (basementStage === 'codex') {
+        if (isItemCodexActive()) {
           renderCodexTopbar();
           renderCodexCanvasAndPager();
         }
@@ -2820,7 +2863,7 @@
         const clearHover = () => {
           if (codexCompatHoverId === itemId) {
             codexCompatHoverId = null;
-            if (basementStage === 'codex' && codexFilterStatus === 'compatible') {
+            if (isItemCodexActive() && codexFilterStatus === 'compatible') {
               renderCodexCompatView();
             }
           }
@@ -3045,12 +3088,12 @@
         if (res.stats && typeof res.stats === 'object') {
           codexStats = res.stats;
         }
-        if (basementStage === 'codex') {
+        if (isItemCodexActive()) {
           renderCodexTopbar();
           renderCodexCanvasAndPager();
         }
       } catch (_err) {
-        if (seq === codexRequestSeq && basementStage === 'codex') {
+        if (seq === codexRequestSeq && isItemCodexActive()) {
           renderCodexTopbar();
           renderCodexCanvasAndPager();
         }
@@ -3092,8 +3135,619 @@
           return;
         }
         renderBasementDice(b, images);
-      } else if (basementStage === 'codex') {
+      }
+    }
+
+    // ==================== 独立「图鉴」一级页签控制器（目录 / 道具 / 卡牌 / 药丸） ====================
+    let codexStage = 'hub'; // 'hub' | 'items' | 'cards' | 'pills'
+    let cardCodexMode = 'upright'; // 'upright' | 'reverse'
+    let cardCodexHoverIndex = -1;
+    let cardCodexSelectedIndex = -1;
+    let cardCodexDetailTexts = { title: '', desc1: '', desc2: '' };
+
+    let pillCodexMode = 'appearance'; // 'appearance' | 'effect'
+    let pillAppearanceHoverIndex = -1;
+    let pillAppearanceSelectedIndex = -1;
+    let pillEffectPage = 1;
+    let pillEffectTotalPages = 2;
+    let pillEffectHoverIndex = -1;
+    let pillEffectSelectedIndex = -1;
+    let pillCodexDetailTexts = { title: '', desc1: '', desc2: '' };
+    let codexHubIconMeta = { items: null, cards: null, pills: null };
+
+    function isItemCodexActive() {
+      return activeTabId === 'codex' && codexStage === 'items';
+    }
+
+    function isPocketCatalogReady() {
+      return Boolean(pocketCatalog && pocketCatalog.ready);
+    }
+
+    function getPocketCodexState() {
+      if (pocketCatalogHelper && typeof pocketCatalogHelper.sanitizePocketCodex === 'function') {
+        return pocketCatalogHelper.sanitizePocketCodex(state.pocket_codex);
+      }
+      const raw = state.pocket_codex && typeof state.pocket_codex === 'object' ? state.pocket_codex : {};
+      return {
+        collected_tarot_ids: Array.isArray(raw.collected_tarot_ids) ? raw.collected_tarot_ids : [],
+        collected_reverse_tarot_ids: Array.isArray(raw.collected_reverse_tarot_ids) ? raw.collected_reverse_tarot_ids : [],
+        collected_pill_color_ids: Array.isArray(raw.collected_pill_color_ids) ? raw.collected_pill_color_ids : [],
+        collected_pill_effect_ids: Array.isArray(raw.collected_pill_effect_ids) ? raw.collected_pill_effect_ids : [],
+      };
+    }
+
+    function getDeathCertificateSpriteMeta() {
+      if (state.deathCertificateSprite && typeof state.deathCertificateSprite === 'object') {
+        return state.deathCertificateSprite;
+      }
+      if (ns.itemCatalog && ns.itemCatalog.DEFAULT_DEATH_CERTIFICATE_SPRITE_META) {
+        return ns.itemCatalog.DEFAULT_DEATH_CERTIFICATE_SPRITE_META;
+      }
+      return null;
+    }
+
+    function getAceOfSpadesCropMeta() {
+      if (pocketCatalog && pocketCatalog.ace_of_spades_crop) {
+        return pocketCatalog.ace_of_spades_crop;
+      }
+      if (
+        pocketCatalog &&
+        pocketCatalog.icons &&
+        pocketCatalog.icons.ace_of_spades &&
+        pocketCatalog.icons.ace_of_spades.crop
+      ) {
+        return pocketCatalog.icons.ace_of_spades.crop;
+      }
+      return null;
+    }
+
+    function getBluePillCropMeta() {
+      if (!pocketCatalog || !Array.isArray(pocketCatalog.pill_colors)) return null;
+      const blue =
+        pocketCatalog.pill_colors.find((c) => c && c.color_id === 1) || pocketCatalog.pill_colors[0] || null;
+      return blue && blue.pickup_crop ? blue.pickup_crop : null;
+    }
+
+    function setCodexStage(nextStage) {
+      const target = codexStageEls[nextStage] ? nextStage : 'hub';
+      if ((target === 'cards' || target === 'pills') && !isPocketCatalogReady()) {
+        codexStage = 'hub';
+      } else {
+        codexStage = target;
+      }
+      for (const [key, el] of Object.entries(codexStageEls)) {
+        if (el) el.classList.toggle('active', key === codexStage);
+      }
+      paintBasementBackButtons();
+      renderCodex();
+    }
+
+    function renderCodexHub() {
+      const b = getBasementData();
+      const images = getBasementImages();
+      const pocketReady = isPocketCatalogReady();
+      const pCodex = getPocketCodexState();
+
+      const itemStats = (b && b.collectionStats) || codexStats || { collected: 0, total: 720 };
+      const itemTotal = Number.isFinite(itemStats.total) && itemStats.total > 0 ? itemStats.total : 720;
+      const itemCollected = Number.isFinite(itemStats.collected) ? itemStats.collected : 0;
+      const cardCollected = pCodex.collected_tarot_ids.length + pCodex.collected_reverse_tarot_ids.length;
+      const pillCollected = pCodex.collected_pill_effect_ids.length;
+
+      if (basementUi && typeof basementUi.drawCodexHubEntryIcon === 'function') {
+        codexHubIconMeta.items = basementUi.drawCodexHubEntryIcon(codexHubIconCanvases.items, 'items', {
+          images,
+          deathCertificateSprite: getDeathCertificateSpriteMeta(),
+          disabled: false,
+        });
+        codexHubIconMeta.cards = basementUi.drawCodexHubEntryIcon(codexHubIconCanvases.cards, 'cards', {
+          images,
+          aceOfSpadesCrop: getAceOfSpadesCropMeta(),
+          disabled: !pocketReady,
+        });
+        codexHubIconMeta.pills = basementUi.drawCodexHubEntryIcon(codexHubIconCanvases.pills, 'pills', {
+          images,
+          bluePillCrop: getBluePillCropMeta(),
+          disabled: !pocketReady,
+        });
+      }
+
+      if (codexHubEntryBtns.cards) {
+        codexHubEntryBtns.cards.classList.toggle('codex-entry-disabled', !pocketReady);
+        codexHubEntryBtns.cards.setAttribute('aria-disabled', String(!pocketReady));
+      }
+      if (codexHubEntryBtns.pills) {
+        codexHubEntryBtns.pills.classList.toggle('codex-entry-disabled', !pocketReady);
+        codexHubEntryBtns.pills.setAttribute('aria-disabled', String(!pocketReady));
+      }
+
+      const defs = [
+        { key: 'items', label: '道具图鉴', count: `${itemCollected}/${itemTotal}`, disabled: false },
+        { key: 'cards', label: '卡牌图鉴', count: `${cardCollected}/44`, disabled: !pocketReady },
+        { key: 'pills', label: '药丸图鉴', count: `${pillCollected}/50`, disabled: !pocketReady },
+      ];
+      for (const d of defs) {
+        const labelEl = codexHubLabelCanvases[d.key];
+        const countEl = codexHubCountCanvases[d.key];
+        const btnEl = codexHubEntryBtns[d.key];
+        const hovered = !d.disabled && Boolean(btnEl && btnEl.matches(':hover'));
+        if (labelEl) {
+          paintBmText(labelEl, d.label, {
+            scale: 0.78,
+            color: d.disabled ? PANEL_INK.mutedOff : hovered ? PANEL_INK.accent : PANEL_INK.primary,
+            jitter: 'handwritten',
+            seed: `codex-hub:${d.key}`,
+          });
+        }
+        if (countEl) {
+          paintBmText(countEl, d.count, {
+            scale: 0.56,
+            color: d.disabled ? PANEL_INK.mutedOff : hovered ? PANEL_INK.accent : PANEL_INK.secondary,
+            jitter: 'subtle',
+            seed: `codex-hub-cnt:${d.key}:${d.count}`,
+          });
+        }
+      }
+
+      if (bmCodexHubHint) {
+        if (!pocketReady) {
+          paintBmText(bmCodexHubHint, '补全扩展素材后可查看卡牌与药丸图鉴', {
+            scale: 0.48,
+            color: PANEL_INK.secondary,
+            jitter: 'subtle',
+            seed: 'codex-hub-hint-missing',
+            padY: 1,
+          });
+        } else {
+          clearBmCanvas(bmCodexHubHint);
+        }
+      }
+    }
+
+    function getCardCodexList(mode = cardCodexMode) {
+      if (!pocketCatalog || !pocketCatalog.ready) return [];
+      return mode === 'reverse'
+        ? Array.isArray(pocketCatalog.reverse_tarot_cards)
+          ? pocketCatalog.reverse_tarot_cards
+          : []
+        : Array.isArray(pocketCatalog.tarot_cards)
+        ? pocketCatalog.tarot_cards
+        : [];
+    }
+
+    function isReverseCardCodexUnlocked() {
+      const pCodex = getPocketCodexState();
+      if (pocketCatalogHelper && typeof pocketCatalogHelper.isReverseTarotUnlocked === 'function') {
+        return pocketCatalogHelper.isReverseTarotUnlocked(pCodex);
+      }
+      return pCodex.collected_tarot_ids.length >= 22;
+    }
+
+    function renderCardsCodexDetail() {
+      const pCodex = getPocketCodexState();
+      const isRev = cardCodexMode === 'reverse';
+      const unlocked = !isRev || isReverseCardCodexUnlocked();
+
+      if (!unlocked) {
+        cardCodexDetailTexts = { title: '', desc1: '', desc2: '' };
+        clearBmCanvas(bmCardsDetailTitle);
+        clearBmCanvas(bmCardsDetailDesc1);
+        clearBmCanvas(bmCardsDetailDesc2);
+        return;
+      }
+
+      const list = getCardCodexList(cardCodexMode);
+      const activeIdx =
+        cardCodexSelectedIndex >= 0 && cardCodexSelectedIndex < list.length
+          ? cardCodexSelectedIndex
+          : cardCodexHoverIndex >= 0 && cardCodexHoverIndex < list.length
+          ? cardCodexHoverIndex
+          : -1;
+      const card = activeIdx >= 0 ? list[activeIdx] : null;
+
+      if (!card) {
+        const collectedCount = isRev
+          ? pCodex.collected_reverse_tarot_ids.length
+          : pCodex.collected_tarot_ids.length;
+        const title = isRev ? `逆位塔罗 ${collectedCount}/22` : `正位塔罗 ${collectedCount}/22`;
+        const desc1 = '点击已点亮卡面查看详情';
+        cardCodexDetailTexts = { title, desc1, desc2: '' };
+        paintBmText(bmCardsDetailTitle, title, {
+          scale: 0.54,
+          color: PANEL_INK.primary,
+          jitter: 'handwritten',
+          seed: `card-cdx-empty:${title}`,
+          padY: 1,
+        });
+        paintBmText(bmCardsDetailDesc1, desc1, {
+          scale: 0.44,
+          color: PANEL_INK.secondary,
+          jitter: 'subtle',
+          seed: `card-cdx-empty-d1:${cardCodexMode}`,
+          padY: 1,
+        });
+        clearBmCanvas(bmCardsDetailDesc2);
+        return;
+      }
+
+      const collectedIds = isRev ? pCodex.collected_reverse_tarot_ids : pCodex.collected_tarot_ids;
+      const collected = collectedIds.includes(Number(card.id));
+
+      if (!collected) {
+        const title = `#${card.order || card.id} 未收集`;
+        const desc1 = '拾取桌面掉落的塔罗牌后点亮图鉴';
+        cardCodexDetailTexts = { title, desc1, desc2: '' };
+        paintBmText(bmCardsDetailTitle, title, {
+          scale: 0.54,
+          color: PANEL_INK.mutedOff,
+          jitter: 'handwritten',
+          seed: `card-cdx-unk:${card.id}`,
+          padY: 1,
+        });
+        paintBmText(bmCardsDetailDesc1, desc1, {
+          scale: 0.44,
+          color: PANEL_INK.secondary,
+          jitter: 'subtle',
+          seed: `card-cdx-unk-d:${card.id}`,
+          padY: 1,
+        });
+        clearBmCanvas(bmCardsDetailDesc2);
+        return;
+      }
+
+      const title = `#${card.order || card.id} ${card.name_zh || card.name_en}`;
+      const wrapped = wrapCodexDescLines(card.description_zh || card.description_en || '', 268, 2, 0.44);
+      const desc1 = wrapped[0] || '';
+      const desc2 = wrapped[1] || '';
+      cardCodexDetailTexts = { title, desc1, desc2 };
+
+      paintBmText(bmCardsDetailTitle, title, {
+        scale: 0.54,
+        color: isRev ? PANEL_INK.accent : PANEL_INK.primary,
+        jitter: 'handwritten',
+        seed: `card-cdx-t:${card.id}`,
+        padY: 1,
+      });
+      if (desc1) {
+        paintBmText(bmCardsDetailDesc1, desc1, {
+          scale: 0.44,
+          color: PANEL_INK.secondary,
+          jitter: 'subtle',
+          seed: `card-cdx-d1:${card.id}`,
+          padY: 1,
+        });
+      } else {
+        clearBmCanvas(bmCardsDetailDesc1);
+      }
+      if (desc2) {
+        paintBmText(bmCardsDetailDesc2, desc2, {
+          scale: 0.44,
+          color: PANEL_INK.secondary,
+          jitter: 'subtle',
+          seed: `card-cdx-d2:${card.id}`,
+          padY: 1,
+        });
+      } else {
+        clearBmCanvas(bmCardsDetailDesc2);
+      }
+    }
+
+    function renderCardsCodex() {
+      const pCodex = getPocketCodexState();
+      const isRev = cardCodexMode === 'reverse';
+      const unlocked = !isRev || isReverseCardCodexUnlocked();
+
+      for (const btn of cardCodexModeBtns) {
+        const mode = btn.dataset.cardCodexMode;
+        const active = mode === cardCodexMode;
+        const hovered = btn.matches(':hover');
+        btn.classList.toggle('active', active);
+        const c = btn.querySelector('.card-codex-mode-bm');
+        const label = c ? c.getAttribute('data-label') || '' : '';
+        paintBmText(c, label, {
+          scale: 0.48,
+          color: active || hovered ? PANEL_INK.accent : PANEL_INK.primary,
+          jitter: 'subtle',
+          seed: `card-mode:${mode}`,
+          padX: 2,
+          padY: 1,
+        });
+      }
+
+      const countNow = isRev ? pCodex.collected_reverse_tarot_ids.length : pCodex.collected_tarot_ids.length;
+      if (bmCardsCodexCount) {
+        paintBmText(bmCardsCodexCount, `${countNow}/22`, {
+          scale: 0.48,
+          color: PANEL_INK.secondary,
+          jitter: 'subtle',
+          seed: `card-cnt:${cardCodexMode}:${countNow}`,
+          padY: 1,
+        });
+      }
+
+      if (cardsCodexGridWrapEl) cardsCodexGridWrapEl.classList.toggle('hidden', !unlocked);
+      if (cardsCodexLockViewEl) cardsCodexLockViewEl.classList.toggle('hidden', unlocked);
+
+      if (!unlocked) {
+        if (bmCardsLockTitle) {
+          paintBmText(bmCardsLockTitle, '逆位塔罗牌尚未解锁', {
+            scale: 0.68,
+            color: PANEL_INK.accent,
+            jitter: 'handwritten',
+            seed: 'card-rev-lock-t',
+            padY: 1,
+          });
+        }
+        if (bmCardsLockSub) {
+          paintBmText(bmCardsLockSub, `集齐全部正位塔罗牌解锁（当前 ${pCodex.collected_tarot_ids.length}/22）`, {
+            scale: 0.48,
+            color: PANEL_INK.secondary,
+            jitter: 'subtle',
+            seed: `card-rev-lock-s:${pCodex.collected_tarot_ids.length}`,
+            padY: 1,
+          });
+        }
+      } else if (basementUi && typeof basementUi.drawTarotCodexGridPage === 'function' && cardsCodexCanvas) {
+        basementUi.drawTarotCodexGridPage(cardsCodexCanvas, {
+          cards: getCardCodexList(cardCodexMode),
+          collectedIds: isRev ? pCodex.collected_reverse_tarot_ids : pCodex.collected_tarot_ids,
+          reversed: isRev,
+          hoverIndex: cardCodexHoverIndex,
+          selectedIndex: cardCodexSelectedIndex,
+          images: getBasementImages(),
+        });
+      }
+
+      renderCardsCodexDetail();
+    }
+
+    function getPillAppearanceSlots() {
+      const colors = pocketCatalog && Array.isArray(pocketCatalog.pill_colors) ? pocketCatalog.pill_colors : [];
+      if (basementUi && typeof basementUi.buildPillAppearanceSlots === 'function') {
+        return basementUi.buildPillAppearanceSlots(colors);
+      }
+      return colors;
+    }
+
+    function getPillEffectsList() {
+      return pocketCatalog && Array.isArray(pocketCatalog.pill_effects) ? pocketCatalog.pill_effects : [];
+    }
+
+    function getPillEffectPageData() {
+      const allEffects = getPillEffectsList();
+      const pageInfo =
+        basementUi && typeof basementUi.paginateCodexItems === 'function'
+          ? basementUi.paginateCodexItems(allEffects, pillEffectPage)
+          : { page: 1, totalPages: 1, items: allEffects.slice(0, 45) };
+      pillEffectPage = pageInfo.page;
+      pillEffectTotalPages = pageInfo.totalPages;
+      return pageInfo;
+    }
+
+    function renderPillsCodexDetail() {
+      const pCodex = getPocketCodexState();
+      clearBmCanvas(bmPillsDetailDesc1);
+      clearBmCanvas(bmPillsDetailDesc2);
+
+      if (pillCodexMode === 'appearance') {
+        const slots = getPillAppearanceSlots();
+        const activeIdx =
+          pillAppearanceSelectedIndex >= 0 && pillAppearanceSelectedIndex < slots.length
+            ? pillAppearanceSelectedIndex
+            : pillAppearanceHoverIndex >= 0 && pillAppearanceHoverIndex < slots.length
+            ? pillAppearanceHoverIndex
+            : -1;
+        const slot = activeIdx >= 0 ? slots[activeIdx] : null;
+        if (!slot) {
+          const title = `药丸外形 ${pCodex.collected_pill_color_ids.length}/15`;
+          const desc1 = '点击格子查看药丸配色外形';
+          pillCodexDetailTexts = { title, desc1, desc2: '' };
+          paintBmText(bmPillsDetailTitle, title, {
+            scale: 0.54,
+            color: PANEL_INK.primary,
+            jitter: 'handwritten',
+            seed: `pill-app-empty:${title}`,
+            padY: 1,
+          });
+          paintBmText(bmPillsDetailDesc1, desc1, {
+            scale: 0.44,
+            color: PANEL_INK.secondary,
+            jitter: 'subtle',
+            seed: 'pill-app-empty-d1',
+            padY: 1,
+          });
+          return;
+        }
+        const collected = pCodex.collected_pill_color_ids.includes(Number(slot.color_id));
+        const title = collected
+          ? `#${slot.color_id} ${slot.name_zh}`
+          : slot.reserved
+          ? `#${slot.color_id} ${slot.name_zh} · 未解锁`
+          : `#${slot.color_id} 未收集`;
+        pillCodexDetailTexts = { title, desc1: '', desc2: '' };
+        paintBmText(bmPillsDetailTitle, title, {
+          scale: 0.54,
+          color: collected ? PANEL_INK.primary : PANEL_INK.mutedOff,
+          jitter: 'handwritten',
+          seed: `pill-app-t:${slot.color_id}:${collected}`,
+          padY: 1,
+        });
+        return;
+      }
+
+      // 药丸「效果」详情区铁律：仅展示编号与原版官中标题，严禁额外自写中文说明
+      const pageInfo = getPillEffectPageData();
+      const pageItems = pageInfo.items;
+      const activeIdx =
+        pillEffectSelectedIndex >= 0 && pillEffectSelectedIndex < pageItems.length
+          ? pillEffectSelectedIndex
+          : pillEffectHoverIndex >= 0 && pillEffectHoverIndex < pageItems.length
+          ? pillEffectHoverIndex
+          : -1;
+      const eff = activeIdx >= 0 ? pageItems[activeIdx] : null;
+
+      if (!eff) {
+        const title = `药丸效果 ${pCodex.collected_pill_effect_ids.length}/50`;
+        pillCodexDetailTexts = { title, desc1: '', desc2: '' };
+        paintBmText(bmPillsDetailTitle, title, {
+          scale: 0.54,
+          color: PANEL_INK.primary,
+          jitter: 'handwritten',
+          seed: `pill-eff-empty:${title}`,
+          padY: 1,
+        });
+        return;
+      }
+
+      const collected = pCodex.collected_pill_effect_ids.includes(Number(eff.id));
+      const title = collected ? `#${eff.order || eff.id + 1} ${eff.name_zh || eff.name_en}` : `#${eff.order || eff.id + 1} 未收集`;
+      pillCodexDetailTexts = { title, desc1: '', desc2: '' };
+      paintBmText(bmPillsDetailTitle, title, {
+        scale: 0.54,
+        color: collected ? PANEL_INK.primary : PANEL_INK.mutedOff,
+        jitter: 'handwritten',
+        seed: `pill-eff-t:${eff.id}:${collected}`,
+        padY: 1,
+      });
+    }
+
+    function renderPillsCodex() {
+      const pCodex = getPocketCodexState();
+      const isAppearance = pillCodexMode === 'appearance';
+
+      for (const btn of pillCodexModeBtns) {
+        const mode = btn.dataset.pillCodexMode;
+        const active = mode === pillCodexMode;
+        const hovered = btn.matches(':hover');
+        btn.classList.toggle('active', active);
+        const c = btn.querySelector('.pill-codex-mode-bm');
+        const label = c ? c.getAttribute('data-label') || '' : '';
+        paintBmText(c, label, {
+          scale: 0.48,
+          color: active || hovered ? PANEL_INK.accent : PANEL_INK.primary,
+          jitter: 'subtle',
+          seed: `pill-mode:${mode}`,
+          padX: 2,
+          padY: 1,
+        });
+      }
+
+      if (bmPillsCodexCount) {
+        const countStr = isAppearance
+          ? `${pCodex.collected_pill_color_ids.length}/15`
+          : `${pCodex.collected_pill_effect_ids.length}/50`;
+        paintBmText(bmPillsCodexCount, countStr, {
+          scale: 0.48,
+          color: PANEL_INK.secondary,
+          jitter: 'subtle',
+          seed: `pill-cnt:${pillCodexMode}:${countStr}`,
+          padY: 1,
+        });
+      }
+
+      if (pillsAppearanceWrapEl) pillsAppearanceWrapEl.classList.toggle('hidden', !isAppearance);
+      if (pillsEffectWrapEl) pillsEffectWrapEl.classList.toggle('hidden', isAppearance);
+      if (pillsEffectPagerEl) pillsEffectPagerEl.classList.toggle('hidden', isAppearance);
+
+      const images = getBasementImages();
+      if (isAppearance) {
+        if (basementUi && typeof basementUi.drawPillAppearanceGrid === 'function' && pillsAppearanceCanvas) {
+          basementUi.drawPillAppearanceGrid(pillsAppearanceCanvas, {
+            slots: getPillAppearanceSlots(),
+            collectedColorIds: pCodex.collected_pill_color_ids,
+            hoverIndex: pillAppearanceHoverIndex,
+            selectedIndex: pillAppearanceSelectedIndex,
+            images,
+          });
+        }
+      } else {
+        const pageInfo = getPillEffectPageData();
+        if (basementUi && typeof basementUi.drawPillEffectsGridPage === 'function' && pillsEffectCanvas) {
+          basementUi.drawPillEffectsGridPage(pillsEffectCanvas, {
+            effects: pageInfo.items,
+            pillColors: pocketCatalog && Array.isArray(pocketCatalog.pill_colors) ? pocketCatalog.pill_colors : [],
+            collectedEffectIds: pCodex.collected_pill_effect_ids,
+            getColorIndex:
+              pocketCatalogHelper && typeof pocketCatalogHelper.getDeterministicPillColorIndexForEffect === 'function'
+                ? pocketCatalogHelper.getDeterministicPillColorIndexForEffect
+                : null,
+            hoverIndex: pillEffectHoverIndex,
+            selectedIndex: pillEffectSelectedIndex,
+            images,
+          });
+        }
+        if (pillsPrevBtn) pillsPrevBtn.disabled = pillEffectPage <= 1;
+        if (pillsNextBtn) pillsNextBtn.disabled = pillEffectPage >= pillEffectTotalPages;
+        if (bmPillsPrev) {
+          paintBmText(bmPillsPrev, '上一页', {
+            scale: 0.44,
+            color:
+              pillEffectPage <= 1
+                ? PANEL_INK.mutedOff
+                : pillsPrevBtn && pillsPrevBtn.matches(':hover')
+                ? PANEL_INK.accent
+                : PANEL_INK.primary,
+            jitter: 'subtle',
+            seed: 'pills-prev',
+            padY: 1,
+          });
+        }
+        if (bmPillsPage) {
+          paintBmText(bmPillsPage, `${pillEffectPage}/${pillEffectTotalPages}`, {
+            scale: 0.46,
+            color: PANEL_INK.secondary,
+            jitter: 'subtle',
+            seed: `pills-pg:${pillEffectPage}/${pillEffectTotalPages}`,
+            padY: 1,
+          });
+        }
+        if (bmPillsNext) {
+          paintBmText(bmPillsNext, '下一页', {
+            scale: 0.44,
+            color:
+              pillEffectPage >= pillEffectTotalPages
+                ? PANEL_INK.mutedOff
+                : pillsNextBtn && pillsNextBtn.matches(':hover')
+                ? PANEL_INK.accent
+                : PANEL_INK.primary,
+            jitter: 'subtle',
+            seed: 'pills-next',
+            padY: 1,
+          });
+        }
+      }
+
+      renderPillsCodexDetail();
+    }
+
+    function stepPillEffectPage(delta) {
+      const next = Math.min(pillEffectTotalPages, Math.max(1, pillEffectPage + delta));
+      if (next === pillEffectPage) return;
+      pillEffectPage = next;
+      pillEffectHoverIndex = -1;
+      pillEffectSelectedIndex = -1;
+      playUiSfx('book_page_turn');
+      renderPillsCodex();
+    }
+
+    function renderCodex() {
+      const b = getBasementData();
+      if (codexStage === 'hub') {
+        renderCodexHub();
+      } else if (codexStage === 'items') {
         renderBasementCodex(b);
+      } else if (codexStage === 'cards') {
+        if (!isPocketCatalogReady()) {
+          setCodexStage('hub');
+          return;
+        }
+        renderCardsCodex();
+      } else if (codexStage === 'pills') {
+        if (!isPocketCatalogReady()) {
+          setCodexStage('hub');
+          return;
+        }
+        renderPillsCodex();
       }
     }
 
@@ -3406,11 +4060,50 @@
       });
     }
 
-    // 图鉴子页交互绑定：返回入口、状态/品质筛选、滚轮与按钮翻页、单 Canvas 格子悬停与点击锁定
+    // 独立图鉴三入口目录交互绑定
+    for (const [entryKey, btn] of Object.entries(codexHubEntryBtns)) {
+      if (!btn) continue;
+      btn.addEventListener('mouseenter', () => {
+        if (btn.classList.contains('codex-entry-disabled')) return;
+        playUiSfx('menu_scroll');
+        renderCodexHub();
+      });
+      btn.addEventListener('mouseleave', () => {
+        renderCodexHub();
+      });
+      btn.addEventListener('click', () => {
+        if ((entryKey === 'cards' || entryKey === 'pills') && !isPocketCatalogReady()) {
+          playUiSfx('beep');
+          renderCodexHub();
+          return;
+        }
+        playUiSfx('book_page_turn');
+        if (entryKey === 'items') {
+          codexPage = 1;
+          codexHoverIndex = -1;
+          codexSelectedItem = null;
+          codexCompatHoverId = null;
+          codexCompatSelectedId = null;
+          codexLastCollectedSig = null;
+          codexLastDisabledSig = null;
+        } else if (entryKey === 'cards') {
+          cardCodexHoverIndex = -1;
+          cardCodexSelectedIndex = -1;
+        } else if (entryKey === 'pills') {
+          pillAppearanceHoverIndex = -1;
+          pillAppearanceSelectedIndex = -1;
+          pillEffectHoverIndex = -1;
+          pillEffectSelectedIndex = -1;
+        }
+        setCodexStage(entryKey);
+      });
+    }
+
+    // 道具图鉴子页交互绑定：返回图鉴三入口目录、状态/品质筛选、滚轮与按钮翻页、单 Canvas 格子悬停与点击锁定
     if (codexBackBtn) {
       codexBackBtn.addEventListener('click', () => {
         playUiSfx('book_page_turn');
-        setBasementStage('entry');
+        setCodexStage('hub');
       });
     }
     for (const btn of codexStatusBtns) {
@@ -3458,7 +4151,7 @@
       };
 
       codexGridCanvas.addEventListener('mousemove', (event) => {
-        if (basementStage !== 'codex') return;
+        if (!isItemCodexActive()) return;
         const idx = hitTestCodexEvent(event);
         if (idx !== codexHoverIndex) {
           codexHoverIndex = idx;
@@ -3469,14 +4162,14 @@
       codexGridCanvas.addEventListener('mouseleave', () => {
         if (codexHoverIndex !== -1) {
           codexHoverIndex = -1;
-          if (basementStage === 'codex') {
+          if (isItemCodexActive()) {
             renderCodexCanvasAndPager();
           }
         }
       });
 
       codexGridCanvas.addEventListener('click', (event) => {
-        if (basementStage !== 'codex') return;
+        if (!isItemCodexActive()) return;
         const idx = hitTestCodexEvent(event);
         if (idx >= 0 && codexPageItems[idx]) {
           codexSelectedItem = codexPageItems[idx];
@@ -3488,12 +4181,193 @@
       codexGridCanvas.addEventListener(
         'wheel',
         (event) => {
-          if (basementStage !== 'codex') return;
+          if (!isItemCodexActive()) return;
           event.preventDefault();
           if (event.deltaY > 0) {
             stepCodexPage(1);
           } else if (event.deltaY < 0) {
             stepCodexPage(-1);
+          }
+        },
+        { passive: false }
+      );
+    }
+
+    // 卡牌图鉴子页交互绑定
+    if (cardsCodexBackBtn) {
+      cardsCodexBackBtn.addEventListener('click', () => {
+        playUiSfx('book_page_turn');
+        setCodexStage('hub');
+      });
+    }
+    for (const btn of cardCodexModeBtns) {
+      btn.addEventListener('mouseenter', renderCardsCodex);
+      btn.addEventListener('mouseleave', renderCardsCodex);
+      btn.addEventListener('click', () => {
+        const nextMode = btn.dataset.cardCodexMode === 'reverse' ? 'reverse' : 'upright';
+        if (nextMode === cardCodexMode) return;
+        cardCodexMode = nextMode;
+        cardCodexHoverIndex = -1;
+        cardCodexSelectedIndex = -1;
+        playUiSfx('menu_scroll');
+        renderCardsCodex();
+      });
+    }
+    if (cardsCodexCanvas) {
+      const hitTestCardEvent = (event) => {
+        if (!basementUi || typeof basementUi.getTarotCodexCellIndexFromPoint !== 'function') return -1;
+        const rect = cardsCodexCanvas.getBoundingClientRect();
+        if (!rect || rect.width <= 0 || rect.height <= 0) return -1;
+        return basementUi.getTarotCodexCellIndexFromPoint(
+          event.clientX - rect.left,
+          event.clientY - rect.top,
+          rect.width,
+          rect.height,
+          getCardCodexList(cardCodexMode).length
+        );
+      };
+      cardsCodexCanvas.addEventListener('mousemove', (event) => {
+        if (activeTabId !== 'codex' || codexStage !== 'cards') return;
+        const idx = hitTestCardEvent(event);
+        if (idx !== cardCodexHoverIndex) {
+          cardCodexHoverIndex = idx;
+          renderCardsCodex();
+        }
+      });
+      cardsCodexCanvas.addEventListener('mouseleave', () => {
+        if (cardCodexHoverIndex !== -1) {
+          cardCodexHoverIndex = -1;
+          if (activeTabId === 'codex' && codexStage === 'cards') renderCardsCodex();
+        }
+      });
+      cardsCodexCanvas.addEventListener('click', (event) => {
+        if (activeTabId !== 'codex' || codexStage !== 'cards') return;
+        const idx = hitTestCardEvent(event);
+        if (idx >= 0) {
+          cardCodexSelectedIndex = idx;
+          playUiSfx('beep');
+          renderCardsCodex();
+        }
+      });
+    }
+
+    // 药丸图鉴子页交互绑定
+    if (pillsCodexBackBtn) {
+      pillsCodexBackBtn.addEventListener('click', () => {
+        playUiSfx('book_page_turn');
+        setCodexStage('hub');
+      });
+    }
+    for (const btn of pillCodexModeBtns) {
+      btn.addEventListener('mouseenter', renderPillsCodex);
+      btn.addEventListener('mouseleave', renderPillsCodex);
+      btn.addEventListener('click', () => {
+        const nextMode = btn.dataset.pillCodexMode === 'effect' ? 'effect' : 'appearance';
+        if (nextMode === pillCodexMode) return;
+        pillCodexMode = nextMode;
+        pillAppearanceHoverIndex = -1;
+        pillEffectHoverIndex = -1;
+        playUiSfx('menu_scroll');
+        renderPillsCodex();
+      });
+    }
+    if (pillsPrevBtn) {
+      pillsPrevBtn.addEventListener('mouseenter', renderPillsCodex);
+      pillsPrevBtn.addEventListener('mouseleave', renderPillsCodex);
+      pillsPrevBtn.addEventListener('click', () => stepPillEffectPage(-1));
+    }
+    if (pillsNextBtn) {
+      pillsNextBtn.addEventListener('mouseenter', renderPillsCodex);
+      pillsNextBtn.addEventListener('mouseleave', renderPillsCodex);
+      pillsNextBtn.addEventListener('click', () => stepPillEffectPage(1));
+    }
+    if (pillsAppearanceCanvas) {
+      const hitTestPillApp = (event) => {
+        if (!basementUi || typeof basementUi.getPillAppearanceCellIndexFromPoint !== 'function') return -1;
+        const rect = pillsAppearanceCanvas.getBoundingClientRect();
+        if (!rect || rect.width <= 0 || rect.height <= 0) return -1;
+        return basementUi.getPillAppearanceCellIndexFromPoint(
+          event.clientX - rect.left,
+          event.clientY - rect.top,
+          rect.width,
+          rect.height,
+          15
+        );
+      };
+      pillsAppearanceCanvas.addEventListener('mousemove', (event) => {
+        if (activeTabId !== 'codex' || codexStage !== 'pills' || pillCodexMode !== 'appearance') return;
+        const idx = hitTestPillApp(event);
+        if (idx !== pillAppearanceHoverIndex) {
+          pillAppearanceHoverIndex = idx;
+          renderPillsCodex();
+        }
+      });
+      pillsAppearanceCanvas.addEventListener('mouseleave', () => {
+        if (pillAppearanceHoverIndex !== -1) {
+          pillAppearanceHoverIndex = -1;
+          if (activeTabId === 'codex' && codexStage === 'pills' && pillCodexMode === 'appearance') {
+            renderPillsCodex();
+          }
+        }
+      });
+      pillsAppearanceCanvas.addEventListener('click', (event) => {
+        if (activeTabId !== 'codex' || codexStage !== 'pills' || pillCodexMode !== 'appearance') return;
+        const idx = hitTestPillApp(event);
+        if (idx >= 0) {
+          pillAppearanceSelectedIndex = idx;
+          playUiSfx('beep');
+          renderPillsCodex();
+        }
+      });
+    }
+    if (pillsEffectCanvas) {
+      const hitTestPillEff = (event) => {
+        if (!basementUi || typeof basementUi.getCodexCellIndexFromPoint !== 'function') return -1;
+        const rect = pillsEffectCanvas.getBoundingClientRect();
+        if (!rect || rect.width <= 0 || rect.height <= 0) return -1;
+        const pageInfo = getPillEffectPageData();
+        return basementUi.getCodexCellIndexFromPoint(
+          event.clientX - rect.left,
+          event.clientY - rect.top,
+          rect.width,
+          rect.height,
+          pageInfo.items.length
+        );
+      };
+      pillsEffectCanvas.addEventListener('mousemove', (event) => {
+        if (activeTabId !== 'codex' || codexStage !== 'pills' || pillCodexMode !== 'effect') return;
+        const idx = hitTestPillEff(event);
+        if (idx !== pillEffectHoverIndex) {
+          pillEffectHoverIndex = idx;
+          renderPillsCodex();
+        }
+      });
+      pillsEffectCanvas.addEventListener('mouseleave', () => {
+        if (pillEffectHoverIndex !== -1) {
+          pillEffectHoverIndex = -1;
+          if (activeTabId === 'codex' && codexStage === 'pills' && pillCodexMode === 'effect') {
+            renderPillsCodex();
+          }
+        }
+      });
+      pillsEffectCanvas.addEventListener('click', (event) => {
+        if (activeTabId !== 'codex' || codexStage !== 'pills' || pillCodexMode !== 'effect') return;
+        const idx = hitTestPillEff(event);
+        if (idx >= 0) {
+          pillEffectSelectedIndex = idx;
+          playUiSfx('beep');
+          renderPillsCodex();
+        }
+      });
+      pillsEffectCanvas.addEventListener(
+        'wheel',
+        (event) => {
+          if (activeTabId !== 'codex' || codexStage !== 'pills' || pillCodexMode !== 'effect') return;
+          event.preventDefault();
+          if (event.deltaY > 0) {
+            stepPillEffectPage(1);
+          } else if (event.deltaY < 0) {
+            stepPillEffectPage(-1);
           }
         },
         { passive: false }
@@ -3600,6 +4474,19 @@
               if (snap && typeof snap === 'object') {
                 applyBasementResponseState(snap);
                 renderState();
+              }
+            })
+            .catch(() => {});
+        }
+      } else if (tabId === 'codex') {
+        renderCodex();
+        if (bridge && typeof bridge.getPocketCatalog === 'function' && !isPocketCatalogReady()) {
+          bridge
+            .getPocketCatalog()
+            .then((cat) => {
+              if (cat && cat.ready) {
+                pocketCatalog = cat;
+                renderCodex();
               }
             })
             .catch(() => {});
@@ -3996,6 +4883,10 @@
                 await bmfont.load().catch(() => null);
               }
             }
+            if (bridge && typeof bridge.getPocketCatalog === 'function') {
+              const refreshedPocket = await bridge.getPocketCatalog().catch(() => null);
+              pocketCatalog = refreshedPocket && refreshedPocket.ready ? refreshedPocket : null;
+            }
             renderState();
           })
           .catch(() => {});
@@ -4041,6 +4932,59 @@
         bridge && typeof bridge.triggerUpdateAction === 'function' ? bridge.triggerUpdateAction() : Promise.resolve(null),
       getBasementStage: () => basementStage,
       getBasementDoorRoom: () => basementDoorRoom,
+      getCodexStage: () => codexStage,
+      setCodexStage: (stage) => {
+        setCodexStage(stage);
+        return codexStage;
+      },
+      getCodexHubState: () => ({
+        stage: codexStage,
+        pocketCatalogReady: isPocketCatalogReady(),
+        pocketCodex: getPocketCodexState(),
+        icons: Object.assign({}, codexHubIconMeta),
+        cardsDisabled: Boolean(codexHubEntryBtns.cards && codexHubEntryBtns.cards.classList.contains('codex-entry-disabled')),
+        pillsDisabled: Boolean(codexHubEntryBtns.pills && codexHubEntryBtns.pills.classList.contains('codex-entry-disabled')),
+      }),
+      getCardCodexState: () => ({
+        mode: cardCodexMode,
+        reverseUnlocked: isReverseCardCodexUnlocked(),
+        uprightCollected: getPocketCodexState().collected_tarot_ids.length,
+        reverseCollected: getPocketCodexState().collected_reverse_tarot_ids.length,
+        detailTitle: cardCodexDetailTexts.title,
+        detailDesc1: cardCodexDetailTexts.desc1,
+        detailDesc2: cardCodexDetailTexts.desc2,
+      }),
+      setCardCodexMode: (mode) => {
+        cardCodexMode = mode === 'reverse' ? 'reverse' : 'upright';
+        cardCodexHoverIndex = -1;
+        cardCodexSelectedIndex = -1;
+        renderCardsCodex();
+        return cardCodexMode;
+      },
+      getPillCodexState: () => ({
+        mode: pillCodexMode,
+        appearanceCollected: getPocketCodexState().collected_pill_color_ids.length,
+        effectCollected: getPocketCodexState().collected_pill_effect_ids.length,
+        effectPage: pillEffectPage,
+        effectTotalPages: pillEffectTotalPages,
+        detailTitle: pillCodexDetailTexts.title,
+        detailDesc1: pillCodexDetailTexts.desc1,
+        detailDesc2: pillCodexDetailTexts.desc2,
+      }),
+      setPillCodexMode: (mode) => {
+        pillCodexMode = mode === 'effect' ? 'effect' : 'appearance';
+        pillAppearanceHoverIndex = -1;
+        pillEffectHoverIndex = -1;
+        renderPillsCodex();
+        return pillCodexMode;
+      },
+      setPillEffectPage: (p) => {
+        pillEffectPage = Math.min(pillEffectTotalPages, Math.max(1, Number(p) || 1));
+        pillEffectHoverIndex = -1;
+        pillEffectSelectedIndex = -1;
+        renderPillsCodex();
+        return pillEffectPage;
+      },
       getCodexState: () => ({
         status: codexFilterStatus,
         quality: getCodexCurrentQuality(),

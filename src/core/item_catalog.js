@@ -29,6 +29,7 @@
   const DEEP_POCKETS_ITEM_ID = 416;
   // #515 神秘礼物专用于宝箱房未揭晓底座图标，彻底移出商店/宝箱/骰子抽池与图鉴可收集总数
   const MYSTERY_GIFT_ITEM_ID = 515;
+  const DEATH_CERTIFICATE_ITEM_ID = 628;
   const EXCLUDED_POOL_ITEM_IDS = Object.freeze([MYSTERY_GIFT_ITEM_ID]);
   const EXCLUDED_POOL_SET = new Set(EXCLUDED_POOL_ITEM_IDS);
   const DEFAULT_MYSTERY_GIFT_SPRITE_META = Object.freeze({
@@ -39,6 +40,17 @@
     atlas_row: 15,
     atlas_x: 992,
     atlas_y: 480,
+    width: 32,
+    height: 32,
+  });
+  const DEFAULT_DEATH_CERTIFICATE_SPRITE_META = Object.freeze({
+    id: DEATH_CERTIFICATE_ITEM_ID,
+    name_en: 'Death Certificate',
+    name_zh: '死亡证明',
+    atlas_col: 13,
+    atlas_row: 19,
+    atlas_x: 416,
+    atlas_y: 608,
     width: 32,
     height: 32,
   });
@@ -353,11 +365,29 @@
 
     const byId = new Map();
     let mysteryGiftSprite = null;
+    let deathCertificateSprite = null;
     for (let i = 0; i < rawItems.length; i += 1) {
       const normalized = normalizeItemRecord(rawItems[i]);
       if (!normalized) continue;
       if (normalized.id === MYSTERY_GIFT_ITEM_ID && !mysteryGiftSprite) {
         mysteryGiftSprite = Object.freeze({
+          id: normalized.id,
+          name_en: normalized.name_en,
+          name_zh: normalized.name_zh,
+          atlas_col: normalized.atlas_col,
+          atlas_row: normalized.atlas_row,
+          atlas_x: normalized.atlas_x,
+          atlas_y: normalized.atlas_y,
+          width: normalized.width,
+          height: normalized.height,
+        });
+      }
+      if (
+        !deathCertificateSprite &&
+        (normalized.id === DEATH_CERTIFICATE_ITEM_ID ||
+          normalized.name_en.toLowerCase() === 'death certificate')
+      ) {
+        deathCertificateSprite = Object.freeze({
           id: normalized.id,
           name_en: normalized.name_en,
           name_zh: normalized.name_zh,
@@ -376,6 +406,9 @@
     }
     if (!mysteryGiftSprite) {
       mysteryGiftSprite = DEFAULT_MYSTERY_GIFT_SPRITE_META;
+    }
+    if (!deathCertificateSprite) {
+      deathCertificateSprite = DEFAULT_DEATH_CERTIFICATE_SPRITE_META;
     }
 
     const items = Array.from(byId.values()).sort((a, b) => a.id - b.id);
@@ -419,6 +452,7 @@
       excludedItemIds: EXCLUDED_POOL_ITEM_IDS,
       excludedItemSet: EXCLUDED_POOL_SET,
       mysteryGiftSprite,
+      deathCertificateSprite,
       specialItemIds: Object.freeze(specialItemIds),
       specialItemSet,
       specialItemPool: Object.freeze(specialItemPool),
@@ -573,6 +607,24 @@
     });
   }
 
+  function getDeathCertificateSpriteMeta(catalog) {
+    const src =
+      catalog && catalog.deathCertificateSprite && typeof catalog.deathCertificateSprite === 'object'
+        ? catalog.deathCertificateSprite
+        : DEFAULT_DEATH_CERTIFICATE_SPRITE_META;
+    return Object.freeze({
+      id: src.id,
+      name_en: src.name_en,
+      name_zh: src.name_zh,
+      atlas_col: src.atlas_col,
+      atlas_row: src.atlas_row,
+      atlas_x: src.atlas_x,
+      atlas_y: src.atlas_y,
+      width: src.width,
+      height: src.height,
+    });
+  }
+
   function getCatalogSummary(catalog) {
     const items = getAllItems(catalog);
     const featuredIds = getFeaturedCompatibleIds(catalog);
@@ -606,6 +658,7 @@
       totalItems: items.length,
       excludedItemIds: EXCLUDED_POOL_ITEM_IDS.slice(),
       mysteryGiftSprite: getMysteryGiftSpriteMeta(catalog),
+      deathCertificateSprite: getDeathCertificateSpriteMeta(catalog),
       plannedInteractiveCount,
       featuredCompatibleCount: featuredIds.length,
       featuredCompatibleIds: featuredIds,
@@ -619,8 +672,10 @@
   return {
     DEEP_POCKETS_ITEM_ID,
     MYSTERY_GIFT_ITEM_ID,
+    DEATH_CERTIFICATE_ITEM_ID,
     EXCLUDED_POOL_ITEM_IDS,
     DEFAULT_MYSTERY_GIFT_SPRITE_META,
+    DEFAULT_DEATH_CERTIFICATE_SPRITE_META,
     SPECIAL_ITEM_POOL,
     INTERACTIVE_TEAR_ITEM_IDS,
     FEATURED_COMPATIBLE_WHITELIST,
@@ -636,6 +691,7 @@
     getSpecialItemPool,
     getNormalItemPool,
     getMysteryGiftSpriteMeta,
+    getDeathCertificateSpriteMeta,
     getFeaturedCompatibleIds,
     getCatalogSummary,
   };

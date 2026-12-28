@@ -414,8 +414,8 @@ test('M5.1-5 纯以撒像素宽屏面板：移除暗色/双主题/空壳页/对�
 
   const panelHtml = fs.readFileSync(path.join(ROOT, 'panel.html'), 'utf8');
   const tabMatches = panelHtml.match(/class="tab-item\b/g) || [];
-  assert.equal(tabMatches.length, 5, 'panel must have exactly 5 implemented tabs');
-  for (const tab of ['养成与互动', '换肤与体型', '专注定时', '地下室探索', '系统设置']) {
+  assert.equal(tabMatches.length, 6, 'panel must have exactly 6 implemented tabs');
+  for (const tab of ['养成与互动', '换肤与体型', '专注定时', '地下室探索', '图鉴收藏', '系统设置']) {
     assert.ok(panelHtml.includes(tab), `missing tab ${tab}`);
   }
   assert.equal(panelHtml.includes('tab-shop'), false);

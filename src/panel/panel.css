@@ -272,7 +272,7 @@ body {
   gap: 0;
 }
 
-/* 底层 · 5-Tab 导航撕边纸（养成 / 换肤 / 定时 / 地下室 / 设置，紧凑行高确保 136px 纵向零溢出） */
+/* 底层 · 6-Tab 导航撕边纸（养成 / 换肤 / 定时 / 地下室 / 图鉴 / 设置，设置固定末栏，紧凑居中零溢出） */
 .tab-nav {
   position: relative;
   z-index: 2;
@@ -280,9 +280,9 @@ body {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  justify-content: flex-start;
-  gap: 2px;
-  padding: 6px 4px 4px 4px;
+  justify-content: center;
+  gap: 1px;
+  padding: 3px 4px 3px 4px;
   margin: 0 1px 2px 1px;
   transform: rotate(-0.8deg);
   transform-origin: center center;
@@ -293,6 +293,7 @@ body {
   border-image-width: 6px;
   border-image-repeat: stretch;
   filter: drop-shadow(1px 2px 2px rgba(43, 36, 32, 0.2));
+  overflow: hidden;
 }
 
 .tab-item {
@@ -300,7 +301,7 @@ body {
   border: none;
   background: transparent;
   padding: 0 4px 0 2px;
-  min-height: 24px;
+  min-height: 20px;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -1050,14 +1051,16 @@ html.no-paper-sprites .stage-sheet {
   display: none !important;
 }
 
-/* ==================== 5. 地下室极简纯羊皮纸 UI（100% 面板像素字体 · 零边框零滚动条） ==================== */
-#tab-basement.tab-pane {
+/* ==================== 5. 地下室与独立图鉴极简纯羊皮纸 UI（100% 面板像素字体 · 零边框零滚动条） ==================== */
+#tab-basement.tab-pane,
+#tab-codex.tab-pane {
   gap: 0;
   overflow: hidden;
   font-family: "IsaacPixelCJK", monospace;
 }
 
-.basement-stage {
+.basement-stage,
+.codex-stage {
   position: relative;
   display: none;
   flex-direction: column;
@@ -1067,7 +1070,8 @@ html.no-paper-sprites .stage-sheet {
   overflow: hidden;
 }
 
-.basement-stage.active {
+.basement-stage.active,
+.codex-stage.active {
   display: flex;
 }
 
@@ -1789,4 +1793,119 @@ html.no-paper-sprites .stage-sheet {
   background-color: transparent;
   border-color: rgba(43, 32, 28, 0.34);
   opacity: 0.55;
+}
+
+/* ==================== 6. 独立图鉴页（居中三入口目录 + 卡牌图鉴 + 药丸图鉴） ==================== */
+.codex-hub-list {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+
+.codex-entry-row {
+  border: none;
+  background: transparent;
+  padding: 2px 4px;
+  width: 220px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 9px;
+  cursor: pointer;
+  transition: transform 80ms ease;
+}
+
+.codex-entry-row:hover:not(.codex-entry-disabled) {
+  transform: translateX(3px) scale(1.03);
+}
+
+.codex-entry-row:hover:not(.codex-entry-disabled) .mini-cursor {
+  visibility: visible;
+}
+
+.codex-entry-row.codex-entry-disabled {
+  opacity: 0.58;
+  cursor: not-allowed;
+}
+
+.codex-entry-icon {
+  width: 40px;
+  height: 36px;
+  flex-shrink: 0;
+  display: block;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+.codex-entry-label-bm {
+  flex-shrink: 0;
+}
+
+.codex-entry-count-bm {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.codex-hub-hint-line {
+  height: 22px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.codex-subtabs {
+  gap: 18px;
+}
+
+.cards-codex-canvas-wrap {
+  height: 168px;
+}
+
+#cards-codex-canvas {
+  width: 270px;
+  height: 158px;
+  display: block;
+  cursor: pointer;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+.cards-codex-lock-view {
+  height: 168px;
+  margin: 2px 0 1px 0;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  overflow: hidden;
+}
+
+.pills-appearance-wrap {
+  height: 168px;
+}
+
+#pills-appearance-canvas {
+  width: 270px;
+  height: 141px;
+  display: block;
+  cursor: pointer;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+#pills-effect-canvas {
+  width: 270px;
+  height: 150px;
+  display: block;
+  cursor: pointer;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
 }

@@ -67,6 +67,13 @@
     last_dice_result: null,
   });
 
+  const DEFAULT_POCKET_CODEX = Object.freeze({
+    collected_tarot_ids: Object.freeze([]),
+    collected_reverse_tarot_ids: Object.freeze([]),
+    collected_pill_color_ids: Object.freeze([]),
+    collected_pill_effect_ids: Object.freeze([]),
+  });
+
   const DEFAULT_CONFIG = Object.freeze({
     schema_version: SCHEMA_VERSION,
     scale: 2,
@@ -83,6 +90,7 @@
     disabled_interactive_ids: Object.freeze([]),
     economy: DEFAULT_ECONOMY,
     basement: DEFAULT_BASEMENT,
+    pocket_codex: DEFAULT_POCKET_CODEX,
   });
 
   const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -444,6 +452,7 @@
     SCHEMA_VERSION,
     DEFAULT_ECONOMY,
     DEFAULT_BASEMENT,
+    DEFAULT_POCKET_CODEX,
     DEFAULT_CONFIG,
     Storage,
     deepClone,

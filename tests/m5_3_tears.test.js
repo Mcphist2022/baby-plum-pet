@@ -709,8 +709,8 @@ test('M5.3-10 M5.3-B 图鉴「兼容」栏、像素正方形开关三态映射�
 
   // 1. panel.html 结构校验：4 项收集态筛选顺序、兼容视图容器、item_catalog.js 引入、零箭头无违禁符号
   const codexSection = panelHtml.slice(
-    panelHtml.indexOf('id="basement-stage-codex"'),
-    panelHtml.indexOf('id="tab-settings"')
+    panelHtml.indexOf('id="codex-stage-items"'),
+    panelHtml.indexOf('id="codex-stage-cards"')
   );
   const statusMatches = [...codexSection.matchAll(/data-codex-status="([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(statusMatches, ['all', 'collected', 'uncollected', 'compatible']);

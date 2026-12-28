@@ -147,6 +147,8 @@ const CHANNELS = Object.freeze({
   REMINDER_HOURLY: 'baby-plum:reminder-hourly',
   REMINDER_SEDENTARY: 'baby-plum:reminder-sedentary',
   GET_FULLSCREEN_STATUS: 'baby-plum:get-fullscreen-status',
+  GET_POCKET_CATALOG: 'baby-plum:get-pocket-catalog',
+  POCKET_COLLECT_CARD: 'baby-plum:pocket-collect-card',
   DEV_TRIGGER: 'baby-plum:dev-trigger',
   DEV_TRIGGER_RESULT: 'baby-plum:dev-trigger-result',
   ASSETS_RELOADED: 'baby-plum:assets-reloaded',
@@ -226,6 +228,8 @@ const DEV_TRIGGER_BINDINGS = Object.freeze([
   Object.freeze({ accelerator: 'F6', kind: 'golden_penny' }),
   Object.freeze({ accelerator: 'F7', kind: 'lucky_penny' }),
   Object.freeze({ accelerator: 'F8', kind: 'mega_troll_bomb' }),
+  Object.freeze({ accelerator: 'Shift+F6', kind: 'tarot_card_upright' }),
+  Object.freeze({ accelerator: 'Shift+F7', kind: 'tarot_card_reverse' }),
 ]);
 
 const V102_SFX_SLOTS = Object.freeze([
@@ -240,6 +244,10 @@ const V102_SFX_SLOTS = Object.freeze([
   'pill_gulp',
   'pill_vomit',
   'moms_random_pill',
+  'card_flip_light',
+  'card_flip_dark',
+  'card_holy',
+  'card_unholy',
 ]);
 
 const agentQuotaService = new AgentQuotaService();
@@ -839,6 +847,7 @@ function sanitizeBusinessConfig(cfg) {
   const safeSkin = cfg && typeof cfg.skin === 'string' && VALID_SKINS.includes(cfg.skin) ? cfg.skin : 'classic';
   const safeDisabledInteractiveIds = sanitizeDisabledInteractiveIds(cfg && cfg.disabled_interactive_ids);
   const safeBasement = basementCore.sanitizeBasementState(cfg && cfg.basement);
+  const safePocketCodex = pocketCatalogCore.sanitizePocketCodex(cfg && cfg.pocket_codex);
   const safeEconomy = economyCore.syncDeepPockets(
     cfg && cfg.economy,
     safeBasement.collected_item_ids,
@@ -875,6 +884,7 @@ function sanitizeBusinessConfig(cfg) {
     disabled_interactive_ids: safeDisabledInteractiveIds,
     economy: safeEconomy,
     basement: safeBasement,
+    pocket_codex: safePocketCodex,
   };
 }
 
@@ -983,6 +993,9 @@ function saveUserConfigPatch(patch) {
     if (Array.isArray(patch.disabled_interactive_ids)) {
       safePatch.disabled_interactive_ids = sanitizeDisabledInteractiveIds(patch.disabled_interactive_ids);
     }
+    if (patch.pocket_codex && typeof patch.pocket_codex === 'object') {
+      safePatch.pocket_codex = pocketCatalogCore.sanitizePocketCodex(patch.pocket_codex);
+    }
     if (patch.position === null) {
       safePatch.position = null;
     } else if (
@@ -1090,6 +1103,7 @@ function broadcastEconomyAndPanel(meta = {}) {
     mainWindow.webContents.send(CHANNELS.ECONOMY_UPDATED, {
       economy: economyView,
       basement: basementView,
+      pocket_codex: pocketCatalogCore.sanitizePocketCodex(cfg.pocket_codex),
       disabled_interactive_ids: Array.isArray(cfg.disabled_interactive_ids)
         ? cfg.disabled_interactive_ids.slice()
         : [],
@@ -1101,6 +1115,162 @@ function broadcastEconomyAndPanel(meta = {}) {
   }
 
   pushPanelStateToWindow();
+}
+
+/**
+ * 原子结算桌面塔罗牌拾取：点亮正/逆位图鉴 + 应用安全可复原经济/养成微奖励 + 原子落盘并广播双窗。
+ */
+function applyCardSafeRewardToEconomy(economy, reward, nowMs, ecoCfg) {
+  let nextEco = economyCore.resetDailyLuckIfNeeded(economy, nowMs, ecoCfg);
+  if (!reward || typeof reward !== 'object') {
+    return { economy: nextEco, deltaCoins: 0, deltaKeys: 0, deltaDailyLuck: 0 };
+  }
+  const normalizedCfg = economyCore.normalizeEconomyConfig(ecoCfg);
+  const clampInt = (v, max) =>
+    typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.min(max, Math.floor(v)) : 0;
+
+  let deltaCoins = 0;
+  let deltaKeys = 0;
+  let deltaDailyLuck = 0;
+
+  const coins = clampInt(reward.coins, 10);
+  if (coins > 0) {
+    const r = economyCore.addCoins(nextEco, coins, {
+      xpGain: normalizedCfg.pickup_xp,
+      nowMs,
+      config: ecoCfg,
+    });
+    if (r.ok) {
+      nextEco = r.economy;
+      deltaCoins = r.pocketAdded;
+    }
+  }
+
+  const keys = clampInt(reward.keys, 3);
+  if (keys > 0) {
+    const r = economyCore.addKeys(nextEco, keys, { nowMs, config: ecoCfg });
+    if (r.ok) {
+      nextEco = r.economy;
+      deltaKeys = r.pocketAdded;
+    }
+  }
+
+  const dailyLuck = clampInt(reward.dailyLuck, 2);
+  if (dailyLuck > 0) {
+    const today = economyCore.getLocalDateKey(nowMs);
+    const before = nextEco.daily_luck;
+    const after = Math.min(economyCore.MAX_DAILY_LUCK || 10, before + dailyLuck);
+    deltaDailyLuck = after - before;
+    nextEco = economyCore.sanitizeEconomyState(
+      Object.assign({}, nextEco, {
+        daily_luck: after,
+        daily_luck_date: today,
+        last_care_ts: nowMs,
+      }),
+      ecoCfg
+    );
+  }
+
+  const vit = clampInt(reward.vitality, 100);
+  const full = clampInt(reward.fullness, 100);
+  const mood = clampInt(reward.mood, 100);
+  const xp = clampInt(reward.xp, 30);
+  if (vit > 0 || full > 0 || mood > 0 || xp > 0) {
+    const nextXp = nextEco.xp + xp;
+    const progress = economyCore.computeLevelProgress(nextXp, ecoCfg);
+    nextEco = economyCore.sanitizeEconomyState(
+      Object.assign({}, nextEco, {
+        xp: nextXp,
+        level: progress.level,
+        vitality: Math.min(normalizedCfg.stat_max, nextEco.vitality + vit),
+        fullness: Math.min(normalizedCfg.stat_max, nextEco.fullness + full),
+        mood: Math.min(normalizedCfg.stat_max, nextEco.mood + mood),
+        last_care_ts: nowMs,
+      }),
+      ecoCfg
+    );
+  }
+
+  return { economy: nextEco, deltaCoins, deltaKeys, deltaDailyLuck };
+}
+
+function handleCollectPocketCardInMain(payload, deps = null) {
+  if (!payload || typeof payload !== 'object') {
+    return { ok: false, reason: 'invalid_payload' };
+  }
+  const cardId = Number(payload.cardId);
+  const reversed = Boolean(payload.reversed);
+  if (!Number.isSafeInteger(cardId) || cardId <= 0) {
+    return { ok: false, reason: 'invalid_card_id' };
+  }
+  const isValidUpright =
+    !reversed &&
+    cardId >= pocketCatalogCore.TAROT_UPRIGHT_MIN_ID &&
+    cardId <= pocketCatalogCore.TAROT_UPRIGHT_MAX_ID;
+  const isValidReverse =
+    reversed &&
+    cardId >= pocketCatalogCore.TAROT_REVERSE_MIN_ID &&
+    cardId <= pocketCatalogCore.TAROT_REVERSE_MAX_ID;
+  if (!isValidUpright && !isValidReverse) {
+    return { ok: false, reason: 'out_of_range_card_id' };
+  }
+
+  const nowMs = deps && Number.isFinite(deps.nowMs) ? deps.nowMs : Date.now();
+  const ecoCfg = getEconomyConfig();
+  const cfg =
+    deps && deps.config ? sanitizeBusinessConfig(deps.config) : latestConfigCache || loadUserConfig();
+
+  const recorded = pocketCatalogCore.recordTarotCollection(cfg.pocket_codex, cardId, reversed);
+  const rewardApplied = applyCardSafeRewardToEconomy(cfg.economy, payload.reward, nowMs, ecoCfg);
+
+  if (deps && deps.dryRun) {
+    return {
+      ok: true,
+      cardId,
+      reversed,
+      isNew: recorded.isNew,
+      reverseUnlocked: recorded.reverseUnlocked,
+      justUnlockedReverse: recorded.justUnlockedReverse,
+      deltaCoins: rewardApplied.deltaCoins,
+      deltaKeys: rewardApplied.deltaKeys,
+      deltaDailyLuck: rewardApplied.deltaDailyLuck,
+      pocket_codex: recorded.codex,
+      economy: economyCore.buildEconomyView(rewardApplied.economy, nowMs, ecoCfg),
+    };
+  }
+
+  const storage = ensureConfigStorage();
+  try {
+    const saved = sanitizeBusinessConfig(
+      storage.update({
+        economy: rewardApplied.economy,
+        pocket_codex: recorded.codex,
+      })
+    );
+    latestConfigCache = saved;
+    broadcastEconomyAndPanel({
+      ok: true,
+      reason: 'card_collect',
+      deltaCoins: rewardApplied.deltaCoins,
+      skipCareNotice: true,
+    });
+    return {
+      ok: true,
+      cardId,
+      reversed,
+      isNew: recorded.isNew,
+      reverseUnlocked: recorded.reverseUnlocked,
+      justUnlockedReverse: recorded.justUnlockedReverse,
+      deltaCoins: rewardApplied.deltaCoins,
+      deltaKeys: rewardApplied.deltaKeys,
+      deltaDailyLuck: rewardApplied.deltaDailyLuck,
+      pocket_codex: saved.pocket_codex,
+      economy: economyCore.buildEconomyView(saved.economy, nowMs, ecoCfg),
+    };
+  } catch (error) {
+    console.error('[main] 写入塔罗牌收集记录失败:', error);
+    return { ok: false, reason: 'persist_failed' };
+  }
 }
 
 /**
@@ -3833,6 +4003,9 @@ function buildDefaultPanelState() {
       : [],
     economy: economyCore.buildEconomyView(cfg.economy, nowMs, getEconomyConfig()),
     basement: getBasementViewSnapshot(nowMs),
+    pocket_codex: pocketCatalogCore.sanitizePocketCodex(cfg.pocket_codex),
+    deathCertificateSprite: itemCatalogCore.getDeathCertificateSpriteMeta(loadItemCatalogOnce()),
+    pocketCatalogReady: Boolean(loadPocketCatalogOnce()),
     careNotice: latestCareNotice,
     updateState: getUpdateStateSnapshot(),
     importState: getImportStateSnapshot(),
@@ -3884,6 +4057,9 @@ function getPanelStateSnapshot() {
       : [],
     economy: economyCore.buildEconomyView(cfg.economy, nowMs, getEconomyConfig()),
     basement: getBasementViewSnapshot(nowMs),
+    pocket_codex: pocketCatalogCore.sanitizePocketCodex(cfg.pocket_codex),
+    deathCertificateSprite: itemCatalogCore.getDeathCertificateSpriteMeta(loadItemCatalogOnce()),
+    pocketCatalogReady: Boolean(loadPocketCatalogOnce()),
     careNotice: latestCareNotice,
     updateState: getUpdateStateSnapshot(),
     importState: getImportStateSnapshot(),
@@ -4867,6 +5043,12 @@ function registerIpcHandlers() {
     const force = Boolean(options && typeof options === 'object' && options.force);
     return getFullscreenStatusCached({ force });
   });
+  ipcMain.handle(CHANNELS.GET_POCKET_CATALOG, () =>
+    pocketCatalogCore.serializePocketCatalog(loadPocketCatalogOnce())
+  );
+  ipcMain.handle(CHANNELS.POCKET_COLLECT_CARD, (_event, payload) =>
+    handleCollectPocketCardInMain(payload)
+  );
   ipcMain.on(CHANNELS.DEV_TRIGGER_RESULT, (_event, payload) => {
     if (!payload || typeof payload !== 'object') return;
     const key = typeof payload.accelerator === 'string' && payload.accelerator ? payload.accelerator : 'dev';
@@ -5586,6 +5768,7 @@ module.exports = {
   inspectExternalForegroundWindow,
   getFullscreenStatusCached,
   handleEconomyEarnInMain,
+  handleCollectPocketCardInMain,
   bootstrapSingleInstance,
   sanitizeDisabledInteractiveIds,
   sanitizeBusinessConfig,

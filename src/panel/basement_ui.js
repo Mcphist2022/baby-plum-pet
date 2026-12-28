@@ -1326,6 +1326,616 @@
     return { usedAtlas, usedSilhouette };
   }
 
+  // ==================== Batch 3：独立图鉴三入口 / 卡牌图鉴 / 药丸图鉴 Canvas 绘制 ====================
+
+  const TAROT_CODEX_GRID_SPEC = Object.freeze({
+    cols: 8,
+    rows: 3,
+    cellW: 36,
+    cellH: 56,
+    width: 288,
+    height: 168,
+    cardDrawW: 32,
+    cardDrawH: 48,
+  });
+
+  const PILL_APPEARANCE_GRID_SPEC = Object.freeze({
+    cols: 5,
+    rows: 3,
+    cellW: 56,
+    cellH: 50,
+    padX: 4,
+    width: 288,
+    height: 150,
+    iconSize: 32,
+  });
+
+  const PILL_RESERVED_APPEARANCES = Object.freeze([
+    Object.freeze({ color_id: 14, key: 'gold_pill', name_zh: '金药丸', reserved: true, isHorse: false }),
+    Object.freeze({ color_id: 15, key: 'horse_pill', name_zh: '大药丸', reserved: true, isHorse: true }),
+  ]);
+
+  function drawCodexRectCornerHighlight(ctx, dx, dy, w, h, isSelected) {
+    const inset = 1;
+    const arm = 6;
+    ctx.save();
+    ctx.fillStyle = isSelected ? CODEX_GRID_SPEC.selectedBorderColor : CODEX_GRID_SPEC.hoverBorderColor;
+    ctx.globalAlpha = isSelected ? 0.96 : 0.72;
+    const x0 = dx + inset;
+    const y0 = dy + inset;
+    const x1 = dx + w - inset - 1;
+    const y1 = dy + h - inset - 1;
+    ctx.fillRect(x0, y0, arm, 1);
+    ctx.fillRect(x0, y0, 1, arm);
+    ctx.fillRect(x1 - arm + 1, y0, arm, 1);
+    ctx.fillRect(x1, y0, 1, arm);
+    ctx.fillRect(x0, y1, arm, 1);
+    ctx.fillRect(x0, y1 - arm + 1, 1, arm);
+    ctx.fillRect(x1 - arm + 1, y1, arm, 1);
+    ctx.fillRect(x1, y1 - arm + 1, 1, arm);
+    ctx.restore();
+  }
+
+  /**
+   * 像素轮廓兜底：为 #14 金药丸 / #15 大药丸 或 68 核心态缺失素材绘制干净深墨胶囊轮廓（零白块零报错）。
+   */
+  function drawPillPlaceholderSilhouette(ctx, cx, cy, isHorse, isGold, alpha = 0.56) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    const bodyW = isHorse ? 22 : 16;
+    const bodyH = isHorse ? 12 : 9;
+    const x0 = Math.round(cx - bodyW / 2);
+    const y0 = Math.round(cy - bodyH / 2);
+
+    // 胶囊主体深墨轮廓
+    ctx.fillStyle = '#3b2f2a';
+    ctx.fillRect(x0 + 2, y0, bodyW - 4, bodyH);
+    ctx.fillRect(x0 + 1, y0 + 1, bodyW - 2, bodyH - 2);
+    ctx.fillRect(x0, y0 + 2, bodyW, bodyH - 4);
+
+    // 中缝细节与顶部微高光（区分金药丸/大药丸形态）
+    ctx.fillStyle = isGold ? '#735a38' : '#57463e';
+    ctx.fillRect(x0 + 2, y0 + 2, Math.floor((bodyW - 4) / 2), bodyH - 4);
+    ctx.fillStyle = '#251d1a';
+    ctx.fillRect(Math.round(cx), y0 + 1, 1, bodyH - 2);
+    if (isGold) {
+      // 金药丸右上微星点剪影
+      ctx.fillStyle = '#6f5634';
+      ctx.fillRect(x0 + bodyW - 3, y0 - 3, 3, 1);
+      ctx.fillRect(x0 + bodyW - 2, y0 - 4, 1, 3);
+    }
+    ctx.restore();
+  }
+
+  /**
+   * 绘制独立「图鉴」目录页三入口图标（零新增 PNG）：
+   *   - 'items': 死亡证明（Death Certificate，从 items_atlas.png 裁切）
+   *   - 'cards': 黑桃 A（Ace of Spades，从 v102/pocket/ui_cardfronts.png 按 pocket_catalog 裁切）
+   *   - 'pills': 全蓝药丸（blue-blue，color_id=1，从 v102/pocket/pickup_007_pill.png 裁切）
+   */
+  function drawCodexHubEntryIcon(canvasEl, kind, options = {}) {
+    if (!canvasEl) return { ok: false, usedSprite: false, crop: null };
+    const ctx = canvasEl.getContext('2d');
+    if (!ctx) return { ok: false, usedSprite: false, crop: null };
+
+    const w = canvasEl.width;
+    const h = canvasEl.height;
+    ctx.clearRect(0, 0, w, h);
+    ctx.imageSmoothingEnabled = false;
+
+    const images = options.images || {};
+    const disabled = Boolean(options.disabled);
+
+    ctx.save();
+    if (disabled) {
+      ctx.globalAlpha = 0.42;
+      if (typeof ctx.filter === 'string') {
+        ctx.filter = 'grayscale(100%) contrast(0.95)';
+      }
+    }
+
+    if (kind === 'items') {
+      const sprite = options.deathCertificateSprite || null;
+      const atlasImg = images.itemsAtlas || null;
+      if (
+        isImageReady(atlasImg) &&
+        sprite &&
+        Number.isFinite(sprite.atlas_x) &&
+        Number.isFinite(sprite.atlas_y)
+      ) {
+        const sw = Number.isFinite(sprite.width) && sprite.width > 0 ? sprite.width : 32;
+        const sh = Number.isFinite(sprite.height) && sprite.height > 0 ? sprite.height : 32;
+        const drawSize = 32;
+        const dx = Math.floor((w - drawSize) / 2);
+        const dy = Math.floor((h - drawSize) / 2);
+        const ok = safeDrawImage(ctx, atlasImg, sprite.atlas_x, sprite.atlas_y, sw, sh, dx, dy, drawSize, drawSize);
+        ctx.restore();
+        if (ok) {
+          return {
+            ok: true,
+            usedSprite: true,
+            crop: { x: sprite.atlas_x, y: sprite.atlas_y, w: sw, h: sh },
+          };
+        }
+      } else {
+        ctx.restore();
+      }
+      // 极简纸卷剪影兜底
+      ctx.save();
+      ctx.fillStyle = '#5c4b43';
+      ctx.fillRect(Math.floor(w / 2) - 10, Math.floor(h / 2) - 11, 20, 22);
+      ctx.fillStyle = '#e7d7b8';
+      ctx.fillRect(Math.floor(w / 2) - 8, Math.floor(h / 2) - 9, 16, 18);
+      ctx.restore();
+      return { ok: true, usedSprite: false, crop: null };
+    }
+
+    if (kind === 'cards') {
+      const cardImg = images.uiCardfronts || null;
+      const crop = options.aceOfSpadesCrop || null;
+      if (
+        isImageReady(cardImg) &&
+        crop &&
+        Number.isFinite(crop.x) &&
+        Number.isFinite(crop.y) &&
+        Number.isFinite(crop.w) &&
+        Number.isFinite(crop.h) &&
+        crop.w > 0 &&
+        crop.h > 0
+      ) {
+        const scale = Math.min(Math.floor(w / crop.w), Math.floor(h / crop.h));
+        const dw = crop.w * Math.max(1, scale);
+        const dh = crop.h * Math.max(1, scale);
+        const dx = Math.floor((w - dw) / 2);
+        const dy = Math.floor((h - dh) / 2);
+        const ok = safeDrawImage(ctx, cardImg, crop.x, crop.y, crop.w, crop.h, dx, dy, dw, dh);
+        ctx.restore();
+        if (ok) {
+          return {
+            ok: true,
+            usedSprite: true,
+            crop: { x: crop.x, y: crop.y, w: crop.w, h: crop.h },
+          };
+        }
+      } else {
+        ctx.restore();
+      }
+      // 68 核心态暗色卡牌剪影
+      ctx.save();
+      ctx.globalAlpha = disabled ? 0.45 : 0.62;
+      ctx.fillStyle = '#3b2f2a';
+      const cw = 20;
+      const ch = 28;
+      const cx = Math.floor((w - cw) / 2);
+      const cy = Math.floor((h - ch) / 2);
+      ctx.fillRect(cx, cy, cw, ch);
+      ctx.fillStyle = '#c5b49b';
+      ctx.fillRect(cx + 2, cy + 2, cw - 4, ch - 4);
+      ctx.fillStyle = '#3b2f2a';
+      ctx.fillRect(Math.floor(w / 2) - 3, Math.floor(h / 2) - 4, 6, 6);
+      ctx.fillRect(Math.floor(w / 2) - 1, Math.floor(h / 2) + 2, 2, 4);
+      ctx.restore();
+      return { ok: true, usedSprite: false, crop: null };
+    }
+
+    if (kind === 'pills') {
+      const pillImg = images.pillPickup || null;
+      const crop = options.bluePillCrop || null;
+      if (
+        isImageReady(pillImg) &&
+        crop &&
+        Number.isFinite(crop.x) &&
+        Number.isFinite(crop.y) &&
+        Number.isFinite(crop.w) &&
+        Number.isFinite(crop.h) &&
+        crop.w > 0 &&
+        crop.h > 0
+      ) {
+        const dw = Math.min(w, crop.w);
+        const dh = Math.min(h, crop.h);
+        const dx = Math.floor((w - dw) / 2);
+        const dy = Math.floor((h - dh) / 2);
+        const ok = safeDrawImage(ctx, pillImg, crop.x, crop.y, crop.w, crop.h, dx, dy, dw, dh);
+        ctx.restore();
+        if (ok) {
+          return {
+            ok: true,
+            usedSprite: true,
+            crop: { x: crop.x, y: crop.y, w: crop.w, h: crop.h },
+          };
+        }
+      } else {
+        ctx.restore();
+      }
+      drawPillPlaceholderSilhouette(ctx, w / 2, h / 2, false, false, disabled ? 0.42 : 0.62);
+      return { ok: true, usedSprite: false, crop: null };
+    }
+
+    ctx.restore();
+    return { ok: false, usedSprite: false, crop: null };
+  }
+
+  /**
+   * 命中测试：卡牌图鉴（8×3 = 22 格，一页装完）。
+   */
+  function getTarotCodexCellIndexFromPoint(offsetX, offsetY, rectWidth, rectHeight, totalCards = 22) {
+    if (
+      !Number.isFinite(offsetX) ||
+      !Number.isFinite(offsetY) ||
+      !Number.isFinite(rectWidth) ||
+      !Number.isFinite(rectHeight) ||
+      rectWidth <= 0 ||
+      rectHeight <= 0
+    ) {
+      return -1;
+    }
+    const col = Math.floor((offsetX / rectWidth) * TAROT_CODEX_GRID_SPEC.cols);
+    const row = Math.floor((offsetY / rectHeight) * TAROT_CODEX_GRID_SPEC.rows);
+    if (col < 0 || col >= TAROT_CODEX_GRID_SPEC.cols || row < 0 || row >= TAROT_CODEX_GRID_SPEC.rows) {
+      return -1;
+    }
+    const idx = row * TAROT_CODEX_GRID_SPEC.cols + col;
+    return idx >= 0 && idx < totalCards ? idx : -1;
+  }
+
+  /**
+   * 绘制正/逆位塔罗牌图鉴网格（8×3 共 22 格，2× 整数像素缩放 32×48；逆位 180° 倒置 + 暗紫红滤镜）。
+   */
+  function drawTarotCodexGridPage(canvasEl, options = {}) {
+    if (!canvasEl) return { rendered: 0, usedAtlas: false };
+    const ctx = canvasEl.getContext('2d');
+    if (!ctx) return { rendered: 0, usedAtlas: false };
+
+    const w = canvasEl.width;
+    const h = canvasEl.height;
+    ctx.clearRect(0, 0, w, h);
+    ctx.imageSmoothingEnabled = false;
+
+    const cards = Array.isArray(options.cards) ? options.cards : [];
+    const collectedSet = new Set(
+      Array.isArray(options.collectedIds) ? options.collectedIds.map((v) => Number(v)) : []
+    );
+    const reversed = Boolean(options.reversed);
+    const hoverIndex = Number.isInteger(options.hoverIndex) ? options.hoverIndex : -1;
+    const selectedIndex = Number.isInteger(options.selectedIndex) ? options.selectedIndex : -1;
+    const images = options.images || {};
+    const cardImg = images.uiCardfronts || null;
+    const hasAtlas = isImageReady(cardImg);
+    const silhouetteAtlas = hasAtlas
+      ? getOrBuildSilhouetteAtlas(cardImg, CODEX_GRID_SPEC.silhouetteColor, options.createOffscreenCanvas)
+      : null;
+
+    const cols = TAROT_CODEX_GRID_SPEC.cols;
+    const cellW = TAROT_CODEX_GRID_SPEC.cellW;
+    const cellH = TAROT_CODEX_GRID_SPEC.cellH;
+    const drawW = TAROT_CODEX_GRID_SPEC.cardDrawW;
+    const drawH = TAROT_CODEX_GRID_SPEC.cardDrawH;
+
+    let rendered = 0;
+    let usedAtlas = false;
+
+    for (let i = 0; i < cards.length && i < cols * TAROT_CODEX_GRID_SPEC.rows; i += 1) {
+      const card = cards[i];
+      if (!card) continue;
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const cellX = col * cellW;
+      const cellY = row * cellH;
+      const cx = Math.round(cellX + cellW / 2);
+      const cy = Math.round(cellY + cellH / 2);
+      const collected = collectedSet.has(Number(card.id));
+      const crop = card.crop || null;
+
+      if (hasAtlas && crop && crop.w > 0 && crop.h > 0) {
+        ctx.save();
+        ctx.imageSmoothingEnabled = false;
+        ctx.translate(cx, cy);
+        if (reversed) {
+          ctx.rotate(Math.PI);
+        }
+        if (collected) {
+          if (reversed && typeof ctx.filter === 'string') {
+            ctx.filter = 'hue-rotate(-45deg) saturate(1.45) brightness(0.84) contrast(1.12)';
+          }
+          const ok = safeDrawImage(
+            ctx,
+            cardImg,
+            crop.x,
+            crop.y,
+            crop.w,
+            crop.h,
+            -Math.floor(drawW / 2),
+            -Math.floor(drawH / 2),
+            drawW,
+            drawH
+          );
+          if (ok) usedAtlas = true;
+        } else if (silhouetteAtlas) {
+          ctx.globalAlpha = CODEX_GRID_SPEC.silhouetteAlpha;
+          const ok = safeDrawImage(
+            ctx,
+            silhouetteAtlas,
+            crop.x,
+            crop.y,
+            crop.w,
+            crop.h,
+            -Math.floor(drawW / 2),
+            -Math.floor(drawH / 2),
+            drawW,
+            drawH
+          );
+          if (ok) usedAtlas = true;
+        } else {
+          ctx.globalAlpha = 0.28;
+          const ok = safeDrawImage(
+            ctx,
+            cardImg,
+            crop.x,
+            crop.y,
+            crop.w,
+            crop.h,
+            -Math.floor(drawW / 2),
+            -Math.floor(drawH / 2),
+            drawW,
+            drawH
+          );
+          if (ok) usedAtlas = true;
+        }
+        ctx.restore();
+      } else {
+        ctx.save();
+        ctx.globalAlpha = collected ? 0.9 : 0.45;
+        ctx.fillStyle = collected ? (reversed ? '#6b1d45' : '#8b6f47') : '#3b2f2a';
+        ctx.fillRect(cx - 12, cy - 18, 24, 36);
+        ctx.restore();
+      }
+
+      if (i === selectedIndex) {
+        drawCodexRectCornerHighlight(ctx, cellX + 1, cellY + 2, cellW - 2, cellH - 4, true);
+      } else if (i === hoverIndex) {
+        drawCodexRectCornerHighlight(ctx, cellX + 1, cellY + 2, cellW - 2, cellH - 4, false);
+      }
+      rendered += 1;
+    }
+
+    return { rendered, usedAtlas };
+  }
+
+  /**
+   * 命中测试：药丸「外形」图鉴（5×3 = 15 格，一页装完）。
+   */
+  function getPillAppearanceCellIndexFromPoint(offsetX, offsetY, rectWidth, rectHeight, totalSlots = 15) {
+    if (
+      !Number.isFinite(offsetX) ||
+      !Number.isFinite(offsetY) ||
+      !Number.isFinite(rectWidth) ||
+      !Number.isFinite(rectHeight) ||
+      rectWidth <= 0 ||
+      rectHeight <= 0
+    ) {
+      return -1;
+    }
+    const sx = (offsetX / rectWidth) * PILL_APPEARANCE_GRID_SPEC.width;
+    const sy = (offsetY / rectHeight) * PILL_APPEARANCE_GRID_SPEC.height;
+    const innerX = sx - PILL_APPEARANCE_GRID_SPEC.padX;
+    if (innerX < 0) return -1;
+    const col = Math.floor(innerX / PILL_APPEARANCE_GRID_SPEC.cellW);
+    const row = Math.floor(sy / PILL_APPEARANCE_GRID_SPEC.cellH);
+    if (col < 0 || col >= PILL_APPEARANCE_GRID_SPEC.cols || row < 0 || row >= PILL_APPEARANCE_GRID_SPEC.rows) {
+      return -1;
+    }
+    const idx = row * PILL_APPEARANCE_GRID_SPEC.cols + col;
+    return idx >= 0 && idx < totalSlots ? idx : -1;
+  }
+
+  /**
+   * 构建 15 格药丸「外形」条目列表（#1–#13 原版 13 色胶囊 + #14 金药丸占位 + #15 大药丸占位）。
+   */
+  function buildPillAppearanceSlots(pillColors) {
+    const src = Array.isArray(pillColors) ? pillColors : [];
+    const byId = new Map();
+    for (let i = 0; i < src.length; i += 1) {
+      const c = src[i];
+      if (c && Number.isSafeInteger(c.color_id) && c.color_id >= 1 && c.color_id <= 13) {
+        byId.set(c.color_id, c);
+      }
+    }
+    const slots = [];
+    for (let id = 1; id <= 13; id += 1) {
+      const found = byId.get(id);
+      slots.push(
+        found
+          ? Object.assign({ reserved: false, isHorse: false }, found)
+          : { color_id: id, key: `pill_${id}`, name_zh: `药丸 #${id}`, pickup_crop: null, hud_crop: null, reserved: false, isHorse: false }
+      );
+    }
+    for (let i = 0; i < PILL_RESERVED_APPEARANCES.length; i += 1) {
+      slots.push(Object.assign({}, PILL_RESERVED_APPEARANCES[i], { pickup_crop: null, hud_crop: null }));
+    }
+    return slots;
+  }
+
+  /**
+   * 绘制药丸「外形」15 格（5×3 一页装完）：#1–#13 用 pickup_007_pill.png，#14 金药丸/#15 大药丸用安全暗色轮廓。
+   */
+  function drawPillAppearanceGrid(canvasEl, options = {}) {
+    if (!canvasEl) return { rendered: 0, usedAtlas: false };
+    const ctx = canvasEl.getContext('2d');
+    if (!ctx) return { rendered: 0, usedAtlas: false };
+
+    ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
+    ctx.imageSmoothingEnabled = false;
+
+    const slots = Array.isArray(options.slots) ? options.slots : buildPillAppearanceSlots(options.pillColors);
+    const collectedSet = new Set(
+      Array.isArray(options.collectedColorIds) ? options.collectedColorIds.map((v) => Number(v)) : []
+    );
+    const hoverIndex = Number.isInteger(options.hoverIndex) ? options.hoverIndex : -1;
+    const selectedIndex = Number.isInteger(options.selectedIndex) ? options.selectedIndex : -1;
+    const images = options.images || {};
+    const pillImg = images.pillPickup || null;
+    const hasAtlas = isImageReady(pillImg);
+    const silhouetteAtlas = hasAtlas
+      ? getOrBuildSilhouetteAtlas(pillImg, CODEX_GRID_SPEC.silhouetteColor, options.createOffscreenCanvas)
+      : null;
+
+    const cols = PILL_APPEARANCE_GRID_SPEC.cols;
+    const cellW = PILL_APPEARANCE_GRID_SPEC.cellW;
+    const cellH = PILL_APPEARANCE_GRID_SPEC.cellH;
+    const padX = PILL_APPEARANCE_GRID_SPEC.padX;
+    const iconSize = PILL_APPEARANCE_GRID_SPEC.iconSize;
+
+    let rendered = 0;
+    let usedAtlas = false;
+
+    for (let i = 0; i < slots.length && i < 15; i += 1) {
+      const slot = slots[i];
+      if (!slot) continue;
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const cellX = padX + col * cellW;
+      const cellY = row * cellH;
+      const cx = Math.round(cellX + cellW / 2);
+      const cy = Math.round(cellY + cellH / 2);
+      const dx = Math.round(cx - iconSize / 2);
+      const dy = Math.round(cy - iconSize / 2);
+      const collected = collectedSet.has(Number(slot.color_id));
+      const crop = slot.pickup_crop || null;
+
+      if (!slot.reserved && hasAtlas && crop && crop.w > 0 && crop.h > 0) {
+        if (collected) {
+          if (safeDrawImage(ctx, pillImg, crop.x, crop.y, crop.w, crop.h, dx, dy, iconSize, iconSize)) {
+            usedAtlas = true;
+          }
+        } else if (silhouetteAtlas) {
+          ctx.save();
+          ctx.imageSmoothingEnabled = false;
+          ctx.globalAlpha = CODEX_GRID_SPEC.silhouetteAlpha;
+          if (safeDrawImage(ctx, silhouetteAtlas, crop.x, crop.y, crop.w, crop.h, dx, dy, iconSize, iconSize)) {
+            usedAtlas = true;
+          }
+          ctx.restore();
+        } else {
+          ctx.save();
+          ctx.globalAlpha = 0.28;
+          if (safeDrawImage(ctx, pillImg, crop.x, crop.y, crop.w, crop.h, dx, dy, iconSize, iconSize)) {
+            usedAtlas = true;
+          }
+          ctx.restore();
+        }
+      } else {
+        drawPillPlaceholderSilhouette(
+          ctx,
+          cx,
+          cy,
+          Boolean(slot.isHorse),
+          slot.color_id === 14,
+          collected ? 0.82 : 0.48
+        );
+      }
+
+      if (i === selectedIndex) {
+        drawCodexRectCornerHighlight(ctx, cellX + 6, cellY + 5, cellW - 12, cellH - 10, true);
+      } else if (i === hoverIndex) {
+        drawCodexRectCornerHighlight(ctx, cellX + 6, cellY + 5, cellW - 12, cellH - 10, false);
+      }
+      rendered += 1;
+    }
+
+    return { rendered, usedAtlas };
+  }
+
+  /**
+   * 绘制药丸「效果」9×5 分页网格（50 格共 2 页）：每格仅从 13 种普通配色按效果 ID 确定性配图，绝不混入金/大药丸。
+   */
+  function drawPillEffectsGridPage(canvasEl, options = {}) {
+    if (!canvasEl) return { rendered: 0, usedAtlas: false };
+    const ctx = canvasEl.getContext('2d');
+    if (!ctx) return { rendered: 0, usedAtlas: false };
+
+    ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
+    ctx.imageSmoothingEnabled = false;
+
+    const effects = Array.isArray(options.effects) ? options.effects : [];
+    const pillColors = Array.isArray(options.pillColors)
+      ? options.pillColors.filter((c) => c && c.color_id >= 1 && c.color_id <= 13)
+      : [];
+    const collectedSet = new Set(
+      Array.isArray(options.collectedEffectIds) ? options.collectedEffectIds.map((v) => Number(v)) : []
+    );
+    const colorIndexFn =
+      typeof options.getColorIndex === 'function'
+        ? options.getColorIndex
+        : (effectId, count) => {
+            const safeCount = count > 0 ? Math.min(13, count) : 13;
+            const n = Number.isFinite(Number(effectId)) ? Math.floor(Number(effectId)) : 0;
+            return (Math.imul((n + 17) ^ 0x9e3779b1, 2654435761) >>> 0) % safeCount;
+          };
+
+    const hoverIndex = Number.isInteger(options.hoverIndex) ? options.hoverIndex : -1;
+    const selectedIndex = Number.isInteger(options.selectedIndex) ? options.selectedIndex : -1;
+    const images = options.images || {};
+    const pillImg = images.pillPickup || null;
+    const hasAtlas = isImageReady(pillImg);
+    const silhouetteAtlas = hasAtlas
+      ? getOrBuildSilhouetteAtlas(pillImg, CODEX_GRID_SPEC.silhouetteColor, options.createOffscreenCanvas)
+      : null;
+
+    const cols = CODEX_GRID_SPEC.cols;
+    const rows = CODEX_GRID_SPEC.rows;
+    const cellSize = CODEX_GRID_SPEC.cellSize;
+    let rendered = 0;
+    let usedAtlas = false;
+
+    for (let i = 0; i < effects.length && i < cols * rows; i += 1) {
+      const eff = effects[i];
+      if (!eff) continue;
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const dx = col * cellSize;
+      const dy = row * cellSize;
+      const collected = collectedSet.has(Number(eff.id));
+      const colorCount = pillColors.length > 0 ? Math.min(13, pillColors.length) : 13;
+      const colorIdx = colorIndexFn(eff.id, colorCount);
+      const colorObj = pillColors[colorIdx] || null;
+      const crop = colorObj && colorObj.pickup_crop ? colorObj.pickup_crop : null;
+
+      if (hasAtlas && crop && crop.w > 0 && crop.h > 0) {
+        if (collected) {
+          if (safeDrawImage(ctx, pillImg, crop.x, crop.y, crop.w, crop.h, dx, dy, cellSize, cellSize)) {
+            usedAtlas = true;
+          }
+        } else if (silhouetteAtlas) {
+          ctx.save();
+          ctx.imageSmoothingEnabled = false;
+          ctx.globalAlpha = CODEX_GRID_SPEC.silhouetteAlpha;
+          if (safeDrawImage(ctx, silhouetteAtlas, crop.x, crop.y, crop.w, crop.h, dx, dy, cellSize, cellSize)) {
+            usedAtlas = true;
+          }
+          ctx.restore();
+        } else {
+          ctx.save();
+          ctx.globalAlpha = 0.28;
+          if (safeDrawImage(ctx, pillImg, crop.x, crop.y, crop.w, crop.h, dx, dy, cellSize, cellSize)) {
+            usedAtlas = true;
+          }
+          ctx.restore();
+        }
+      } else {
+        drawPillPlaceholderSilhouette(ctx, dx + cellSize / 2, dy + cellSize / 2, false, false, collected ? 0.85 : 0.45);
+      }
+
+      if (i === selectedIndex) {
+        drawCodexCornerHighlight(ctx, dx, dy, cellSize, true);
+      } else if (i === hoverIndex) {
+        drawCodexCornerHighlight(ctx, dx, dy, cellSize, false);
+      }
+      rendered += 1;
+    }
+
+    return { rendered, usedAtlas };
+  }
+
   return {
     QUALITY_COLORS,
     DOOR_SPECS,
@@ -1336,6 +1946,9 @@
     DEFAULT_MYSTERY_GIFT_SPEC,
     CODEX_GRID_SPEC,
     CODEX_COMPAT_SPEC,
+    TAROT_CODEX_GRID_SPEC,
+    PILL_APPEARANCE_GRID_SPEC,
+    PILL_RESERVED_APPEARANCES,
     DICE_FACE_EFFECT_HINTS,
     DICE_FLOOR_LAYOUT,
     isImageReady,
@@ -1356,5 +1969,12 @@
     resolveCompatSwitchState,
     buildCompatCodexEntries,
     drawCodexCompatItemIcon,
+    drawCodexHubEntryIcon,
+    getTarotCodexCellIndexFromPoint,
+    drawTarotCodexGridPage,
+    getPillAppearanceCellIndexFromPoint,
+    buildPillAppearanceSlots,
+    drawPillAppearanceGrid,
+    drawPillEffectsGridPage,
   };
 });

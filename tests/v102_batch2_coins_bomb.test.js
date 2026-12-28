@@ -221,67 +221,56 @@ test('Batch2-3: 金硬币 8% 消失 / 92% 闪现工作区安全内框、12s 超�
   assert.equal(poolDrain.getActiveCoinCount(), 0);
 });
 
-test('Batch2-4: 统一掉落判定引擎（幸运倍率不加成炸弹、5000ms 拖拽防刷冷却、系统态跳过与预留槽位）', () => {
+test('Batch2-4: 统一掉落判定引擎（Batch 3 升级为全局单掉落互斥轮盘：拖拽移除、喂食 50:50、幸运倍率不加成炸弹、系统态跳过）', () => {
   // 倍率公式核验
   assert.equal(v102Drops.computeLuckMultiplier(0), 1);
   assert.equal(v102Drops.computeLuckMultiplier(10), 1.5);
   assert.equal(v102Drops.computeLuckMultiplier(99), 1.5);
 
-  // 金硬币/幸运硬币受幸运加成，红笑脸炸弹固定 10% 不受加成
+  // 金硬币/幸运硬币/卡牌受幸运加成，红笑脸炸弹固定 10% 不受加成
   assert.ok(Math.abs(v102Drops.computeDropRate('golden_penny', 0) - 0.03) < 1e-9);
   assert.ok(Math.abs(v102Drops.computeDropRate('golden_penny', 10) - 0.045) < 1e-9);
   assert.ok(Math.abs(v102Drops.computeDropRate('lucky_penny', 0) - 0.05) < 1e-9);
   assert.ok(Math.abs(v102Drops.computeDropRate('lucky_penny', 10) - 0.075) < 1e-9);
+  assert.ok(Math.abs(v102Drops.computeDropRate('card', 0) - 0.05) < 1e-9);
+  assert.ok(Math.abs(v102Drops.computeDropRate('card', 10) - 0.075) < 1e-9);
   assert.ok(Math.abs(v102Drops.computeDropRate('mega_troll_bomb', 0) - 0.10) < 1e-9);
   assert.ok(Math.abs(v102Drops.computeDropRate('mega_troll_bomb', 10) - 0.10) < 1e-9);
 
-  // Batch 3/4 预留槽位存在且默认未启用
-  assert.equal(v102Drops.DEFAULT_DROP_TABLE.card.enabled, false);
+  // Batch 3 卡牌开启、Batch 4 药丸仍占位未启用
+  assert.equal(v102Drops.DEFAULT_DROP_TABLE.card.enabled, true);
   assert.equal(v102Drops.DEFAULT_DROP_TABLE.pill.enabled, false);
 
-  // 强制 RNG=0.001（命中全部启用项）
-  const engine = new v102Drops.V102DropEngine({ random: () => 0.001 });
-  const fullAssets = { golden_penny: true, lucky_penny: true, mega_troll_bomb: true };
+  const fullAssets = { golden_penny: true, lucky_penny: true, mega_troll_bomb: true, card: true };
 
-  // 招式（slam/spin/bounce）可触发红笑脸炸弹
-  const skillDrops = engine.rollForAction('slam', {
-    dailyLuck: 5,
-    nowMs: 1000,
-    availableAssets: fullAssets,
-  });
-  assert.deepEqual(skillDrops, ['golden_penny', 'lucky_penny', 'mega_troll_bomb']);
+  // 单动作最多只掉 1 件东西：RNG=0.001 落入金硬币区间，仅产出 golden_penny
+  const engineGold = new v102Drops.V102DropEngine({ random: () => 0.001 });
+  assert.deepEqual(engineGold.rollForAction('slam', { dailyLuck: 5, availableAssets: fullAssets }), ['golden_penny']);
 
-  // 非招式全动作（happy / idle_action / dragging）绝不触发红笑脸炸弹
-  const happyDrops = engine.rollForAction('happy', { nowMs: 2000, availableAssets: fullAssets });
-  assert.deepEqual(happyDrops, ['golden_penny', 'lucky_penny']);
+  // 拖拽已彻底移除掉落触发权
+  assert.deepEqual(engineGold.rollForAction('dragging', { availableAssets: fullAssets }), []);
 
-  const idleDrops = engine.rollForAction('idle_action', { nowMs: 3000, availableAssets: fullAssets });
-  assert.deepEqual(idleDrops, ['golden_penny', 'lucky_penny']);
+  // 喂食开心（happy）100% 进 50:50 卡牌/药丸专属池（绝不掉硬币/炸弹）
+  assert.deepEqual(engineGold.rollForAction('happy', { availableAssets: fullAssets }), ['card']);
 
-  // 拖拽防微刷冷却（5000ms）
-  const drag1 = engine.rollForAction('dragging', { nowMs: 10000, availableAssets: fullAssets });
-  assert.deepEqual(drag1, ['golden_penny', 'lucky_penny']);
-  const dragTooSoon = engine.rollForAction('dragging', { nowMs: 14999, availableAssets: fullAssets });
-  assert.deepEqual(dragTooSoon, []);
-  const dragAfterCd = engine.rollForAction('dragging', { nowMs: 15000, availableAssets: fullAssets });
-  assert.deepEqual(dragAfterCd, ['golden_penny', 'lucky_penny']);
+  // 待机自主动作（idle_action）走同套正面互斥区间（不含炸弹）
+  assert.deepEqual(engineGold.rollForAction('idle_action', { availableAssets: fullAssets }), ['golden_penny']);
 
   // 系统态与被炸弹飞绝不掉落
   for (const sysAction of ['intro', 'spare', 'spared', 'summon', 'defeated', 'hidden']) {
-    assert.deepEqual(engine.rollForAction(sysAction, { nowMs: 20000, availableAssets: fullAssets }), []);
+    assert.deepEqual(engineGold.rollForAction(sysAction, { availableAssets: fullAssets }), []);
   }
   assert.deepEqual(
-    engine.rollForAction('bounce', { nowMs: 21000, isBombKnockback: true, availableAssets: fullAssets }),
+    engineGold.rollForAction('bounce', { isBombKnockback: true, availableAssets: fullAssets }),
     []
   );
 
-  // 并发上限拦截
-  const cappedDrops = engine.rollForAction('spin', {
-    nowMs: 22000,
+  // 并发上限拦截不顺延：落入金硬币区间但上限已满 -> 直接返回空数组
+  const cappedDrops = engineGold.rollForAction('spin', {
     availableAssets: fullAssets,
-    activeCounts: { golden_penny: 1, mega_troll_bomb: 1 },
+    activeCounts: { golden_penny: 1 },
   });
-  assert.deepEqual(cappedDrops, ['lucky_penny']);
+  assert.deepEqual(cappedDrops, []);
 });
 
 test('Batch2-5: 超级即爆炸弹（全屏/静音/饶恕守卫、不抢点击、追光标、3s 焦痕淡出、炸飞糖梅不套娃）', () => {
@@ -630,8 +619,8 @@ test('Batch2.5-1: 金硬币旧位瞬态收集特效 + 新位 Appear 弹跳与星
   assert.equal(leakDraws, 0);
 });
 
-test('Batch2.5-2: 全部 11 个 v102/sfx 槽位（含原版炸弹爆炸音 0/1）在清单、主进程扫描、AudioManager 解码与增益表全链路 100% 贯通', async () => {
-  const expected11 = [
+test('Batch2.5-2: 全部 15 个 v102/sfx 槽位（含原版炸弹爆炸音 0/1 与 Batch 3 塔罗牌核真音效）全链路 100% 贯通', async () => {
+  const expected15 = [
     'pickup_lucky',
     'bomb_fuse_fizzle',
     'bomb_explosion_0',
@@ -643,13 +632,17 @@ test('Batch2.5-2: 全部 11 个 v102/sfx 槽位（含原版炸弹爆炸音 0/1�
     'pill_gulp',
     'pill_vomit',
     'moms_random_pill',
+    'card_flip_light',
+    'card_flip_dark',
+    'card_holy',
+    'card_unholy',
   ];
 
-  // 1. 清单 + 主进程 V102_SFX_SLOTS + 默认增益表全部 11 项零遗漏
+  // 1. 清单 + 主进程 V102_SFX_SLOTS + 默认增益表全部 15 项零遗漏
   const manifestSlots = isaacManifest.V102_SFX_ASSET_MAPPINGS.map((m) => m.slot);
-  assert.deepEqual(manifestSlots, expected11);
-  assert.deepEqual(Array.from(mainExports.V102_SFX_SLOTS), expected11);
-  for (const slot of expected11) {
+  assert.deepEqual(manifestSlots, expected15);
+  assert.deepEqual(Array.from(mainExports.V102_SFX_SLOTS), expected15);
+  for (const slot of expected15) {
     assert.ok(
       typeof DEFAULT_SLOT_GAINS[slot] === 'number' && DEFAULT_SLOT_GAINS[slot] > 0,
       `missing default slot gain for ${slot}`
@@ -657,7 +650,7 @@ test('Batch2.5-2: 全部 11 个 v102/sfx 槽位（含原版炸弹爆炸音 0/1�
   }
   assert.ok(DEFAULT_SLOT_GAINS.pickup_lucky >= 1.2, 'pickup_lucky should have loudness balance boost');
 
-  // 2. 隔离临时目录写入 11 个最小合法 RIFF/WAV，验证 scanSfxBundleOnce 全量扫描命中
+  // 2. 隔离临时目录写入 15 个最小合法 RIFF/WAV，验证 scanSfxBundleOnce 全量扫描命中
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'baby-plum-b25-sfx-'));
   try {
     const sfxDir = path.join(tmpDir, 'assets', 'raw', 'v102', 'sfx');
@@ -678,7 +671,7 @@ test('Batch2.5-2: 全部 11 个 v102/sfx 槽位（含原版炸弹爆炸音 0/1�
     wavBuf.write('data', 36);
     wavBuf.writeUInt32LE(4, 40);
 
-    for (const slot of expected11) {
+    for (const slot of expected15) {
       fs.writeFileSync(path.join(sfxDir, `${slot}.wav`), wavBuf);
     }
 
@@ -687,11 +680,11 @@ test('Batch2.5-2: 全部 11 个 v102/sfx 槽位（含原版炸弹爆炸音 0/1�
       resourcesPath: null,
       appRootDir: null,
     });
-    for (const slot of expected11) {
+    for (const slot of expected15) {
       assert.ok(scanned[slot] && scanned[slot].dataBase64, `scanSfxBundleOnce missed ${slot}`);
     }
 
-    // 3. 验证 AudioManager.preloadFromBundle 解码全部 11 个槽位并支持 play() 与增益调节
+    // 3. 验证 AudioManager.preloadFromBundle 解码全部 15 个槽位并支持 play() 与增益调节
     const createdLocalGains = [];
     const fakeCtx = {
       state: 'running',
@@ -710,13 +703,13 @@ test('Batch2.5-2: 全部 11 个 v102/sfx 槽位（含原版炸弹爆炸音 0/1�
     };
     const mgr = new AudioManager({ audioContextFactory: () => fakeCtx, muted: false, sfxVolume: 5 });
     const ready = await mgr.preloadFromBundle(scanned);
-    for (const slot of expected11) {
+    for (const slot of expected15) {
       assert.ok(ready.includes(slot), `AudioManager failed to decode ${slot}`);
       assert.equal(mgr.play(slot), true, `AudioManager.play(${slot}) returned false`);
       assert.equal(mgr.getPlayCount(slot), 1);
     }
-    const stats = mgr.getDecodedSlotStats(expected11);
-    for (const slot of expected11) {
+    const stats = mgr.getDecodedSlotStats(expected15);
+    for (const slot of expected15) {
       assert.equal(stats[slot].decoded, true);
       assert.ok(stats[slot].durationSec > 0);
     }
@@ -727,13 +720,15 @@ test('Batch2.5-2: 全部 11 个 v102/sfx 槽位（含原版炸弹爆炸音 0/1�
   }
 });
 
-test('Batch2.5-3: F6/F7/F8 隔离调试热键绑定、通道定义与超级即爆炸弹全生命周期回归', () => {
+test('Batch2.5-3: F6/F7/F8 + Shift+F6/Shift+F7 隔离调试热键绑定、通道定义与超级即爆炸弹全生命周期回归', () => {
   assert.deepEqual(
     mainExports.DEV_TRIGGER_BINDINGS.map((b) => ({ accelerator: b.accelerator, kind: b.kind })),
     [
       { accelerator: 'F6', kind: 'golden_penny' },
       { accelerator: 'F7', kind: 'lucky_penny' },
       { accelerator: 'F8', kind: 'mega_troll_bomb' },
+      { accelerator: 'Shift+F6', kind: 'tarot_card_upright' },
+      { accelerator: 'Shift+F7', kind: 'tarot_card_reverse' },
     ]
   );
   assert.equal(mainExports.CHANNELS.DEV_TRIGGER, 'baby-plum:dev-trigger');

@@ -1063,12 +1063,12 @@ test('M5.2-B1 控制面板 Preload 地下室桥接契约与 5-Tab 导航顺序�
     assert.ok(mainJs.includes(ch), `main.js missing channel ${ch}`);
   }
 
-  // 2. 左侧 .tab-nav 严格 5 栏且顺序固定：养成 / 换肤 / 定时 / 地下室 / 设置
+  // 2. 左侧 .tab-nav 严格 6 栏且顺序固定：养成 / 换肤 / 定时 / 地下室 / 图鉴 / 设置（设置固定末栏）
   const tabOrderMatches = [...panelHtml.matchAll(/data-tab="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(tabOrderMatches, ['nurture', 'skins', 'timer', 'basement', 'settings']);
+  assert.deepEqual(tabOrderMatches, ['nurture', 'skins', 'timer', 'basement', 'codex', 'settings']);
 
   const tabLabelMatches = [...panelHtml.matchAll(/data-tab-label="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(tabLabelMatches, ['养成', '换肤', '定时', '地下室', '设置']);
+  assert.deepEqual(tabLabelMatches, ['养成', '换肤', '定时', '地下室', '图鉴', '设置']);
 
   // 3. 严禁使用浏览器原生 alert / confirm，且 6 个地下室音效均接入扫描与调用；极简像素风无冗余装饰
   assert.doesNotMatch(panelJs, /\b(alert|confirm)\s*\(/, 'panel.js must NEVER call browser alert/confirm');
@@ -1087,22 +1087,21 @@ test('M5.2-B1 控制面板 Preload 地下室桥接契约与 5-Tab 导航顺序�
   assert.equal(basementHtmlSection.includes('id="btn-basement-quick-refresh"'), true, 'entry must have quick refresh button');
   assert.ok(
     basementHtmlSection.indexOf('class="basement-entry-list"') <
-      basementHtmlSection.indexOf('id="btn-basement-quick-refresh"') &&
-      basementHtmlSection.indexOf('id="btn-basement-quick-refresh"') <
-        basementHtmlSection.indexOf('class="basement-collection-line"'),
-    'quick refresh button must sit between entry list and collection progress line'
+      basementHtmlSection.indexOf('id="btn-basement-quick-refresh"'),
+    'quick refresh button must sit below entry list'
   );
   assert.equal(basementHtmlSection.includes('id="shop-mid-row"'), true, 'shop must have middle 2-slot row');
   assert.equal(basementHtmlSection.includes('id="shop-bot-row"'), true, 'shop must have bottom 4-slot row');
   assert.equal(basementHtmlSection.includes('restock-btn-label'), false, 'restock machine must NOT render fixed price label');
   assert.match(basementHtmlSection, /id="restock-machine-canvas"[^>]*width="64"\s+height="64"/, 'restock machine canvas should be 64x64');
   assert.match(basementHtmlSection, /id="shopkeeper-canvas"[^>]*width="72"\s+height="72"/, 'shopkeeper canvas should be 72x72');
-  // 单图集图鉴入口与子页控件核验（零 DOM 卡片堆叠、统一「入口」返回）
-  assert.equal(basementHtmlSection.includes('id="btn-open-codex"'), true, 'entry collection progress must be clickable codex trigger');
-  assert.equal(basementHtmlSection.includes('id="basement-stage-codex"'), true, 'basement must include codex stage');
-  assert.equal(basementHtmlSection.includes('id="btn-codex-back"'), true, 'codex must include 入口 back button');
-  assert.equal(basementHtmlSection.includes('id="btn-codex-quality"'), true, 'codex must include quality cycle button');
-  assert.match(basementHtmlSection, /id="codex-grid-canvas"[^>]*width="288"\s+height="160"/, 'codex canvas must be 288x160 (9x5 x 32x32)');
+  // Batch 3：图鉴升级为独立一级页签（#tab-codex），地下室回归纯粹房间玩法，道具图鉴完整保留单图集网格与统一「入口」返回
+  assert.equal(basementHtmlSection.includes('id="btn-open-codex"'), false, 'basement entry must no longer contain legacy codex button');
+  const codexHtmlSection = panelHtml.slice(panelHtml.indexOf('id="tab-codex"'), panelHtml.indexOf('id="tab-settings"'));
+  assert.equal(codexHtmlSection.includes('id="codex-stage-items"'), true, 'codex tab must include items codex stage');
+  assert.equal(codexHtmlSection.includes('id="btn-codex-back"'), true, 'codex must include 入口 back button');
+  assert.equal(codexHtmlSection.includes('id="btn-codex-quality"'), true, 'codex must include quality cycle button');
+  assert.match(codexHtmlSection, /id="codex-grid-canvas"[^>]*width="288"\s+height="160"/, 'codex canvas must be 288x160 (9x5 x 32x32)');
   assert.equal(basementHtmlSection.includes('id="btn-codex-prev"'), true, 'codex must include prev page button');
   assert.equal(basementHtmlSection.includes('id="btn-codex-next"'), true, 'codex must include next page button');
   assert.equal(basementHtmlSection.includes('id="bm-codex-detail-title"'), true, 'codex must include detail title canvas');

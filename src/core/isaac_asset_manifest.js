@@ -625,6 +625,26 @@ const V102_SFX_ASSET_MAPPINGS = Object.freeze([
     targetRel: 'v102/sfx/moms_random_pill.wav',
     sources: ['resources/sfx/moms_random_pill.wav'],
   },
+  {
+    slot: 'card_flip_light',
+    targetRel: 'v102/sfx/card_flip_light.wav',
+    sources: ['resources/sfx/CharacterMenuFlipLight.wav', 'resources/sfx/charactermenufliplight.wav'],
+  },
+  {
+    slot: 'card_flip_dark',
+    targetRel: 'v102/sfx/card_flip_dark.wav',
+    sources: ['resources/sfx/CharacterMenuFlipDark.wav', 'resources/sfx/charactermenuflipdark.wav'],
+  },
+  {
+    slot: 'card_holy',
+    targetRel: 'v102/sfx/card_holy.wav',
+    sources: ['resources/sfx/Feedback/holy!.wav', 'resources/sfx/feedback/holy!.wav'],
+  },
+  {
+    slot: 'card_unholy',
+    targetRel: 'v102/sfx/card_unholy.wav',
+    sources: ['resources/sfx/unholy!.wav', 'resources/sfx/Unholy!.wav'],
+  },
 ]);
 
 /**
