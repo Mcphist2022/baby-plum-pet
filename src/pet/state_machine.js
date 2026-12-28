@@ -1438,6 +1438,31 @@
     }
 
     /**
+     * 卡牌巡演切牌 / 清场复原接口：
+     *   - 安全中止正在进行的卡牌招式、卡牌死神亡语或微表情并恢复 idle 可见态；
+     *   - 绝不干扰 spared（溜溜笛收起）、dragging（用户主动拖拽）或 quitting 退出态。
+     */
+    resetCardTransientState(timestamp = this._now()) {
+      if (this._quitting || this._state === 'spared' || this._state === 'dragging') {
+        return false;
+      }
+      const ts = Number.isFinite(timestamp) ? timestamp : this._now();
+      this._microExpression = null;
+      this._introDescendActive = false;
+      this._petVisible = true;
+      this._extraLiftPx = 0;
+      this._facingFlipX = false;
+      this._clearSkillRuntime();
+      if (this._state !== 'idle') {
+        this._setAnimation('Idle', 0);
+        this._transition('idle', ts, { fromCardReset: true });
+      } else {
+        this._setAnimation('Idle', 0);
+      }
+      return true;
+    }
+
+    /**
      * 药丸衍生的安全招式演出（带 fromPill: true 标记，绝不掉落普通硬币、绝不二次进入全局掉落轮盘）。
      */
     triggerPillSkill(skill, options = null, timestamp = this._now()) {

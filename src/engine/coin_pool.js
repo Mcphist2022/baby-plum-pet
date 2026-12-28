@@ -200,6 +200,8 @@
       alpha: 1,
       blinkHidden: false,
       collected: false,
+      hovered: false,
+      fromCard: false,
     };
   }
 
@@ -230,6 +232,8 @@
     slot.alpha = 1;
     slot.blinkHidden = false;
     slot.collected = false;
+    slot.hovered = false;
+    slot.fromCard = false;
   }
 
   function createFloatSlot() {
@@ -611,6 +615,8 @@
       targetSlot.alpha = 1;
       targetSlot.blinkHidden = false;
       targetSlot.collected = false;
+      targetSlot.hovered = false;
+      targetSlot.fromCard = Boolean(spec.fromCard);
 
       if (!reusedOldest) {
         this._activeCoinCount += 1;
@@ -623,6 +629,7 @@
           x: targetSlot.targetX,
           y: targetSlot.targetY,
           source: targetSlot.source,
+          fromCard: targetSlot.fromCard,
           timestamp: Number.isFinite(spec.timestamp) ? spec.timestamp : this._now(),
         });
       }
@@ -654,6 +661,21 @@
         });
       }
       return targets;
+    }
+
+    /**
+     * 更新全部桌面硬币的悬停态（严禁改动 hitTest / getHitTargets 几何判定）。
+     */
+    updateHover(mouse) {
+      const hasMouse = Boolean(mouse && mouse.inside && Number.isFinite(mouse.x) && Number.isFinite(mouse.y));
+      for (let i = 0; i < this._maxCoins; i += 1) {
+        const slot = this._coins[i];
+        if (!this._isSlotCollectible(slot) || !hasMouse) {
+          slot.hovered = false;
+          continue;
+        }
+        slot.hovered = Math.hypot(mouse.x - slot.x, mouse.y - (slot.y - 4)) <= slot.hitRadius;
+      }
     }
 
     /**
@@ -771,6 +793,7 @@
       }
 
       slot.collected = true;
+      slot.hovered = false;
       slot.phase = 'collect';
       slot.animTick = 0;
       slot.blinkHidden = false;
@@ -796,6 +819,35 @@
       }
 
       return result;
+    }
+
+    /**
+     * 一键吸干桌面上全部存活可拾取硬币（供逆位 IX - 隐者？收银机清场演出使用，携带 fromCard: true 防套娃）。
+     */
+    collectAllActiveCoins(timestamp = this._now()) {
+      const ts = Number.isFinite(timestamp) ? timestamp : this._now();
+      const collected = [];
+      for (let i = 0; i < this._maxCoins; i += 1) {
+        const slot = this._coins[i];
+        if (!slot || !slot.active || slot.collected || slot.phase === 'collect') continue;
+        slot.collected = true;
+        slot.hovered = false;
+        slot.phase = 'collect';
+        slot.animTick = 0;
+        slot.blinkHidden = false;
+        slot.alpha = 1;
+        collected.push({
+          kind: slot.kind,
+          value: slot.value,
+          x: slot.x,
+          y: slot.y,
+          fromCard: true,
+        });
+      }
+      if (collected.length > 0 && this._eventBus) {
+        this._eventBus.emit('audio:play', { name: 'penny_pickup', timestamp: ts });
+      }
+      return collected;
     }
 
     update(dtMs, now = this._now()) {

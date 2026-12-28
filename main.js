@@ -79,6 +79,7 @@ const remindersCore = require('./src/core/reminders.js');
 const economyCore = require('./src/core/economy.js');
 const itemCatalogCore = require('./src/core/item_catalog.js');
 const pocketCatalogCore = require('./src/core/pocket_catalog.js');
+const cardEffectsCore = require('./src/core/card_effects.js');
 const basementCore = require('./src/core/basement.js');
 const {
   AgentQuotaService,
@@ -4583,6 +4584,11 @@ function hidePanelWindow(reason = 'panel-hide') {
 // ======================== 原生右键菜单（兼容保留）与动态系统托盘 ========================
 
 function sendContextAction(action, value) {
+  if ((action === 'flute:collapse' || action === 'quit') && devCardShowcaseController.isRunning()) {
+    devCardShowcaseController.stop(action === 'quit' ? 'window_quit' : 'flute_collapse', {
+      notifyRenderer: false,
+    });
+  }
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send(CHANNELS.CONTEXT_MENU_ACTION, {
       action,
@@ -5722,6 +5728,345 @@ function dispatchDevSpecialDropTrigger(rawKind, options = null) {
   return okRes;
 }
 
+const DEV_CARD_SHOWCASE_DEFAULT_INTERVAL_MS = 5000;
+const DEV_CARD_SHOWCASE_MIN_INTERVAL_MS = 1000;
+const DEV_CARD_SHOWCASE_MAX_INTERVAL_MS = 30000;
+const DEV_CARD_SHOWCASE_TOTAL = cardEffectsCore.ALL_TAROT_CARD_IDS.length;
+
+/**
+ * 开发态「每 5 秒自动巡演 44 张塔罗牌」控制器（严格双保险门控：仅 !app.isPackaged && BABY_PLUM_ENABLE_DEV_TRIGGERS=1 允许）。
+ * 支持自定义 intervalMs(1000..30000) / start(1..44)、一键 showcase_stop、切牌前通知渲染端清场、以及溜溜笛收起/退出自动停表防泄漏。
+ */
+function createDevCardShowcaseController() {
+  let active = false;
+  let timer = null;
+  let runId = 0;
+  let currentStep = 0;
+  let currentIntervalMs = DEV_CARD_SHOWCASE_DEFAULT_INTERVAL_MS;
+  let clearTimerFn = clearTimeout;
+  let activeTargetWindow = null;
+
+  function clearScheduledTimer() {
+    if (timer !== null) {
+      try {
+        clearTimerFn(timer);
+      } catch (_err) {
+        /* 静默清理定时器 */
+      }
+      timer = null;
+    }
+  }
+
+  function isRunning() {
+    return active;
+  }
+
+  function getStatus() {
+    return {
+      active,
+      currentStep,
+      intervalMs: currentIntervalMs,
+      totalSteps: DEV_CARD_SHOWCASE_TOTAL,
+    };
+  }
+
+  function stop(reason = 'http_stop', options = null) {
+    const opts = options && typeof options === 'object' ? options : {};
+    const logFn = typeof opts.log === 'function' ? opts.log : console.log;
+    const source = typeof opts.source === 'string' && opts.source ? opts.source : 'http';
+    const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+
+    if (opts.checkGate && !isDevTriggersAllowed(opts)) {
+      const blockedRes = {
+        ok: false,
+        stopped: false,
+        blocked: true,
+        type: 'showcase_stop',
+        reason: 'dev_triggers_disabled',
+        source,
+        statusCode: 403,
+        timestamp: nowMs,
+      };
+      logFn(`[dev-showcase] stop (${source}) BLOCKED: ${JSON.stringify(blockedRes)}`);
+      return blockedRes;
+    }
+
+    const wasRunning = active;
+    const stoppedAtStep = currentStep;
+    runId += 1;
+    active = false;
+    clearScheduledTimer();
+
+    const targetWindow = 'mainWindow' in opts ? opts.mainWindow : activeTargetWindow || mainWindow;
+    activeTargetWindow = null;
+
+    if (
+      opts.notifyRenderer !== false &&
+      targetWindow &&
+      !(typeof targetWindow.isDestroyed === 'function' && targetWindow.isDestroyed()) &&
+      targetWindow.webContents &&
+      typeof targetWindow.webContents.send === 'function'
+    ) {
+      try {
+        targetWindow.webContents.send(CHANNELS.DEV_TRIGGER, {
+          kind: 'card_showcase_stop',
+          reason,
+          source,
+          timestamp: nowMs,
+        });
+      } catch (_err) {
+        /* 窗口关闭时静默忽略 */
+      }
+    }
+
+    const res = {
+      ok: true,
+      stopped: true,
+      blocked: false,
+      wasRunning,
+      stoppedAtStep,
+      type: 'showcase_stop',
+      reason,
+      source,
+      timestamp: nowMs,
+    };
+    logFn(`[dev-showcase] stopped (reason=${reason}, wasRunning=${wasRunning}, stoppedAtStep=${stoppedAtStep})`);
+    return res;
+  }
+
+  function start(rawParams = null, options = null) {
+    const params = rawParams && typeof rawParams === 'object' ? rawParams : {};
+    const opts = options && typeof options === 'object' ? options : {};
+    const logFn = typeof opts.log === 'function' ? opts.log : console.log;
+    const source = typeof opts.source === 'string' && opts.source ? opts.source : 'http';
+    const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+    const setTimer = typeof opts.setTimeoutFn === 'function' ? opts.setTimeoutFn : setTimeout;
+    const clearTimer = typeof opts.clearTimeoutFn === 'function' ? opts.clearTimeoutFn : clearTimeout;
+
+    if (!isDevTriggersAllowed(opts)) {
+      const blockedRes = {
+        ok: false,
+        started: false,
+        blocked: true,
+        type: 'card_showcase',
+        reason: 'dev_triggers_disabled',
+        source,
+        statusCode: 403,
+        timestamp: nowMs,
+      };
+      logFn(`[dev-showcase] start (${source}) BLOCKED: ${JSON.stringify(blockedRes)}`);
+      return blockedRes;
+    }
+
+    const rawInterval = params.intervalMs;
+    let intervalMs = DEV_CARD_SHOWCASE_DEFAULT_INTERVAL_MS;
+    if (rawInterval !== undefined && rawInterval !== null && String(rawInterval).trim() !== '') {
+      const parsedInterval = Number(rawInterval);
+      if (
+        !Number.isSafeInteger(parsedInterval) ||
+        parsedInterval < DEV_CARD_SHOWCASE_MIN_INTERVAL_MS ||
+        parsedInterval > DEV_CARD_SHOWCASE_MAX_INTERVAL_MS
+      ) {
+        const invalidRes = {
+          ok: false,
+          started: false,
+          blocked: false,
+          type: 'card_showcase',
+          intervalMs: rawInterval,
+          reason: 'invalid_interval_ms',
+          source,
+          statusCode: 400,
+          timestamp: nowMs,
+        };
+        logFn(`[dev-showcase] start (${source}) INVALID: ${JSON.stringify(invalidRes)}`);
+        return invalidRes;
+      }
+      intervalMs = parsedInterval;
+    }
+
+    const rawStart = params.start;
+    let startStep = 1;
+    if (rawStart !== undefined && rawStart !== null && String(rawStart).trim() !== '') {
+      const parsedStart = Number(rawStart);
+      if (!Number.isSafeInteger(parsedStart) || parsedStart < 1 || parsedStart > DEV_CARD_SHOWCASE_TOTAL) {
+        const invalidRes = {
+          ok: false,
+          started: false,
+          blocked: false,
+          type: 'card_showcase',
+          start: rawStart,
+          reason: 'invalid_start_index',
+          source,
+          statusCode: 400,
+          timestamp: nowMs,
+        };
+        logFn(`[dev-showcase] start (${source}) INVALID: ${JSON.stringify(invalidRes)}`);
+        return invalidRes;
+      }
+      startStep = parsedStart;
+    }
+
+    const getTargetWindow = () => ('mainWindow' in opts ? opts.mainWindow : mainWindow);
+    const getIsQuitting = () => ('isQuitting' in opts ? Boolean(opts.isQuitting) : isQuitting);
+    const getIsSpared = () =>
+      typeof opts.isSpared === 'function'
+        ? Boolean(opts.isSpared())
+        : 'spared' in opts
+          ? Boolean(opts.spared)
+          : Boolean(isTraySpared || (latestPanelState && (latestPanelState.spared || latestPanelState.fluteVisible)));
+
+    const initialWin = getTargetWindow();
+    if (
+      getIsQuitting() ||
+      !initialWin ||
+      (typeof initialWin.isDestroyed === 'function' && initialWin.isDestroyed())
+    ) {
+      const res = {
+        ok: false,
+        started: false,
+        blocked: true,
+        type: 'card_showcase',
+        reason: 'window_unavailable',
+        source,
+        timestamp: nowMs,
+      };
+      logFn(`[dev-showcase] start (${source}) BLOCKED: ${JSON.stringify(res)}`);
+      return res;
+    }
+
+    if (getIsSpared()) {
+      const res = {
+        ok: false,
+        started: false,
+        blocked: true,
+        type: 'card_showcase',
+        reason: 'spared',
+        source,
+        timestamp: nowMs,
+      };
+      logFn(`[dev-showcase] start (${source}) BLOCKED: ${JSON.stringify(res)}`);
+      return res;
+    }
+
+    if (active) {
+      stop('restarted', { notifyRenderer: false, log: () => {} });
+    }
+
+    clearTimerFn = clearTimer;
+    activeTargetWindow = initialWin;
+    runId += 1;
+    const myRunId = runId;
+    active = true;
+    currentIntervalMs = intervalMs;
+    currentStep = startStep;
+
+    const dispatchStep = (stepIndex) => {
+      const win = getTargetWindow();
+      if (
+        !active ||
+        runId !== myRunId ||
+        getIsQuitting() ||
+        !win ||
+        (typeof win.isDestroyed === 'function' && win.isDestroyed())
+      ) {
+        stop('window_unavailable', { notifyRenderer: false, log: logFn });
+        return null;
+      }
+      if (getIsSpared()) {
+        stop('spared', { notifyRenderer: false, log: logFn });
+        return null;
+      }
+
+      const cardId = cardEffectsCore.ALL_TAROT_CARD_IDS[stepIndex - 1];
+      const reversed = cardId >= pocketCatalogCore.TAROT_REVERSE_MIN_ID;
+      const displayName = cardEffectsCore.getCardDisplayName(cardId) || `card#${cardId}`;
+      const progressLabel = `[${stepIndex}/${DEV_CARD_SHOWCASE_TOTAL}]`;
+      const stepNow = Date.now();
+      currentStep = stepIndex;
+
+      win.webContents.send(CHANNELS.DEV_TRIGGER, {
+        kind: 'card_showcase_step',
+        cardId,
+        reversed,
+        stepIndex,
+        totalSteps: DEV_CARD_SHOWCASE_TOTAL,
+        progressLabel,
+        displayName,
+        intervalMs,
+        source,
+        timestamp: stepNow,
+      });
+      logFn(`[dev-showcase] ${progressLabel} cardId=${cardId} ${displayName}`);
+
+      if (stepIndex >= DEV_CARD_SHOWCASE_TOTAL) {
+        active = false;
+        clearScheduledTimer();
+        logFn(`[dev-showcase] completed (${DEV_CARD_SHOWCASE_TOTAL}/${DEV_CARD_SHOWCASE_TOTAL})`);
+      } else {
+        clearScheduledTimer();
+        timer = setTimer(() => {
+          timer = null;
+          if (!active || runId !== myRunId) return;
+          dispatchStep(stepIndex + 1);
+        }, intervalMs);
+      }
+
+      return { cardId, reversed, displayName, progressLabel, stepIndex };
+    };
+
+    const first = dispatchStep(startStep);
+    if (!first) {
+      return {
+        ok: false,
+        started: false,
+        blocked: true,
+        type: 'card_showcase',
+        reason: 'dispatch_aborted',
+        source,
+        timestamp: nowMs,
+      };
+    }
+
+    return {
+      ok: true,
+      started: true,
+      blocked: false,
+      type: 'card_showcase',
+      start: startStep,
+      intervalMs,
+      totalSteps: DEV_CARD_SHOWCASE_TOTAL,
+      currentStep: first.stepIndex,
+      currentCardId: first.cardId,
+      reversed: first.reversed,
+      displayName: first.displayName,
+      progressLabel: first.progressLabel,
+      channel: CHANNELS.DEV_TRIGGER,
+      source,
+      timestamp: nowMs,
+    };
+  }
+
+  return {
+    start,
+    stop,
+    isRunning,
+    getStatus,
+  };
+}
+
+const devCardShowcaseController = createDevCardShowcaseController();
+
+function dispatchDevCardShowcaseTrigger(params = null, options = null) {
+  return devCardShowcaseController.start(params, options);
+}
+
+function dispatchDevCardShowcaseStop(options = null) {
+  return devCardShowcaseController.stop(
+    'http_stop',
+    Object.assign({ checkGate: true }, options && typeof options === 'object' ? options : null)
+  );
+}
+
 function createDevTriggerHttpServer(deps = null) {
   const opts = deps && typeof deps === 'object' ? deps : {};
   const dispatchFn =
@@ -5737,6 +6082,15 @@ function createDevTriggerHttpServer(deps = null) {
     typeof opts.dispatchSpecialDrop === 'function'
       ? opts.dispatchSpecialDrop
       : (kind) => dispatchDevSpecialDropTrigger(kind, Object.assign({ source: 'http' }, opts));
+  const showcaseController = opts.showcaseController || devCardShowcaseController;
+  const dispatchCardShowcaseFn =
+    typeof opts.dispatchCardShowcase === 'function'
+      ? opts.dispatchCardShowcase
+      : (params) => showcaseController.start(params, Object.assign({ source: 'http' }, opts));
+  const dispatchCardShowcaseStopFn =
+    typeof opts.dispatchCardShowcaseStop === 'function'
+      ? opts.dispatchCardShowcaseStop
+      : () => showcaseController.stop('http_stop', Object.assign({ source: 'http', checkGate: true }, opts));
 
   return http.createServer((req, res) => {
     const sendJson = (statusCode, body) => {
@@ -5780,6 +6134,12 @@ function createDevTriggerHttpServer(deps = null) {
     } else if (type === 'special_drop') {
       const kind = parsedUrl.searchParams.get('kind');
       result = dispatchSpecialDropFn(kind);
+    } else if (type === 'card_showcase') {
+      const intervalMs = parsedUrl.searchParams.get('intervalMs');
+      const start = parsedUrl.searchParams.get('start');
+      result = dispatchCardShowcaseFn({ intervalMs, start });
+    } else if (type === 'showcase_stop') {
+      result = dispatchCardShowcaseStopFn();
     } else {
       result = dispatchFn(type);
     }
@@ -5836,6 +6196,9 @@ function startDevTriggerHttpServer(deps = null) {
 }
 
 function stopDevTriggerHttpServer() {
+  if (devCardShowcaseController.isRunning()) {
+    devCardShowcaseController.stop('window_quit', { notifyRenderer: false });
+  }
   if (!devTriggerHttpServer) return;
   const server = devTriggerHttpServer;
   devTriggerHttpServer = null;
@@ -6150,6 +6513,9 @@ function registerIpcHandlers() {
 
     // 切入溜溜笛隐藏态（flute_hidden）时立即重置 THROUGH 轮询并补采一次光标，确保静止在笛子上的鼠标首次左键即吹笛召回
     const enteredFlute = !prevFluteVisible && Boolean(latestPanelState.fluteVisible);
+    if ((enteredFlute || latestPanelState.spared) && devCardShowcaseController.isRunning()) {
+      devCardShowcaseController.stop('spared', { notifyRenderer: false });
+    }
     if (enteredFlute || forceCursorResync) {
       resetThroughPollState({ forceNextSync: true });
       pollThroughCursorNow();
@@ -6206,6 +6572,9 @@ function registerIpcHandlers() {
     const muted = typeof payload.muted === 'boolean' ? payload.muted : isTrayMuted;
     const skin = typeof payload.skin === 'string' && VALID_SKINS.includes(payload.skin) ? payload.skin : currentTraySkin;
 
+    if (spared && devCardShowcaseController.isRunning()) {
+      devCardShowcaseController.stop('spared', { notifyRenderer: false });
+    }
     if (spared !== isTraySpared || muted !== isTrayMuted) {
       rebuildTrayMenu(spared, muted);
     }
@@ -6700,6 +7069,12 @@ module.exports = {
   resolveDevTarotCardId,
   dispatchDevCardTrigger,
   dispatchDevSpecialDropTrigger,
+  createDevCardShowcaseController,
+  dispatchDevCardShowcaseTrigger,
+  dispatchDevCardShowcaseStop,
+  DEV_CARD_SHOWCASE_DEFAULT_INTERVAL_MS,
+  DEV_CARD_SHOWCASE_MIN_INTERVAL_MS,
+  DEV_CARD_SHOWCASE_MAX_INTERVAL_MS,
   createDevTriggerHttpServer,
   startDevTriggerHttpServer,
   stopDevTriggerHttpServer,

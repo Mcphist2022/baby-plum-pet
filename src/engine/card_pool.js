@@ -60,7 +60,9 @@
 
   const PARTICLE_PALETTES = Object.freeze({
     stars: Object.freeze(['#fef08a', '#facc15', '#ffffff']),
+    white_stars: Object.freeze(['#ffffff', '#f8fafc', '#e2e8f0']),
     star_shower: Object.freeze(['#fef08a', '#fde047', '#93c5fd', '#ffffff']),
+    coin_shower: Object.freeze(['#facc15', '#fde047', '#f59e0b', '#fef08a']),
     confetti: Object.freeze(['#f43f5e', '#facc15', '#38bdf8', '#4ade80', '#c084fc']),
     hearts: Object.freeze(['#ef4444', '#fb7185', '#fda4af']),
     shadow_burst: Object.freeze(['#7f1d1d', '#581c87', '#3b0764', '#1f2937']),
@@ -255,6 +257,7 @@
         cardId: 0,
         reversed: false,
         nameZh: '',
+        progressLabel: '',
         crop: null,
         isNew: false,
         elapsedMs: 0,
@@ -443,6 +446,7 @@
       this._banner.cardId = Number(info.cardId) || 0;
       this._banner.reversed = Boolean(info.reversed);
       this._banner.nameZh = typeof info.nameZh === 'string' ? info.nameZh : '';
+      this._banner.progressLabel = typeof info.progressLabel === 'string' ? info.progressLabel.trim() : '';
       this._banner.crop = info.crop ? Object.assign({}, info.crop) : null;
       this._banner.isNew = Boolean(info.isNew);
       this._banner.elapsedMs = 0;

@@ -40,6 +40,23 @@
   const INK_SECONDARY = (bmfontLib && bmfontLib.INK_COLORS && bmfontLib.INK_COLORS.secondary) || '#5a4e46';
   const PARCHMENT_TILT_RAD = (-1.8 * Math.PI) / 180;
 
+  // 全部 6 类桌面可点击拾取物统一悬停反馈（彻底无圆环：垂直微抬 -2px + 1.06× 微放大）
+  const PICKUP_HOVER_LIFT_Y = -2;
+  const PICKUP_HOVER_SCALE = 1.06;
+
+  // 糖梅临时视觉滤镜映射（供 44 张塔罗牌与药丸复用，到期 100% 复原）
+  const PET_TEMP_FILTER_MAP = Object.freeze({
+    blood_rage: 'sepia(0.55) hue-rotate(-38deg) saturate(2.3) brightness(0.92)',
+    pale_bone: 'grayscale(78%) brightness(1.32) contrast(1.12)',
+    stone: 'grayscale(95%) contrast(1.18) brightness(0.95)',
+    sepia_vintage: 'sepia(0.88) contrast(1.06) brightness(0.96)',
+    ash_mist: 'grayscale(65%) brightness(0.82) contrast(1.15)',
+    crimson_mist: 'sepia(0.65) hue-rotate(-50deg) saturate(2.1) brightness(0.84)',
+    lost_ghost: 'grayscale(55%) brightness(1.28) contrast(0.95)',
+    hue_shift: 'hue-rotate(155deg) saturate(1.5)',
+    retro_pixel: 'contrast(1.35) saturate(1.4)',
+  });
+
   // 缺图兜底占位点阵（仅无 babyplum.png 或无头单测时使用）
   const PLACEHOLDER_GRID = Object.freeze([
     '......oooooooo......',
@@ -658,7 +675,12 @@
    *   - 高度紧收为单行羊皮纸，宽度随文案自适应并留足撕边安全内边距。
    */
   function computeCardBannerLayout(banner, bmfont, hasCardSprite) {
-    const titleStr = banner && banner.nameZh ? String(banner.nameZh) : '';
+    const baseName = banner && banner.nameZh ? String(banner.nameZh) : '';
+    const progressLabel =
+      banner && typeof banner.progressLabel === 'string' && banner.progressLabel.trim().length > 0
+        ? banner.progressLabel.trim()
+        : '';
+    const titleStr = progressLabel ? `${progressLabel} ${baseName}` : baseName;
     const isNew = Boolean(banner && banner.isNew);
     const badgeStr = isNew ? resolveCardBannerNewBadgeText(bmfont) : '';
     const textScale = 0.76;
@@ -702,7 +724,8 @@
       : { width: 0, height: 0 };
 
     const contentW = cardW + gapCardText + titleMetrics.width + gapNew + badgeMetrics.width;
-    const boxW = Math.max(116, Math.min(340, Math.ceil(contentW + padX * 2)));
+    const maxBoxW = progressLabel ? 420 : 340;
+    const boxW = Math.max(116, Math.min(maxBoxW, Math.ceil(contentW + padX * 2)));
 
     return {
       boxW,
@@ -1181,10 +1204,26 @@
      * 层 2B：糖梅宝宝本体地面椭圆投影（留在锚点地面，大坐高跳/起飞离地时略微缩小并淡出）。
      */
     _drawPetShadow(pet, assets) {
-      if (!pet || pet.visible === false || !Number.isFinite(pet.x) || !Number.isFinite(pet.y)) return;
+      if (!pet || !Number.isFinite(pet.x) || !Number.isFinite(pet.y)) return;
       const scale = normalizeRenderScale(pet.scale);
       const gx = Number.isFinite(pet.groundX) ? pet.groundX : pet.x;
       const gy = Number.isFinite(pet.groundY) ? pet.groundY : pet.y + 18 * scale;
+
+      // 女祭司天降砸地预警阴影（本体隐身在屏幕顶外时仍在落点地面由小变大并脉冲提示）
+      if (pet.tempGroundShadowWarning) {
+        const pulseScale =
+          Number.isFinite(pet.tempGroundShadowPulseScale) && pet.tempGroundShadowPulseScale > 0
+            ? pet.tempGroundShadowPulseScale
+            : 0.82 + 0.22 * Math.sin(Date.now() * 0.018);
+        const outerRx = 26 * scale * pulseScale;
+        const outerRy = 10.5 * scale * pulseScale;
+        this._drawGroundShadow(gx, gy, outerRx, outerRy, 0.44, assets);
+        // 内核深暗圆形预警斑（强化妈腿正下方落点锁敌压迫感）
+        this._drawGroundShadow(gx, gy, outerRx * 0.62, outerRy * 0.62, 0.52, assets);
+        if (pet.visible === false) return;
+      }
+
+      if (pet.visible === false) return;
       const extraLift = Number.isFinite(pet.extraLiftPx) && pet.extraLiftPx > 0 ? pet.extraLiftPx : 0;
 
       let jumpLift = extraLift / Math.max(1, scale);
@@ -1196,13 +1235,80 @@
         jumpLift += Math.max(0, -28 - spriteCenterRelY);
       }
 
-      const shadowScale = Math.max(0.45, Math.min(1.12, 1 - jumpLift / 85));
-      const shadowAlpha = Math.max(0, 0.28 * Math.max(0, 1 - extraLift / 260));
+      const shadowScale = Math.max(0.42, Math.min(1.12, 1 - jumpLift / 115));
+      const shadowAlpha =
+        extraLift <= 240
+          ? Math.max(0.14, 0.28 * Math.max(0.45, 1 - extraLift / 380))
+          : Math.max(0, 0.28 * Math.max(0, 1 - extraLift / 420));
       if (shadowAlpha <= 0.01) return;
 
       const rx = 20 * scale * shadowScale;
       const ry = 8 * scale * shadowScale;
       this._drawGroundShadow(gx, gy, rx, ry, shadowAlpha, assets);
+    }
+
+    /**
+     * 层 2C：重砸触地冲击波纹（专供 II - 女祭司正/逆位触地瞬间爆发：小/中/大三档同心椭圆扩散波纹，纯穿透）。
+     */
+    _drawCardShockwaves(shockwaves, petScale) {
+      if (!Array.isArray(shockwaves) || shockwaves.length === 0) return;
+      const ctx = this.ctx;
+      const s = normalizeRenderScale(petScale) / 2;
+
+      for (let i = 0; i < shockwaves.length; i += 1) {
+        const sw = shockwaves[i];
+        if (!sw || !Number.isFinite(sw.x) || !Number.isFinite(sw.y)) continue;
+        const dur = Number.isFinite(sw.durationMs) && sw.durationMs > 0 ? sw.durationMs : 400;
+        const t = Math.min(1, Math.max(0, (sw.ageMs || 0) / dur));
+        if (t >= 1) continue;
+
+        const eased = 1 - (1 - t) * (1 - t);
+        const sizeKey = sw.size === 'large' ? 'large' : sw.size === 'small' ? 'small' : 'medium';
+        const maxRx = (sizeKey === 'large' ? 142 : sizeKey === 'medium' ? 96 : 64) * s;
+        const rx = Math.max(10, maxRx * (0.22 + 0.78 * eased));
+        const ry = rx * 0.42;
+        const alpha = Math.max(0, (1 - t) * (sizeKey === 'large' ? 0.92 : 0.8));
+
+        ctx.save();
+        // 外圈尘土扩散波纹
+        ctx.globalAlpha = alpha * 0.55;
+        ctx.strokeStyle = '#e7d7c1';
+        ctx.lineWidth = sizeKey === 'large' ? 4 : sizeKey === 'medium' ? 3 : 2.5;
+        ctx.beginPath();
+        if (typeof ctx.ellipse === 'function') {
+          ctx.ellipse(Math.round(sw.x), Math.round(sw.y), rx, ry, 0, 0, Math.PI * 2);
+        } else {
+          ctx.arc(Math.round(sw.x), Math.round(sw.y), rx, 0, Math.PI * 2);
+        }
+        ctx.stroke();
+
+        // 主冲击核心环
+        ctx.globalAlpha = alpha;
+        ctx.strokeStyle = sw.color || '#dc2626';
+        ctx.lineWidth = sizeKey === 'large' ? 3.5 : 2.5;
+        ctx.beginPath();
+        if (typeof ctx.ellipse === 'function') {
+          ctx.ellipse(Math.round(sw.x), Math.round(sw.y), rx * 0.78, ry * 0.78, 0, 0, Math.PI * 2);
+        } else {
+          ctx.arc(Math.round(sw.x), Math.round(sw.y), rx * 0.78, 0, Math.PI * 2);
+        }
+        ctx.stroke();
+
+        // 大号重砸前段补一层白色瞬闪中心环
+        if (sizeKey === 'large' && t < 0.45) {
+          ctx.globalAlpha = (1 - t / 0.45) * 0.85;
+          ctx.strokeStyle = '#fef2f2';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          if (typeof ctx.ellipse === 'function') {
+            ctx.ellipse(Math.round(sw.x), Math.round(sw.y), rx * 0.52, ry * 0.52, 0, 0, Math.PI * 2);
+          } else {
+            ctx.arc(Math.round(sw.x), Math.round(sw.y), rx * 0.52, 0, Math.PI * 2);
+          }
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
     }
 
     /**
@@ -1499,15 +1605,18 @@
           if (c.phase !== 'collect') {
             this._drawGroundShadow(c.x, c.y + 3, 10 * (coinScale / 2), 4.2 * (coinScale / 2), 0.28 * c.alpha, assets);
           }
+          const isHovered = Boolean(c.hovered && c.phase !== 'collect');
+          const hoverLiftY = isHovered ? PICKUP_HOVER_LIFT_Y : 0;
+          const hoverBoost = isHovered ? PICKUP_HOVER_SCALE : 1;
           ctx.save();
           ctx.imageSmoothingEnabled = false;
           ctx.globalAlpha = Math.min(1, Math.max(0, c.alpha * (cf.alphaTint / 255)));
-          ctx.translate(Math.round(c.x), Math.round(c.y));
+          ctx.translate(Math.round(c.x), Math.round(c.y) + hoverLiftY);
           ctx.translate(cf.xPosition * coinScale, cf.yPosition * coinScale);
           if (cf.rotation !== 0) {
             ctx.rotate((cf.rotation * Math.PI) / 180);
           }
-          ctx.scale((cf.xScale / 100) * coinScale, (cf.yScale / 100) * coinScale);
+          ctx.scale((cf.xScale / 100) * coinScale * hoverBoost, (cf.yScale / 100) * coinScale * hoverBoost);
           ctx.drawImage(img, cf.xCrop, cf.yCrop, cf.width, cf.height, -cf.xPivot, -cf.yPivot, cf.width, cf.height);
           ctx.restore();
           continue;
@@ -1518,31 +1627,37 @@
           this._drawGroundShadow(c.x, c.y + 3, 10 * (coinScale / 2), 4.2 * (coinScale / 2), 0.28 * c.alpha, assets);
         }
 
-        // 缺图安全回退：对应铜/灰/银像素占位硬币
+        // 缺图安全回退：对应铜/灰/银像素占位硬币（无悬停圆环，仅微抬 -2px + 1.06× 微放大）
         const style = COIN_FALLBACK_STYLES[kind] || COIN_FALLBACK_STYLES.penny;
         const r = 10 * (coinScale / 2);
+        const isHovered = Boolean(c.hovered && c.phase !== 'collect');
+        const hoverLiftY = isHovered ? PICKUP_HOVER_LIFT_Y : 0;
+        const hoverBoost = isHovered ? PICKUP_HOVER_SCALE : 1;
         ctx.save();
+        ctx.imageSmoothingEnabled = false;
         ctx.globalAlpha = Math.min(1, Math.max(0, c.alpha));
+        ctx.translate(Math.round(c.x), Math.round(c.y - 4) + hoverLiftY);
+        ctx.scale(hoverBoost, hoverBoost);
         ctx.fillStyle = style.outline;
         ctx.beginPath();
         if (typeof ctx.ellipse === 'function') {
-          ctx.ellipse(c.x, c.y - 4, r + 2, r * 0.72 + 2, 0, 0, Math.PI * 2);
+          ctx.ellipse(0, 0, r + 2, r * 0.72 + 2, 0, 0, Math.PI * 2);
         } else {
-          ctx.arc(c.x, c.y - 4, r + 2, 0, Math.PI * 2);
+          ctx.arc(0, 0, r + 2, 0, Math.PI * 2);
         }
         ctx.fill();
 
         ctx.fillStyle = style.body;
         ctx.beginPath();
         if (typeof ctx.ellipse === 'function') {
-          ctx.ellipse(c.x, c.y - 4, r, r * 0.72, 0, 0, Math.PI * 2);
+          ctx.ellipse(0, 0, r, r * 0.72, 0, 0, Math.PI * 2);
         } else {
-          ctx.arc(c.x, c.y - 4, r, 0, Math.PI * 2);
+          ctx.arc(0, 0, r, 0, Math.PI * 2);
         }
         ctx.fill();
 
         ctx.fillStyle = style.highlight;
-        ctx.fillRect(Math.round(c.x - 4), Math.round(c.y - 8), 3, 2);
+        ctx.fillRect(-4, -4, 3, 2);
         ctx.restore();
       }
     }
@@ -1907,25 +2022,17 @@
           this._drawGroundShadow(c.x, c.y + 4, 12 * (scale / 2), 4.6 * (scale / 2), 0.3 * c.alpha, assets);
         }
 
-        // 悬停柔光环（可点击视觉提示）
-        if (c.hovered && c.phase !== 'collect') {
-          ctx.save();
-          ctx.globalAlpha = 0.72 * c.alpha;
-          ctx.strokeStyle = c.reversed ? '#c084fc' : '#fde047';
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.arc(Math.round(c.x), Math.round(c.y - 6), 19 * (scale / 2), 0, Math.PI * 2);
-          ctx.stroke();
-          ctx.restore();
-        }
+        // 统一悬停反馈：无圆环，仅垂直微抬 -2px + 1.06× 微放大
+        const isHovered = Boolean(c.hovered && c.phase !== 'collect');
+        const hoverLiftY = isHovered ? PICKUP_HOVER_LIFT_Y : 0;
+        const hoverBoost = isHovered ? PICKUP_HOVER_SCALE : 1;
 
         ctx.save();
         ctx.imageSmoothingEnabled = false;
         ctx.globalAlpha = Math.min(1, Math.max(0, c.alpha * (cf.alphaTint / 255)));
-        ctx.translate(Math.round(c.x), Math.round(c.y));
+        ctx.translate(Math.round(c.x), Math.round(c.y) + hoverLiftY);
         ctx.translate(cf.xPosition * scale, cf.yPosition * scale);
         if (cf.rotation !== 0) ctx.rotate((cf.rotation * Math.PI) / 180);
-        const hoverBoost = c.hovered && c.phase !== 'collect' ? 1.08 : 1;
         ctx.scale((cf.xScale / 100) * scale * hoverBoost, (cf.yScale / 100) * scale * hoverBoost);
         ctx.drawImage(
           cardImages.pickup,
@@ -1947,7 +2054,7 @@
             ctx.save();
             ctx.imageSmoothingEnabled = false;
             ctx.globalAlpha = Math.min(1, c.alpha * 0.9);
-            ctx.translate(Math.round(c.x), Math.round(c.y - 6));
+            ctx.translate(Math.round(c.x), Math.round(c.y - 6) + hoverLiftY);
             ctx.scale(scale * 0.75, scale * 0.75);
             ctx.drawImage(
               starFlashImg,
@@ -2174,25 +2281,16 @@
           ctx.restore();
         }
 
-        // 悬停可点击高亮环
-        if (p.hovered && p.phase !== 'collect') {
-          ctx.save();
-          ctx.globalAlpha = 0.76 * p.alpha;
-          ctx.strokeStyle = p.isGold ? '#facc15' : p.isHorse ? '#fb923c' : '#fde047';
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.arc(drawX, drawY - rm.centerOffsetY, rm.hoverRadius, 0, Math.PI * 2);
-          ctx.stroke();
-          ctx.restore();
-        }
-
         const crop = p.pickupCrop && p.pickupCrop.w > 0 && p.pickupCrop.h > 0 ? p.pickupCrop : null;
-        const hoverBoost = p.hovered && p.phase !== 'collect' ? 1.07 : 1;
+        // 统一悬停反馈：无圆环，仅垂直微抬 -2px + 1.06× 微放大
+        const isHovered = Boolean(p.hovered && p.phase !== 'collect');
+        const hoverLiftY = isHovered ? PICKUP_HOVER_LIFT_Y : 0;
+        const hoverBoost = isHovered ? PICKUP_HOVER_SCALE : 1;
 
         ctx.save();
         ctx.imageSmoothingEnabled = false;
         ctx.globalAlpha = Math.min(1, Math.max(0, p.alpha));
-        ctx.translate(drawX, drawY - rm.centerOffsetY);
+        ctx.translate(drawX, drawY - rm.centerOffsetY + hoverLiftY);
         ctx.scale(squashX * hoverBoost, squashY * hoverBoost);
 
         if (pickupImg && crop && typeof ctx.drawImage === 'function') {
@@ -2296,18 +2394,10 @@
             );
           }
 
-          if (d.hovered && d.phase !== 'collect') {
-            ctx.save();
-            ctx.globalAlpha = 0.78 * d.alpha;
-            ctx.strokeStyle = d.hoverColor || '#fde047';
-            ctx.lineWidth = 2;
-            ctx.beginPath();
-            ctx.arc(drawX, drawY - rm.centerOffsetY, rm.hoverRadius, 0, Math.PI * 2);
-            ctx.stroke();
-            ctx.restore();
-          }
-
-          const hoverBoost = d.hovered && d.phase !== 'collect' ? 1.06 : 1;
+          // 统一悬停反馈：无圆环，仅垂直微抬 -2px + 1.06× 微放大
+          const isHovered = Boolean(d.hovered && d.phase !== 'collect');
+          const hoverLiftY = isHovered ? PICKUP_HOVER_LIFT_Y : 0;
+          const hoverBoost = isHovered ? PICKUP_HOVER_SCALE : 1;
           for (let li = 0; li < layers.length; li += 1) {
             const cf = layers[li].frame;
             if (!cf || !cf.visible || cf.width <= 0 || cf.height <= 0) continue;
@@ -2318,7 +2408,7 @@
             ctx.save();
             ctx.imageSmoothingEnabled = false;
             ctx.globalAlpha = layerAlpha;
-            ctx.translate(drawX, drawY);
+            ctx.translate(drawX, drawY + hoverLiftY);
             ctx.translate(cf.xPosition * scale, cf.yPosition * scale);
             if (cf.rotation !== 0) {
               ctx.rotate((cf.rotation * Math.PI) / 180);
@@ -2353,24 +2443,15 @@
           this._drawGroundShadow(drawX, drawY + rm.shadowOffsetY, rm.shadowRx, rm.shadowRy, 0.3 * fallbackAlpha, assets);
         }
 
-        if (d.hovered && d.phase !== 'collect') {
-          ctx.save();
-          ctx.globalAlpha = 0.78 * fallbackAlpha;
-          ctx.strokeStyle = d.hoverColor || '#fde047';
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.arc(drawX, drawY - rm.centerOffsetY, rm.hoverRadius, 0, Math.PI * 2);
-          ctx.stroke();
-          ctx.restore();
-        }
-
         const crop = d.crop && d.crop.w > 0 && d.crop.h > 0 ? d.crop : null;
-        const hoverBoost = d.hovered && d.phase !== 'collect' ? 1.06 : 1;
+        const isHovered = Boolean(d.hovered && d.phase !== 'collect');
+        const hoverLiftY = isHovered ? PICKUP_HOVER_LIFT_Y : 0;
+        const hoverBoost = isHovered ? PICKUP_HOVER_SCALE : 1;
 
         ctx.save();
         ctx.imageSmoothingEnabled = false;
         ctx.globalAlpha = fallbackAlpha;
-        ctx.translate(drawX, drawY - rm.centerOffsetY);
+        ctx.translate(drawX, drawY - rm.centerOffsetY + hoverLiftY);
         ctx.scale(hoverBoost, hoverBoost);
 
         if (canDraw && sheetImg && crop) {
@@ -2522,111 +2603,176 @@
     /**
      * 层 4B-0：塔罗牌临时光环/氛围视觉特效（安全可复原，到期自动消失）。
      */
+    /**
+     * 临时光环/气场绘制（Batch 5B 严格清除 Batch 3/4 遗留的通用卡牌圆环）：
+     *   - 仅绘制 docs/CARD_EFFECTS_DESIGN_V102.md 中明确要求光环/光晕/气场/闪电环绕的 9 张专属卡牌效果；
+     *   - 以及药丸专属视觉（pretty_fly / toxic_gas / bad_trip / goofy_face / pink_charm / lemon_glow / rainbow_sunshine / retro_pixel）；
+     *   - 凡未明确要求光环的卡牌（及旧通用名 golden/holy/devil/blood_rage/moon/dark_eclipse/shadow_flash/void_rift/shield_ring/stone）一律不画光环。
+     */
     _drawPetTempAura(pet) {
-      if (!pet || pet.visible === false || !pet.tempAura) return;
+      if (!pet || pet.visible === false) return;
+      const aura = pet.cardAura || pet.pillAura || pet.tempAura || null;
+      if (!aura && !pet.tempFrozen) return;
       const ctx = this.ctx;
       const scale = normalizeRenderScale(pet.scale);
-      const aura = pet.tempAura;
+      const extraLift = Number.isFinite(pet.extraLiftPx) && pet.extraLiftPx > 0 ? pet.extraLiftPx : 0;
       const cx = Math.round(pet.x);
-      const cy = Math.round(pet.y);
+      const cy = Math.round(pet.y - extraLift);
       const r = Math.round(28 * scale * (Number.isFinite(pet.tempScaleMultiplier) ? pet.tempScaleMultiplier : 1));
-      const pulse = 0.78 + 0.22 * Math.sin(Date.now() * 0.008);
+      const now = Date.now();
+      const pulse = 0.78 + 0.22 * Math.sin(now * 0.008);
 
       ctx.save();
-      if (aura === 'golden' || aura === 'holy') {
-        ctx.globalAlpha = 0.34 * pulse;
-        ctx.fillStyle = aura === 'golden' ? '#facc15' : '#fef08a';
+      if (aura === 'purple_homing') {
+        // I - 魔术师：紫色追踪光环（5s）
+        ctx.globalAlpha = 0.24 * pulse;
+        ctx.fillStyle = '#9333ea';
         ctx.beginPath();
         ctx.arc(cx, cy, r * 1.15, 0, Math.PI * 2);
         ctx.fill();
-        ctx.globalAlpha = 0.7 * pulse;
-        ctx.strokeStyle = '#fde047';
+        ctx.globalAlpha = 0.72 * pulse;
+        ctx.strokeStyle = '#d8b4fe';
         ctx.lineWidth = 2;
         ctx.beginPath();
-        ctx.arc(cx, cy, r * 1.25, 0, Math.PI * 2);
+        ctx.arc(cx, cy, r * 1.28, 0, Math.PI * 2);
         ctx.stroke();
-      } else if (aura === 'devil' || aura === 'blood_rage' || aura === 'dark_lightning') {
-        ctx.globalAlpha = 0.34 * pulse;
-        ctx.fillStyle = '#dc2626';
-        ctx.beginPath();
-        ctx.arc(cx, cy, r * 1.18, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.globalAlpha = 0.78 * pulse;
-        ctx.strokeStyle = aura === 'dark_lightning' ? '#fca5a5' : '#991b1b';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(cx, cy, r * 1.3, 0, Math.PI * 2);
-        ctx.stroke();
-      } else if (aura === 'moon') {
+      } else if (aura === 'chariot_rainbow') {
+        // VII - 战车：彩虹/金光无敌冲刺光环（4s）
+        const hue = Math.floor((now * 0.36) % 360);
         ctx.globalAlpha = 0.26 * pulse;
-        ctx.fillStyle = '#93c5fd';
+        ctx.fillStyle = `hsl(${hue}, 92%, 62%)`;
         ctx.beginPath();
-        ctx.arc(cx, cy, r * 1.3, 0, Math.PI * 2);
+        ctx.arc(cx, cy, r * 1.22, 0, Math.PI * 2);
         ctx.fill();
-        ctx.globalAlpha = 0.65 * pulse;
-        ctx.strokeStyle = '#dbeafe';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(cx, cy, r * 1.4, 0, Math.PI * 2);
-        ctx.stroke();
-      } else if (aura === 'dark_eclipse' || aura === 'shadow_flash') {
-        ctx.globalAlpha = 0.44 * pulse;
-        ctx.fillStyle = '#1e1b4b';
-        ctx.beginPath();
-        ctx.arc(cx, cy, r * 1.45, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.globalAlpha = 0.8 * pulse;
-        ctx.strokeStyle = '#c084fc';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(cx, cy, r * 1.12, 0, Math.PI * 2);
-        ctx.stroke();
-      } else if (aura === 'void_rift' || aura === 'purple_homing' || aura === 'shield_ring') {
-        ctx.globalAlpha = 0.3 * pulse;
-        ctx.fillStyle = aura === 'shield_ring' ? '#38bdf8' : '#7e22ce';
-        ctx.beginPath();
-        ctx.arc(cx, cy, r * 1.18, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.globalAlpha = 0.78 * pulse;
-        ctx.strokeStyle = aura === 'shield_ring' ? '#7dd3fc' : '#d8b4fe';
-        ctx.lineWidth = 2;
+        ctx.globalAlpha = 0.85;
+        ctx.strokeStyle = '#fde047';
+        ctx.lineWidth = 2.5;
         ctx.beginPath();
         ctx.arc(cx, cy, r * 1.32, 0, Math.PI * 2);
         ctx.stroke();
-      } else if (aura === 'stone') {
-        ctx.globalAlpha = 0.35;
-        ctx.strokeStyle = '#94a3b8';
-        ctx.lineWidth = 3;
+      } else if (aura === 'strength_aura') {
+        // XI - 力量：肌肉/霸气气场（8s）
+        ctx.globalAlpha = 0.22 * pulse;
+        ctx.fillStyle = '#ef4444';
         ctx.beginPath();
-        ctx.arc(cx, cy, r * 1.08, 0, Math.PI * 2);
-        ctx.stroke();
-      } else if (aura === 'toxic_gas') {
-        ctx.globalAlpha = 0.34 * pulse;
-        ctx.fillStyle = '#4ade80';
-        ctx.beginPath();
-        ctx.arc(cx, cy, r * 1.24, 0, Math.PI * 2);
+        ctx.arc(cx, cy, r * 1.12, 0, Math.PI * 2);
         ctx.fill();
-        ctx.globalAlpha = 0.72 * pulse;
-        ctx.strokeStyle = '#22c55e';
-        ctx.lineWidth = 2;
+        ctx.globalAlpha = 0.65 * pulse;
+        ctx.strokeStyle = '#fb923c';
+        ctx.lineWidth = 2.5;
+        const spikes = 8;
+        const baseA = now * 0.004;
         ctx.beginPath();
-        ctx.arc(cx, cy, r * 1.36, 0, Math.PI * 2);
+        for (let i = 0; i <= spikes * 2; i += 1) {
+          const ang = baseA + (i * Math.PI) / spikes;
+          const rr = i % 2 === 0 ? r * 1.32 : r * 1.08;
+          const px = cx + Math.cos(ang) * rr;
+          const py = cy + Math.sin(ang) * rr;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
         ctx.stroke();
-      } else if (aura === 'bad_trip' || aura === 'goofy_face') {
-        ctx.globalAlpha = 0.3 * pulse;
-        ctx.fillStyle = aura === 'bad_trip' ? '#a855f7' : '#f472b6';
+      } else if (aura === 'devil_aura') {
+        // XV - 恶魔：暗紫红邪气光环
+        ctx.globalAlpha = 0.28 * pulse;
+        ctx.fillStyle = '#7f1d1d';
         ctx.beginPath();
         ctx.arc(cx, cy, r * 1.18, 0, Math.PI * 2);
         ctx.fill();
-        ctx.globalAlpha = 0.72 * pulse;
-        ctx.strokeStyle = '#fde047';
+        ctx.globalAlpha = 0.78 * pulse;
+        ctx.strokeStyle = '#a21caf';
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.arc(cx, cy, r * 1.3, 0, Math.PI * 2);
         ctx.stroke();
+      } else if (aura === 'sun_pulse') {
+        // XIX - 太阳：金色柔和全屏脉冲光晕
+        const wave = (now % 1100) / 1100;
+        ctx.globalAlpha = Math.max(0.06, 0.34 * (1 - wave));
+        ctx.fillStyle = '#fef08a';
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * (1.2 + wave * 2.4), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = Math.max(0.08, 0.7 * (1 - wave));
+        ctx.strokeStyle = '#facc15';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * (1.3 + wave * 2.8), 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (aura === 'purple_repel') {
+        // I - 魔术师？：紫色反重力磁极排斥光环（6s）
+        const wave = (now % 900) / 900;
+        ctx.globalAlpha = 0.22 * pulse;
+        ctx.fillStyle = '#7e22ce';
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.24, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = Math.max(0.15, 0.75 * (1 - wave));
+        ctx.strokeStyle = '#c084fc';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * (1.15 + wave * 0.65), 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (aura === 'pink_gentle') {
+        // III - 女皇？：温和粉红光环（6s）
+        ctx.globalAlpha = 0.24 * pulse;
+        ctx.fillStyle = '#f9a8d4';
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.16, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 0.62 * pulse;
+        ctx.strokeStyle = '#fbcfe8';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.28, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (aura === 'golden_shimmer') {
+        // VIII - 正义？：金色闪烁光环
+        const twinkle = 0.55 + 0.45 * Math.sin(now * 0.02);
+        ctx.globalAlpha = 0.24 * twinkle;
+        ctx.fillStyle = '#facc15';
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.15, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 0.8 * twinkle;
+        ctx.strokeStyle = '#fef08a';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.28, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (aura === 'dark_lightning') {
+        // XV - 恶魔？：暗紫红闪电环绕
+        ctx.globalAlpha = 0.26 * pulse;
+        ctx.fillStyle = '#581c87';
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.16, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 0.86;
+        ctx.strokeStyle = '#f87171';
+        ctx.lineWidth = 2;
+        for (let b = 0; b < 4; b += 1) {
+          const baseAng = now * 0.006 + (b * Math.PI) / 2;
+          ctx.beginPath();
+          ctx.moveTo(cx + Math.cos(baseAng) * r * 0.9, cy + Math.sin(baseAng) * r * 0.9);
+          ctx.lineTo(cx + Math.cos(baseAng + 0.25) * r * 1.38, cy + Math.sin(baseAng + 0.25) * r * 1.38);
+          ctx.lineTo(cx + Math.cos(baseAng + 0.5) * r * 1.08, cy + Math.sin(baseAng + 0.5) * r * 1.08);
+          ctx.stroke();
+        }
+      } else if (aura === 'toxic_gas') {
+        ctx.globalAlpha = 0.3 * pulse;
+        ctx.fillStyle = '#4ade80';
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.2, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (aura === 'bad_trip' || aura === 'goofy_face') {
+        ctx.globalAlpha = 0.26 * pulse;
+        ctx.fillStyle = aura === 'bad_trip' ? '#a855f7' : '#f472b6';
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.14, 0, Math.PI * 2);
+        ctx.fill();
       } else if (aura === 'pretty_fly') {
         const orbitR = r * 1.28;
-        const baseAng = Date.now() * 0.005;
+        const baseAng = now * 0.005;
         for (let k = 0; k < 2; k += 1) {
           const ang = baseAng + k * Math.PI;
           const fx = Math.round(cx + Math.cos(ang) * orbitR);
@@ -2641,32 +2787,16 @@
       } else if (aura === 'pink_charm' || aura === 'lemon_glow' || aura === 'rainbow_sunshine') {
         const fill =
           aura === 'pink_charm' ? '#f472b6' : aura === 'lemon_glow' ? '#fde047' : '#38bdf8';
-        const stroke =
-          aura === 'pink_charm' ? '#fbcfe8' : aura === 'lemon_glow' ? '#fef9c3' : '#facc15';
-        ctx.globalAlpha = 0.3 * pulse;
+        ctx.globalAlpha = 0.26 * pulse;
         ctx.fillStyle = fill;
         ctx.beginPath();
-        ctx.arc(cx, cy, r * 1.2, 0, Math.PI * 2);
+        ctx.arc(cx, cy, r * 1.16, 0, Math.PI * 2);
         ctx.fill();
-        ctx.globalAlpha = 0.72 * pulse;
-        ctx.strokeStyle = stroke;
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(cx, cy, r * 1.32, 0, Math.PI * 2);
-        ctx.stroke();
       } else if (aura === 'retro_pixel') {
         ctx.globalAlpha = 0.4 * pulse;
         ctx.strokeStyle = '#38bdf8';
         ctx.lineWidth = 2;
         ctx.strokeRect(Math.round(cx - r), Math.round(cy - r), Math.round(r * 2), Math.round(r * 2));
-      }
-      if (pet.tempFrozen) {
-        ctx.globalAlpha = 0.45;
-        ctx.strokeStyle = '#93c5fd';
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.arc(cx, cy, r * 1.06, 0, Math.PI * 2);
-        ctx.stroke();
       }
       ctx.restore();
     }
@@ -2705,25 +2835,46 @@
           const spriteScale =
             Number.isFinite(f.spriteScale) && f.spriteScale > 0 ? f.spriteScale : 1;
 
+          const tempAlpha =
+            Number.isFinite(pet.tempAlpha) && pet.tempAlpha > 0 && pet.tempAlpha < 1 ? pet.tempAlpha : 1;
+          const tempScaleXMult =
+            Number.isFinite(pet.tempScaleXMultiplier) && pet.tempScaleXMultiplier > 0
+              ? pet.tempScaleXMultiplier
+              : 1;
+          const tempScaleYMult =
+            Number.isFinite(pet.tempScaleYMultiplier) && pet.tempScaleYMultiplier > 0
+              ? pet.tempScaleYMultiplier
+              : 1;
+          const tempFlipY = Boolean(pet.tempFlipY);
+          const tempSpinRad = Number.isFinite(pet.tempSpinRotationRad) ? pet.tempSpinRotationRad : 0;
+          const shakeIntensity =
+            Number.isFinite(pet.tempShakeIntensity) && pet.tempShakeIntensity > 0 ? pet.tempShakeIntensity : 0;
+          const nowMs = Date.now();
+          const shakeDx = shakeIntensity > 0 ? Math.round(Math.sin(nowMs * 0.09) * shakeIntensity) : 0;
+          const shakeDy = shakeIntensity > 0 ? Math.round(Math.cos(nowMs * 0.11) * shakeIntensity * 0.5) : 0;
+
           ctx.save();
           ctx.imageSmoothingEnabled = false;
-          if (pet.tempAura === 'ghost') {
-            ctx.globalAlpha *= 0.62;
+          if (tempAlpha < 1) {
+            ctx.globalAlpha *= tempAlpha;
           }
-          if (typeof ctx.filter === 'string') {
-            if (pet.tempFilter === 'retro_pixel') {
-              ctx.filter = 'contrast(1.35) saturate(1.4)';
-            } else if (pet.tempAura === 'stone') {
-              ctx.filter = 'grayscale(90%) contrast(1.1)';
-            } else if (pet.tempAura === 'dark_eclipse') {
-              ctx.filter = 'invert(0.86) hue-rotate(180deg)';
-            } else if (pet.tempAura === 'devil' || pet.tempAura === 'dark_lightning') {
-              ctx.filter = 'saturate(1.45) brightness(0.95)';
+          if (typeof ctx.filter === 'string' && pet.tempFilter && PET_TEMP_FILTER_MAP[pet.tempFilter]) {
+            ctx.filter = PET_TEMP_FILTER_MAP[pet.tempFilter];
+          }
+          const wobbleOffsetX = pet.tempWobble ? Math.round(Math.sin(nowMs * 0.02) * 4) : 0;
+          const wobbleRotRad = pet.tempWobble ? Math.sin(nowMs * 0.014) * 0.14 : 0;
+          ctx.translate(snappedGx + wobbleOffsetX + shakeDx, snappedGy + shakeDy);
+          if (tempFlipY || tempSpinRad !== 0) {
+            const centerOffsetY = -28 * scale;
+            ctx.translate(0, centerOffsetY);
+            if (tempSpinRad !== 0) {
+              ctx.rotate(tempSpinRad);
             }
+            if (tempFlipY) {
+              ctx.scale(1, -1);
+            }
+            ctx.translate(0, -centerOffsetY);
           }
-          const wobbleOffsetX = pet.tempWobble ? Math.round(Math.sin(Date.now() * 0.02) * 4) : 0;
-          const wobbleRotRad = pet.tempWobble ? Math.sin(Date.now() * 0.014) * 0.14 : 0;
-          ctx.translate(snappedGx + wobbleOffsetX, snappedGy);
           if (wobbleRotRad !== 0) {
             ctx.rotate(wobbleRotRad);
           }
@@ -2736,8 +2887,8 @@
             ctx.rotate((f.rotation * Math.PI) / 180);
           }
           ctx.scale(
-            (f.xScale / 100) * scale * spriteScale * pressScaleX,
-            (f.yScale / 100) * scale * spriteScale * pressScaleY
+            (f.xScale / 100) * scale * spriteScale * pressScaleX * tempScaleXMult,
+            (f.yScale / 100) * scale * spriteScale * pressScaleY * tempScaleYMult
           );
           if (Number.isFinite(f.alphaTint) && f.alphaTint < 255) {
             ctx.globalAlpha *= Math.max(0, f.alphaTint / 255);
@@ -2762,12 +2913,22 @@
         const rows = PLACEHOLDER_GRID.length;
         const originX = Math.round(pet.x - (cols * pixelSize) / 2);
         const originY = Math.round(pet.y - extraLift - (rows * pixelSize) / 2);
-        const hasPressScale = pressScaleX !== 1 || pressScaleY !== 1;
+        const tempScaleXMult =
+          Number.isFinite(pet.tempScaleXMultiplier) && pet.tempScaleXMultiplier > 0
+            ? pet.tempScaleXMultiplier
+            : 1;
+        const tempScaleYMult =
+          Number.isFinite(pet.tempScaleYMultiplier) && pet.tempScaleYMultiplier > 0
+            ? pet.tempScaleYMultiplier
+            : 1;
+        const effSx = pressScaleX * tempScaleXMult;
+        const effSy = pressScaleY * tempScaleYMult;
+        const hasPressScale = effSx !== 1 || effSy !== 1;
 
         if (hasPressScale) {
           ctx.save();
           ctx.translate(pet.x, pet.y - extraLift);
-          ctx.scale(pressScaleX, pressScaleY);
+          ctx.scale(effSx, effSy);
           ctx.translate(-pet.x, -(pet.y - extraLift));
         }
         for (let r = 0; r < rows; r += 1) {
@@ -3072,8 +3233,18 @@
         const layout = computeItemUnlockBannerLayout(reminderHint, bmfont);
         const rect = computeReminderHintRect(pet, layout.boxW, layout.boxH, viewport, workArea);
         const minY = workArea && Number.isFinite(workArea.y) ? workArea.y + 8 : 8;
+        const maxY =
+          workArea && Number.isFinite(workArea.y) && Number.isFinite(workArea.height)
+            ? workArea.y + workArea.height - layout.boxH - 8
+            : (viewport && Number.isFinite(viewport.height) ? viewport.height : 720) - layout.boxH - 8;
         const x = rect.x;
-        const y = Math.max(minY, Math.round(rect.y - extraLiftY));
+        let y = Math.round(rect.y - extraLiftY);
+        // 若糖梅在屏幕最顶边导致向上抬升触顶，与主翻牌横幅错开至其正下方，杜绝重叠
+        if (extraLiftY > 0 && y < minY) {
+          y = Math.min(maxY, Math.round(rect.y + 52 + 6));
+        } else {
+          y = Math.max(minY, y);
+        }
         const iconMeta = reminderHint.itemIcon;
         const atlasImg = assets && isDrawableImage(assets.itemsAtlasImage) ? assets.itemsAtlasImage : null;
         const canDrawAtlas = Boolean(
@@ -3262,6 +3433,9 @@
       if (frame.pet) {
         this._drawPetShadow(frame.pet, assets);
       }
+      if (frame.fx && frame.fx.cardShockwaves) {
+        this._drawCardShockwaves(frame.fx.cardShockwaves, petScale);
+      }
 
       // 3. 泪弹本体、落地/撞边水花与像素烟雾
       if (frame.fx && typeof frame.fx === 'object') {
@@ -3354,6 +3528,9 @@
   return {
     Renderer,
     PLACEHOLDER_GRID,
+    PICKUP_HOVER_LIFT_Y,
+    PICKUP_HOVER_SCALE,
+    PET_TEMP_FILTER_MAP,
     computeParchmentRect,
     computeReminderHintRect,
     resolveCardBannerNewBadgeText,
