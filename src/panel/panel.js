@@ -3510,7 +3510,20 @@
     }
 
     function getPillEffectsList() {
-      return pocketCatalog && Array.isArray(pocketCatalog.pill_effects) ? pocketCatalog.pill_effects : [];
+      const raw = pocketCatalog && Array.isArray(pocketCatalog.pill_effects) ? pocketCatalog.pill_effects : [];
+      const pillEffectsHelper = ns.pillEffects || null;
+      if (!pillEffectsHelper || typeof pillEffectsHelper.getPillEffect !== 'function') {
+        return raw;
+      }
+      return raw.map((eff) => {
+        if (!eff) return eff;
+        const meta = pillEffectsHelper.getPillEffect(Number(eff.id));
+        if (!meta) return eff;
+        return Object.assign({}, eff, {
+          polarity: meta.polarity || eff.polarity || 'neutral',
+          feedbackText: meta.feedbackText || eff.description_zh || '',
+        });
+      });
     }
 
     function getPillEffectPageData() {
@@ -3539,8 +3552,8 @@
             : -1;
         const slot = activeIdx >= 0 ? slots[activeIdx] : null;
         if (!slot) {
-          const title = `药丸外形 ${pCodex.collected_pill_color_ids.length}/15`;
-          const desc1 = '点击格子查看药丸配色外形';
+          const title = `已收集 ${pCodex.collected_pill_color_ids.length} / 15`;
+          const desc1 = '点击格子查看 15 种药丸外形';
           pillCodexDetailTexts = { title, desc1, desc2: '' };
           paintBmText(bmPillsDetailTitle, title, {
             scale: 0.54,
@@ -3558,24 +3571,34 @@
           });
           return;
         }
-        const collected = pCodex.collected_pill_color_ids.includes(Number(slot.color_id));
-        const title = collected
-          ? `#${slot.color_id} ${slot.name_zh}`
-          : slot.reserved
-          ? `#${slot.color_id} ${slot.name_zh} · 未解锁`
-          : `#${slot.color_id} 未收集`;
-        pillCodexDetailTexts = { title, desc1: '', desc2: '' };
+        const cid = Number(slot.color_id);
+        const collected = pCodex.collected_pill_color_ids.includes(cid);
+        const title = collected ? `#${cid} ${slot.name_zh}` : `#${cid} ???`;
+        const desc1 = collected
+          ? cid === 14
+            ? '金药丸 · 吞服自动连发 3–5 个随机效果'
+            : cid === 15
+            ? '大药丸 · 数值 2× 与强化音效演出'
+            : '常规药丸外形 · 已收集'
+          : '未收集 · 吞服对应外形药丸解锁';
+        pillCodexDetailTexts = { title, desc1, desc2: '' };
         paintBmText(bmPillsDetailTitle, title, {
           scale: 0.54,
           color: collected ? PANEL_INK.primary : PANEL_INK.mutedOff,
           jitter: 'handwritten',
-          seed: `pill-app-t:${slot.color_id}:${collected}`,
+          seed: `pill-app-t:${cid}:${collected}`,
+          padY: 1,
+        });
+        paintBmText(bmPillsDetailDesc1, desc1, {
+          scale: 0.42,
+          color: collected ? PANEL_INK.secondary : PANEL_INK.mutedOff,
+          jitter: 'subtle',
+          seed: `pill-app-d1:${cid}:${collected}`,
           padY: 1,
         });
         return;
       }
 
-      // 药丸「效果」详情区铁律：仅展示编号与原版官中标题，严禁额外自写中文说明
       const pageInfo = getPillEffectPageData();
       const pageItems = pageInfo.items;
       const activeIdx =
@@ -3587,8 +3610,9 @@
       const eff = activeIdx >= 0 ? pageItems[activeIdx] : null;
 
       if (!eff) {
-        const title = `药丸效果 ${pCodex.collected_pill_effect_ids.length}/50`;
-        pillCodexDetailTexts = { title, desc1: '', desc2: '' };
+        const title = `已收集 ${pCodex.collected_pill_effect_ids.length} / 50`;
+        const desc1 = '绿[正] 红[负] 黄[中] · 点击查看效果';
+        pillCodexDetailTexts = { title, desc1, desc2: '' };
         paintBmText(bmPillsDetailTitle, title, {
           scale: 0.54,
           color: PANEL_INK.primary,
@@ -3596,17 +3620,45 @@
           seed: `pill-eff-empty:${title}`,
           padY: 1,
         });
+        paintBmText(bmPillsDetailDesc1, desc1, {
+          scale: 0.42,
+          color: PANEL_INK.secondary,
+          jitter: 'subtle',
+          seed: 'pill-eff-empty-d1',
+          padY: 1,
+        });
         return;
       }
 
       const collected = pCodex.collected_pill_effect_ids.includes(Number(eff.id));
-      const title = collected ? `#${eff.order || eff.id + 1} ${eff.name_zh || eff.name_en}` : `#${eff.order || eff.id + 1} 未收集`;
-      pillCodexDetailTexts = { title, desc1: '', desc2: '' };
+      const polLabel =
+        basementUi && typeof basementUi.formatPillPolarityLabel === 'function'
+          ? basementUi.formatPillPolarityLabel(eff.polarity)
+          : eff.polarity === 'positive'
+          ? '正'
+          : eff.polarity === 'negative'
+          ? '负'
+          : '中';
+      const orderNum = eff.order || eff.id + 1;
+      const title = collected
+        ? `#${orderNum} ${eff.name_zh || eff.name_en} [${polLabel}]`
+        : `#${orderNum} ??? [${polLabel}]`;
+      const desc1 = collected
+        ? eff.feedbackText || eff.description_zh || '已收集效果'
+        : '未收集 · 吞服对应药丸解锁';
+      pillCodexDetailTexts = { title, desc1, desc2: '' };
       paintBmText(bmPillsDetailTitle, title, {
         scale: 0.54,
         color: collected ? PANEL_INK.primary : PANEL_INK.mutedOff,
         jitter: 'handwritten',
         seed: `pill-eff-t:${eff.id}:${collected}`,
+        padY: 1,
+      });
+      paintBmText(bmPillsDetailDesc1, desc1, {
+        scale: 0.42,
+        color: collected ? PANEL_INK.secondary : PANEL_INK.mutedOff,
+        jitter: 'subtle',
+        seed: `pill-eff-d1:${eff.id}:${collected}`,
         padY: 1,
       });
     }
@@ -3634,10 +3686,10 @@
 
       if (bmPillsCodexCount) {
         const countStr = isAppearance
-          ? `${pCodex.collected_pill_color_ids.length}/15`
-          : `${pCodex.collected_pill_effect_ids.length}/50`;
+          ? `已收集 ${pCodex.collected_pill_color_ids.length} / 15`
+          : `已收集 ${pCodex.collected_pill_effect_ids.length} / 50`;
         paintBmText(bmPillsCodexCount, countStr, {
-          scale: 0.48,
+          scale: 0.44,
           color: PANEL_INK.secondary,
           jitter: 'subtle',
           seed: `pill-cnt:${pillCodexMode}:${countStr}`,

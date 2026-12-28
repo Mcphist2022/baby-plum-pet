@@ -40,6 +40,9 @@
 
   const GOLD_PILL_WEIGHT = 0.05;
   const HORSE_PILL_WEIGHT = 0.08;
+  const GOLD_PILL_BURST_MIN_COUNT = 3;
+  const GOLD_PILL_BURST_MAX_COUNT = 5;
+  const GOLD_PILL_BURST_INTERVAL_MS = 850;
   const GOLD_PILL_SURVIVE_RATE = 0.8;
   const GOLD_PILL_MAX_USES = 10;
 
@@ -1021,9 +1024,239 @@
   }
 
   /**
-   * 统药丸吞服结算纯函数（同时支持 1..13 常规药丸、14 金药丸与 15 大药丸）。
+   * 生成金药丸（#14）或批量药丸连发（如 Batch 5 的 XIV-节制？）的不重复随机效果队列：
+   *   - 默认随机生成 3..5 个互不重复的药丸效果（id ∈ [0, 49]），单轮间隔默认 850ms；
+   *   - 队列每一项均携带 fromPill: true、stepNumber / totalSteps / progressLabel（如 "(1/4)"）与 delayMs。
+   * @param {{ colorId?: number, count?: number | null, minCount?: number, maxCount?: number, intervalMs?: number, random?: () => number, effectIds?: number[] | null }} [options]
+   */
+  function buildGoldPillBurstQueue(options = {}) {
+    const opts = options && typeof options === 'object' ? options : {};
+    const rand = typeof opts.random === 'function' ? opts.random : Math.random;
+    const colorId =
+      Number.isSafeInteger(Number(opts.colorId)) && Number(opts.colorId) >= 1 && Number(opts.colorId) <= TOTAL_PILL_COLOR_COUNT
+        ? Number(opts.colorId)
+        : GOLD_PILL_COLOR_ID;
+    const isGold = colorId === GOLD_PILL_COLOR_ID;
+    const isHorse = colorId === HORSE_PILL_COLOR_ID;
+    const minCount =
+      Number.isSafeInteger(Number(opts.minCount)) && Number(opts.minCount) >= 1
+        ? Math.min(TOTAL_PILL_EFFECT_COUNT, Number(opts.minCount))
+        : GOLD_PILL_BURST_MIN_COUNT;
+    const maxCount =
+      Number.isSafeInteger(Number(opts.maxCount)) && Number(opts.maxCount) >= minCount
+        ? Math.min(TOTAL_PILL_EFFECT_COUNT, Number(opts.maxCount))
+        : Math.max(minCount, GOLD_PILL_BURST_MAX_COUNT);
+    const intervalMs =
+      typeof opts.intervalMs === 'number' && Number.isFinite(opts.intervalMs) && opts.intervalMs >= 0
+        ? Math.round(opts.intervalMs)
+        : GOLD_PILL_BURST_INTERVAL_MS;
+
+    let chosenIds = [];
+    if (Array.isArray(opts.effectIds) && opts.effectIds.length > 0) {
+      const seen = new Set();
+      for (let i = 0; i < opts.effectIds.length; i += 1) {
+        const eid = Number(opts.effectIds[i]);
+        if (!Number.isSafeInteger(eid) || eid < PILL_EFFECT_MIN_ID || eid > PILL_EFFECT_MAX_ID) continue;
+        if (seen.has(eid)) continue;
+        seen.add(eid);
+        chosenIds.push(eid);
+      }
+    }
+
+    if (chosenIds.length === 0) {
+      let targetCount;
+      if (Number.isSafeInteger(Number(opts.count)) && Number(opts.count) >= 1) {
+        targetCount = Math.min(TOTAL_PILL_EFFECT_COUNT, Number(opts.count));
+      } else {
+        const span = maxCount - minCount + 1;
+        targetCount = minCount + Math.min(span - 1, Math.floor(clamp01(rand()) * span));
+      }
+
+      // 无放回采样，确保单轮连发内各效果 100% 不重复
+      const pool = ALL_PILL_EFFECT_IDS.slice();
+      for (let i = 0; i < targetCount && pool.length > 0; i += 1) {
+        const pickIdx = Math.min(pool.length - 1, Math.floor(clamp01(rand()) * pool.length));
+        chosenIds.push(pool[pickIdx]);
+        pool.splice(pickIdx, 1);
+      }
+    }
+
+    const totalSteps = chosenIds.length;
+    const queue = chosenIds.map((effectId, idx) => {
+      const baseEffect = getPillEffect(effectId);
+      const finalEffect = isHorse ? applyHorsePillEnhancement(baseEffect) : baseEffect;
+      const stepNumber = idx + 1;
+      return Object.freeze({
+        ok: true,
+        stepIndex: idx,
+        stepNumber,
+        totalSteps,
+        progressLabel: `(${stepNumber}/${totalSteps})`,
+        delayMs: idx * intervalMs,
+        colorId,
+        effectId,
+        collectColorId: colorId,
+        collectEffectId: effectId,
+        isGold,
+        isHorse,
+        fromPill: true,
+        polarity: finalEffect.polarity,
+        name_en: finalEffect.name_en,
+        name_zh: finalEffect.name_zh,
+        sfx: finalEffect.sfx,
+        reward: finalEffect.reward,
+        action: finalEffect.action,
+        aura: finalEffect.aura,
+        auraDurationMs: finalEffect.auraDurationMs,
+        auraIntensity: isHorse ? finalEffect.auraIntensity : 1.0,
+        visualScaleBoost: isHorse ? finalEffect.visualScaleBoost : 1.0,
+        particlePreset: finalEffect.particlePreset,
+        feedbackText: finalEffect.feedbackText,
+        consumed: true,
+      });
+    });
+
+    return {
+      ok: queue.length > 0,
+      colorId,
+      count: queue.length,
+      intervalMs,
+      fromPill: true,
+      queue,
+    };
+  }
+
+  /**
+   * 可复用的药丸自动连发队列调度器（金药丸 #14 与后续 Batch 5 XIV-节制？共用）：
+   *   - 第 1 个效果立即触发，其余按 intervalMs（默认 850ms）依次触发；
+   *   - 新一轮 start() 或 cancel()/destroy() 自动清理全部未触发定时器，杜绝定时器泄漏与交错乱序。
+   */
+  class PillBurstRunner {
+    constructor(options = {}) {
+      this._setTimeout =
+        typeof options.setTimeoutFn === 'function'
+          ? options.setTimeoutFn
+          : (fn, ms) => setTimeout(fn, ms);
+      this._clearTimeout =
+        typeof options.clearTimeoutFn === 'function'
+          ? options.clearTimeoutFn
+          : (id) => clearTimeout(id);
+      this._defaultIntervalMs =
+        typeof options.defaultIntervalMs === 'number' && Number.isFinite(options.defaultIntervalMs) && options.defaultIntervalMs >= 0
+          ? Math.round(options.defaultIntervalMs)
+          : GOLD_PILL_BURST_INTERVAL_MS;
+      this._runToken = 0;
+      this._timers = new Set();
+      this._active = false;
+      this._totalSteps = 0;
+      this._completedSteps = 0;
+    }
+
+    start(queue, onStep, options = {}) {
+      this.cancel();
+      if (!Array.isArray(queue) || queue.length === 0 || typeof onStep !== 'function') {
+        return { started: false, count: 0 };
+      }
+
+      const opts = options && typeof options === 'object' ? options : {};
+      const intervalMs =
+        typeof opts.intervalMs === 'number' && Number.isFinite(opts.intervalMs) && opts.intervalMs >= 0
+          ? Math.round(opts.intervalMs)
+          : this._defaultIntervalMs;
+      const onComplete = typeof opts.onComplete === 'function' ? opts.onComplete : null;
+
+      this._runToken += 1;
+      const token = this._runToken;
+      this._active = true;
+      this._totalSteps = queue.length;
+      this._completedSteps = 0;
+
+      const fireStep = (idx) => {
+        if (token !== this._runToken) return;
+        const item = queue[idx];
+        this._completedSteps = idx + 1;
+        try {
+          onStep(item, idx, queue.length);
+        } catch (_err) {
+          /* 隔离单步异常，不影响后续清理 */
+        }
+        if (token === this._runToken && this._completedSteps >= queue.length) {
+          this._active = false;
+          this._timers.clear();
+          if (onComplete) {
+            try {
+              onComplete({ count: queue.length });
+            } catch (_err) {
+              /* 忽略收尾异常 */
+            }
+          }
+        }
+      };
+
+      // 第 1 个效果立刻触发
+      fireStep(0);
+
+      // 其余效果按固定间隔依次排程
+      for (let i = 1; i < queue.length; i += 1) {
+        if (token !== this._runToken) break;
+        const item = queue[i];
+        const delayMs =
+          item && typeof item.delayMs === 'number' && Number.isFinite(item.delayMs) && item.delayMs >= 0
+            ? item.delayMs
+            : i * intervalMs;
+        const handle = this._setTimeout(() => {
+          this._timers.delete(handle);
+          fireStep(i);
+        }, delayMs);
+        this._timers.add(handle);
+      }
+
+      return { started: true, count: queue.length, intervalMs };
+    }
+
+    cancel() {
+      const cancelled = this._timers.size;
+      this._runToken += 1;
+      for (const handle of this._timers) {
+        try {
+          this._clearTimeout(handle);
+        } catch (_err) {
+          /* 静默忽略 */
+        }
+      }
+      this._timers.clear();
+      this._active = false;
+      this._totalSteps = 0;
+      this._completedSteps = 0;
+      return cancelled;
+    }
+
+    destroy() {
+      return this.cancel();
+    }
+
+    isActive() {
+      return this._active;
+    }
+
+    getPendingCount() {
+      return this._timers.size;
+    }
+
+    getState() {
+      return {
+        active: this._active,
+        totalSteps: this._totalSteps,
+        completedSteps: this._completedSteps,
+        pendingTimers: this._timers.size,
+      };
+    }
+  }
+
+  /**
+   * 统一药丸吞服结算纯函数（同时支持 1..13 常规药丸、14 金药丸一键 3–5 效果连发与 15 大药丸强化）。
    * 满币/满状态时始终可吞服并返回合法点亮图鉴 ID，绝不阻断。
-   * @param {{ colorId: number, effectId?: number | null, usesSoFar?: number, random?: () => number, surviveRate?: number, maxUses?: number }} input
+   * @param {{ colorId: number, effectId?: number | null, burstCount?: number | null, burstEffectIds?: number[] | null, burstIntervalMs?: number, minCount?: number, maxCount?: number, random?: () => number }} input
    */
   function resolvePillConsumption(input) {
     if (!input || typeof input !== 'object') return null;
@@ -1035,6 +1268,51 @@
     const rand = typeof input.random === 'function' ? input.random : Math.random;
     const isGold = colorId === GOLD_PILL_COLOR_ID;
     const isHorse = colorId === HORSE_PILL_COLOR_ID;
+
+    if (isGold) {
+      const explicitIds =
+        Array.isArray(input.burstEffectIds) && input.burstEffectIds.length > 0
+          ? input.burstEffectIds
+          : null;
+      const burst = buildGoldPillBurstQueue({
+        colorId: GOLD_PILL_COLOR_ID,
+        count: input.burstCount,
+        minCount: input.minCount,
+        maxCount: input.maxCount,
+        intervalMs: input.burstIntervalMs,
+        random: rand,
+        effectIds: explicitIds,
+      });
+      if (!burst.ok || burst.queue.length === 0) return null;
+      const first = burst.queue[0];
+      return {
+        ok: true,
+        colorId: GOLD_PILL_COLOR_ID,
+        effectId: first.effectId,
+        collectColorId: GOLD_PILL_COLOR_ID,
+        collectEffectId: first.effectId,
+        isGold: true,
+        isHorse: false,
+        fromPill: true,
+        polarity: first.polarity,
+        name_en: first.name_en,
+        name_zh: first.name_zh,
+        sfx: first.sfx,
+        reward: first.reward,
+        action: first.action,
+        aura: first.aura,
+        auraDurationMs: first.auraDurationMs,
+        auraIntensity: 1.0,
+        visualScaleBoost: 1.0,
+        particlePreset: first.particlePreset,
+        feedbackText: first.feedbackText,
+        burstQueue: burst.queue,
+        burstCount: burst.count,
+        burstIntervalMs: burst.intervalMs,
+        goldSurvival: null,
+        consumed: true,
+      };
+    }
 
     let resolvedEffectId;
     if (
@@ -1053,14 +1331,6 @@
     if (!baseEffect) return null;
 
     const finalEffect = isHorse ? applyHorsePillEnhancement(baseEffect) : baseEffect;
-    const goldSurvival = isGold
-      ? evaluateGoldPillSwallow({
-          usesSoFar: input.usesSoFar,
-          random: rand,
-          surviveRate: input.surviveRate,
-          maxUses: input.maxUses,
-        })
-      : null;
 
     return {
       ok: true,
@@ -1068,7 +1338,7 @@
       effectId: resolvedEffectId,
       collectColorId: colorId,
       collectEffectId: resolvedEffectId,
-      isGold,
+      isGold: false,
       isHorse,
       fromPill: true,
       polarity: finalEffect.polarity,
@@ -1083,8 +1353,11 @@
       visualScaleBoost: isHorse ? finalEffect.visualScaleBoost : 1.0,
       particlePreset: finalEffect.particlePreset,
       feedbackText: finalEffect.feedbackText,
-      goldSurvival,
-      consumed: isGold ? goldSurvival.consumed : true,
+      burstQueue: null,
+      burstCount: 1,
+      burstIntervalMs: GOLD_PILL_BURST_INTERVAL_MS,
+      goldSurvival: null,
+      consumed: true,
     };
   }
 
@@ -1260,6 +1533,9 @@
     TOTAL_PILL_COLOR_COUNT,
     GOLD_PILL_WEIGHT,
     HORSE_PILL_WEIGHT,
+    GOLD_PILL_BURST_MIN_COUNT,
+    GOLD_PILL_BURST_MAX_COUNT,
+    GOLD_PILL_BURST_INTERVAL_MS,
     GOLD_PILL_SURVIVE_RATE,
     GOLD_PILL_MAX_USES,
     ALL_PILL_EFFECT_IDS,
@@ -1268,8 +1544,10 @@
     drawPillAppearance,
     drawPillEffectId,
     evaluateGoldPillSwallow,
+    buildGoldPillBurstQueue,
     applyHorsePillEnhancement,
     resolvePillConsumption,
+    PillBurstRunner,
     PillTempEffectController,
   };
 });

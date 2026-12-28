@@ -237,9 +237,9 @@ test('Batch2-4: 统一掉落判定引擎（Batch 3 升级为全局单掉落互�
   assert.ok(Math.abs(v102Drops.computeDropRate('mega_troll_bomb', 0) - 0.10) < 1e-9);
   assert.ok(Math.abs(v102Drops.computeDropRate('mega_troll_bomb', 10) - 0.10) < 1e-9);
 
-  // Batch 3 卡牌开启、Batch 4 药丸仍占位未启用
+  // Batch 3 卡牌开启、Batch 4B 药丸正式开启
   assert.equal(v102Drops.DEFAULT_DROP_TABLE.card.enabled, true);
-  assert.equal(v102Drops.DEFAULT_DROP_TABLE.pill.enabled, false);
+  assert.equal(v102Drops.DEFAULT_DROP_TABLE.pill.enabled, true);
 
   const fullAssets = { golden_penny: true, lucky_penny: true, mega_troll_bomb: true, card: true };
 
@@ -732,7 +732,9 @@ test('Batch2.5-3: F6/F7/F8 + Shift+F6/F7/F8 + Alt+F8 隔离调试热键绑定、
       { accelerator: 'F7', kind: 'lucky_penny' },
       { accelerator: 'F8', kind: 'mega_troll_bomb' },
       { accelerator: 'Shift+F6', kind: 'tarot_card_upright' },
-      { accelerator: 'Shift+F7', kind: 'tarot_card_reverse' },
+      { accelerator: 'Alt+F6', kind: 'tarot_card_reverse' },
+      { accelerator: 'Shift+F7', kind: 'pill_random' },
+      { accelerator: 'Alt+F7', kind: 'pill_cycle' },
       { accelerator: 'Shift+F8', kind: 'reminder_hourly' },
       { accelerator: 'Alt+F8', kind: 'reminder_sedentary' },
     ]

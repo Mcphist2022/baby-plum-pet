@@ -58,8 +58,8 @@ function httpRequestJson(port, reqPath, method = 'GET') {
 }
 
 test('Batch4A-1: 50 种药丸效果全覆盖（0..49）、安全可复原、无二次掉落套娃且自然掉落暂关闭', () => {
-  // 1. v102_drops.js 本批次仍保持药丸自然掉落关闭
-  assert.equal(v102Drops.DEFAULT_DROP_TABLE.pill.enabled, false);
+  // 1. v102_drops.js 药丸自然掉落已在 Batch 4B 开启
+  assert.equal(v102Drops.DEFAULT_DROP_TABLE.pill.enabled, true);
 
   // 2. 全部 50 种效果（0..49）齐全，强制极性、无负向扣款/扣属性、全部带 fromPill: true
   assert.equal(pillEffects.ALL_PILL_EFFECT_IDS.length, 50);
@@ -145,26 +145,37 @@ test('Batch4A-2: 金药丸（#14）80% 留场概率、单颗硬上限 10 次与�
   assert.equal(gone.capped, false);
   assert.equal(gone.usesAfter, 3);
 
-  // 2. 金药丸单颗硬上限 10 次防死循环（即便随机数恒为 0）
-  let uses = 0;
-  let lastRes = null;
-  while (uses < 20) {
-    lastRes = pillEffects.resolvePillConsumption({
-      colorId: 14,
-      usesSoFar: uses,
-      random: () => 0.0,
+  // 2. 金药丸（#14）精修契约：点击 1 次即吞服消失（consumed: true），生成 3–5 个不重复随机效果连发队列（间隔 850ms）
+  const seenCounts = new Set();
+  for (const r of [0.0, 0.5, 0.99]) {
+    let idx = 0;
+    const seqRand = () => {
+      idx += 1;
+      return idx === 1 ? r : ((idx * 0.173) % 1);
+    };
+    const goldRes = pillEffects.resolvePillConsumption({ colorId: 14, random: seqRand });
+    assert.equal(goldRes.ok, true);
+    assert.equal(goldRes.isGold, true);
+    assert.equal(goldRes.consumed, true, 'gold pill must be consumed immediately on single swallow');
+    assert.equal(goldRes.collectColorId, 14);
+    assert.equal(goldRes.fromPill, true);
+    assert.equal(goldRes.burstIntervalMs, pillEffects.GOLD_PILL_BURST_INTERVAL_MS);
+    assert.ok(goldRes.burstCount >= 3 && goldRes.burstCount <= 5);
+    assert.equal(goldRes.burstQueue.length, goldRes.burstCount);
+    seenCounts.add(goldRes.burstCount);
+
+    const uniqueIds = new Set(goldRes.burstQueue.map((item) => item.effectId));
+    assert.equal(uniqueIds.size, goldRes.burstCount, 'gold pill burst queue must contain unique effect IDs');
+    goldRes.burstQueue.forEach((step, i) => {
+      assert.equal(step.fromPill, true);
+      assert.equal(step.collectColorId, 14);
+      assert.equal(step.stepNumber, i + 1);
+      assert.equal(step.totalSteps, goldRes.burstCount);
+      assert.equal(step.progressLabel, `(${i + 1}/${goldRes.burstCount})`);
+      assert.equal(step.delayMs, i * 850);
     });
-    assert.equal(lastRes.ok, true);
-    assert.equal(lastRes.isGold, true);
-    assert.equal(lastRes.collectColorId, 14);
-    assert.ok(lastRes.collectEffectId >= 0 && lastRes.collectEffectId <= 49);
-    assert.equal(lastRes.fromPill, true);
-    uses = lastRes.goldSurvival.usesAfter;
-    if (lastRes.consumed) break;
   }
-  assert.equal(uses, 10, 'gold pill must stop at hard cap 10');
-  assert.equal(lastRes.goldSurvival.capped, true);
-  assert.equal(lastRes.goldSurvival.survives, false);
+  assert.deepEqual([...seenCounts].sort((a, b) => a - b), [3, 4, 5], 'gold pill burst count should span 3..5');
 
   // 3. 大药丸（#15）数值类 2×、视觉更夸张、音效切换 amplified / fart_mega
   const baseCoins = pillEffects.getPillEffect(23); // I can see forever! { coins: 2, xp: 10 }, sfx: thumbs_up

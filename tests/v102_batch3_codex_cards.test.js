@@ -155,12 +155,12 @@ test('Batch3-1: 全局单掉落互斥轮盘（拖拽零掉落、招式/待机互
   assert.equal(rCard.drop, 'card');
   assert.equal(rCard.suppressNormalCoin, true);
 
-  // 药丸区间 enabled:false -> 必须拦截且绝不顺延给炸弹或其他项
+  // Batch 4B 药丸区间已正式开启：落入 [0.13, 0.18) 直接掉落 pill 并抑制普通硬币
   const rPill = probe(0.15);
-  assert.equal(rPill.drop, null);
+  assert.equal(rPill.drop, 'pill');
   assert.equal(rPill.rolledKind, 'pill');
-  assert.equal(rPill.blockedReason, 'disabled');
-  assert.equal(rPill.suppressNormalCoin, false);
+  assert.equal(rPill.blockedReason, null);
+  assert.equal(rPill.suppressNormalCoin, true);
 
   const rBomb = probe(0.22);
   assert.equal(rBomb.drop, 'mega_troll_bomb');
@@ -201,9 +201,9 @@ test('Batch3-1: 全局单掉落互斥轮盘（拖拽零掉落、招式/待机互
   assert.equal(happyCard.suppressNormalCoin, true);
 
   const happyPill = probe(0.501, 'happy', { dailyLuck: 10 });
-  assert.equal(happyPill.drop, null);
+  assert.equal(happyPill.drop, 'pill');
   assert.equal(happyPill.rolledKind, 'pill');
-  assert.equal(happyPill.blockedReason, 'disabled');
+  assert.equal(happyPill.blockedReason, null);
   assert.equal(happyPill.suppressNormalCoin, true);
 });
 

@@ -1410,6 +1410,10 @@
       );
     }
 
+    hasPillAssets() {
+      return Boolean(this.images.pillPickup);
+    }
+
     /**
      * 采样糖梅宝宝原版 Boss 动画帧（向后兼容 M3/M4）。
      */
@@ -1500,6 +1504,11 @@
           starFlash: this.images.starFlash,
         },
         cardAnm2: this.cardAnm2,
+        pillImages: {
+          pickup: this.images.pillPickup,
+          uiCardspills: this.images.uiCardspills,
+          starFlash: this.images.starFlash,
+        },
         starFlashImage: this.images.starFlash,
         uiHeartsImage: this.images.uiHearts,
         hudPickupsImage: this.images.hudPickups,

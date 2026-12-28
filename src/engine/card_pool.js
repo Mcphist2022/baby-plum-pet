@@ -304,6 +304,11 @@
       return this._banner.active ? Object.assign({}, this._banner) : null;
     }
 
+    hideBanner() {
+      this._banner.active = false;
+      this._banner.alpha = 0;
+    }
+
     /**
      * 在宠物身旁掉落一张塔罗牌（同屏上限 <= 3，68 核心态缺失素材静默跳过）。
      */

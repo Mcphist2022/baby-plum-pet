@@ -233,7 +233,9 @@ const DEV_TRIGGER_BINDINGS = Object.freeze([
   Object.freeze({ accelerator: 'F7', kind: 'lucky_penny' }),
   Object.freeze({ accelerator: 'F8', kind: 'mega_troll_bomb' }),
   Object.freeze({ accelerator: 'Shift+F6', kind: 'tarot_card_upright' }),
-  Object.freeze({ accelerator: 'Shift+F7', kind: 'tarot_card_reverse' }),
+  Object.freeze({ accelerator: 'Alt+F6', kind: 'tarot_card_reverse' }),
+  Object.freeze({ accelerator: 'Shift+F7', kind: 'pill_random' }),
+  Object.freeze({ accelerator: 'Alt+F7', kind: 'pill_cycle' }),
   Object.freeze({ accelerator: 'Shift+F8', kind: 'reminder_hourly' }),
   Object.freeze({ accelerator: 'Alt+F8', kind: 'reminder_sedentary' }),
 ]);

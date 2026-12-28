@@ -1003,6 +1003,9 @@
       if (meta && meta.fromCard === true) {
         payload.fromCard = true;
       }
+      if (meta && meta.fromPill === true) {
+        payload.fromPill = true;
+      }
       if (meta && meta.isReminder === true) {
         payload.isReminder = true;
       }
@@ -1065,6 +1068,7 @@
       const durationTicks = this._getAnimDurationTicks(animName);
       const shootFrame = this._getShootFrame(animName, cfg.shoot_frame);
       const fromCard = Boolean(overrides && overrides.fromCard);
+      const fromPill = Boolean(overrides && overrides.fromPill);
       const isReminder = Boolean(overrides && overrides.isReminder);
 
       this._introDescendActive = false;
@@ -1077,6 +1081,7 @@
         shootFrame,
         shotFired: false,
         fromCard,
+        fromPill,
         isReminder,
         soyStreamActive: false,
         soyElapsedMs: 0,
@@ -1090,7 +1095,7 @@
       };
       this._facingFlipX = false;
       this._setAnimation(animName, 0);
-      this._transition('slam', timestamp, { fromCard, isReminder });
+      this._transition('slam', timestamp, { fromCard, fromPill, isReminder });
     }
 
     _startSpin(payload, timestamp, overrides = null) {
@@ -1184,6 +1189,7 @@
       const emitStepMs = bulletCount > 1 ? cfg.emit_duration_ms / (bulletCount - 1) : cfg.emit_duration_ms;
 
       const fromCard = Boolean(overrides && overrides.fromCard);
+      const fromPill = Boolean(overrides && overrides.fromPill);
       const isReminder = Boolean(overrides && overrides.isReminder);
 
       this._introDescendActive = false;
@@ -1195,6 +1201,7 @@
         durationTicks,
         shootFrame,
         fromCard,
+        fromPill,
         isReminder,
         spinDir,
         facingFlipX,
@@ -1224,7 +1231,7 @@
 
       this._facingFlipX = facingFlipX;
       this._setAnimation(animName, 0);
-      this._transition('spin', timestamp, { fromCard, isReminder });
+      this._transition('spin', timestamp, { fromCard, fromPill, isReminder });
     }
 
     _pickDiagonalLaunchVelocity(speed) {
@@ -1274,6 +1281,7 @@
 
       const isBombKnockback = Boolean(overrides && overrides.isBombKnockback);
       const fromCard = Boolean(overrides && overrides.fromCard);
+      const fromPill = Boolean(overrides && overrides.fromPill);
       const isReminder = Boolean(overrides && overrides.isReminder);
 
       this._introDescendActive = false;
@@ -1293,6 +1301,7 @@
         followUpSlam: Boolean(overrides && overrides.followUpSlam),
         isBombKnockback,
         fromCard,
+        fromPill,
         isReminder,
         endDurationTicks: this._getAnimDurationTicks(cfg.anm2_end),
         x: startPos.x,
@@ -1307,6 +1316,7 @@
       this._transition('bounce', timestamp, {
         isBombKnockback,
         fromCard,
+        fromPill,
         isReminder,
       });
     }
@@ -1411,6 +1421,41 @@
         flipX: this._rand01() < 0.5,
       };
       return true;
+    }
+
+    /**
+     * 药丸衍生的安全招式演出（带 fromPill: true 标记，绝不掉落普通硬币、绝不二次进入全局掉落轮盘）。
+     */
+    triggerPillSkill(skill, options = null, timestamp = this._now()) {
+      if (!this._skillsEnabled || !this.isPetInteractive() || !this._petVisible) return false;
+      if (this._state !== 'idle' && this._state !== 'happy') return false;
+      const ts = Number.isFinite(timestamp) ? timestamp : this._now();
+      const opts = options && typeof options === 'object' ? options : {};
+      this._clearSkillRuntime();
+      if (skill === 'slam') {
+        this._startSlam(ts, { fromPill: true });
+        return true;
+      }
+      if (skill === 'spin') {
+        this._startSpin(null, ts, { fromPill: true });
+        return true;
+      }
+      if (skill === 'bounce') {
+        this._startBounce(null, ts, {
+          durationMs: Number.isFinite(opts.durationMs) && opts.durationMs > 0 ? opts.durationMs : 1800,
+          fastStart: true,
+          fromPill: true,
+        });
+        return true;
+      }
+      return false;
+    }
+
+    /**
+     * 药丸衍生微表情演出（仅改变视觉表现，不发射 pet:idle_action、绝不触发动作掉落）。
+     */
+    triggerPillExpression(actionId, durationMs = 2200) {
+      return this.triggerCardExpression(actionId, durationMs);
     }
 
     _startPomodoroAlert(timestamp) {
@@ -1553,7 +1598,10 @@
 
       this._emitAudio('slam', timestamp);
 
-      if (this._onSpawnCoin && !(runtime && (runtime.fromCard || runtime.isReminder || runtime.isBombKnockback))) {
+      if (
+        this._onSpawnCoin &&
+        !(runtime && (runtime.fromCard || runtime.fromPill || runtime.isReminder || runtime.isBombKnockback))
+      ) {
         this._onSpawnCoin({
           source: 'slam',
           originX: ground.x,
@@ -1939,7 +1987,13 @@
         runtime.emitStarted = true;
         runtime.emitCarryMs = 0;
         this._emitAudio('spin', now);
-        if (this._onSpawnCoin && !runtime.fromCard && !runtime.isReminder && !runtime.isBombKnockback) {
+        if (
+          this._onSpawnCoin &&
+          !runtime.fromCard &&
+          !runtime.fromPill &&
+          !runtime.isReminder &&
+          !runtime.isBombKnockback
+        ) {
           const ground = this._safeGroundPoint({ x: runtime.currentX, y: runtime.currentY });
           this._onSpawnCoin({
             source: 'spin',
@@ -2039,6 +2093,7 @@
           runtime.coinDropsCount === 0 &&
           !runtime.isBombKnockback &&
           !runtime.fromCard &&
+          !runtime.fromPill &&
           !runtime.isReminder
         ) {
           runtime.coinDropsCount += 1;
@@ -2073,6 +2128,7 @@
         runtime.coinDropsCount < 1 &&
         !runtime.isBombKnockback &&
         !runtime.fromCard &&
+        !runtime.fromPill &&
         !runtime.isReminder
       ) {
         runtime.coinDropsCount += 1;

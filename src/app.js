@@ -1022,11 +1022,47 @@
         ? new cardEffectsApi.PetTempEffectController()
         : null;
 
+    const pillEffectsApi = ns.pillEffects || null;
+    const pillTempEffects =
+      pillEffectsApi && typeof pillEffectsApi.PillTempEffectController === 'function'
+        ? new pillEffectsApi.PillTempEffectController()
+        : null;
+
     const cardPool = ns.CardPool
       ? new ns.CardPool({
           eventBus,
         })
       : null;
+
+    const pillPool = ns.PillPool
+      ? new ns.PillPool({
+          eventBus,
+          pillEffects: pillEffectsApi,
+        })
+      : null;
+
+    const pillBurstRunner =
+      pillEffectsApi && typeof pillEffectsApi.PillBurstRunner === 'function'
+        ? new pillEffectsApi.PillBurstRunner({
+            setTimeoutFn: (fn, ms) => window.setTimeout(fn, ms),
+            clearTimeoutFn: (id) => window.clearTimeout(id),
+            defaultIntervalMs: pillEffectsApi.GOLD_PILL_BURST_INTERVAL_MS || 850,
+          })
+        : null;
+    let pillSfxDelayTimer = null;
+
+    function cancelPillBurstSequence() {
+      if (pillSfxDelayTimer !== null) {
+        window.clearTimeout(pillSfxDelayTimer);
+        pillSfxDelayTimer = null;
+      }
+      if (pillBurstRunner && typeof pillBurstRunner.cancel === 'function') {
+        pillBurstRunner.cancel();
+      }
+    }
+
+    // Alt+F7 开发态定向循环刷药丸索引（0: 常规 1..13 → 1: 金药丸 #14 → 2: 大药丸 #15）
+    let devPillCycleIndex = 0;
 
     const pocketCatalogHelper = ns.pocketCatalog || null;
     let pocketCodex =
@@ -1560,6 +1596,12 @@
             pocketCatalog &&
             pocketCatalog.ready
         ),
+        pill: Boolean(
+          typeof spriteLoader.hasPillAssets === 'function' &&
+            spriteLoader.hasPillAssets() &&
+            pocketCatalog &&
+            pocketCatalog.ready
+        ),
       };
     }
 
@@ -1725,6 +1767,9 @@
         crop: pickedCard.crop || null,
         isNew: preCheckedIsNew,
       };
+      if (pillPool && typeof pillPool.hideBanner === 'function') {
+        pillPool.hideBanner();
+      }
       if (cardPool) {
         cardPool.showBanner(bannerPayload);
       }
@@ -1753,6 +1798,248 @@
           .catch(() => {});
       }
       return { pickedCard, effect };
+    }
+
+    function executePillPetEffect(resolved, nowMs) {
+      if (!resolved || typeof resolved !== 'object') return;
+
+      // 1. 吞服音效 + 极性/大药丸强化音效（pill_gulp + thumbs_up / thumbs_down / fart / amplified / fart_mega）
+      audioManager.unlock();
+      audioManager.play('pill_gulp');
+      if (pillSfxDelayTimer !== null) {
+        window.clearTimeout(pillSfxDelayTimer);
+        pillSfxDelayTimer = null;
+      }
+      if (resolved.sfx && resolved.sfx !== 'pill_gulp') {
+        const sfxName = resolved.sfx;
+        const sfxVol = resolved.isHorse ? 1.0 : 0.9;
+        pillSfxDelayTimer = window.setTimeout(() => {
+          pillSfxDelayTimer = null;
+          if (isDestroyed) return;
+          audioManager.play(sfxName, { volumeScale: sfxVol });
+        }, 120);
+      }
+
+      // 2. 粒子演出（零交互，自动过期）
+      if (pillPool && resolved.particlePreset) {
+        pillPool.spawnParticles(resolved.particlePreset, currentPet.x, currentPet.y, resolved.isHorse || resolved.isGold ? 18 : 14);
+      }
+
+      // 3. 安全临时状态/视觉特效（覆盖刷新，到期 100% 复原，绝不污染持久存档）
+      if (pillTempEffects && typeof pillTempEffects.applyFromResolvedPill === 'function') {
+        pillTempEffects.applyFromResolvedPill(resolved);
+      }
+
+      // 4. 衍生安全动作（严格携带 fromPill: true，绝不二次掉落或产币）
+      const act = resolved.action;
+      if (!act || typeof act !== 'object') return;
+
+      if (act.type === 'teleport_random') {
+        const pt = pickSafeWorkAreaPoint('random');
+        anchor = clampAnchor(pt, viewport.width, viewport.height, metrics.clampMargin);
+        orbitBlend = 0;
+        updatePetTransform();
+        if (pillPool) pillPool.spawnParticles('stars', currentPet.x, currentPet.y, 14);
+      } else if (act.type === 'expression') {
+        if (typeof stateMachine.triggerPillExpression === 'function') {
+          stateMachine.triggerPillExpression(act.expressionId || 'happy_giggle', act.durationMs || 2200);
+        } else if (typeof stateMachine.triggerCardExpression === 'function') {
+          stateMachine.triggerCardExpression(act.expressionId || 'happy_giggle', act.durationMs || 2200);
+        }
+      } else if (act.type === 'pill_skill' || act.type === 'chariot_dash') {
+        if (typeof stateMachine.triggerPillSkill === 'function') {
+          stateMachine.triggerPillSkill(act.skill || 'bounce', { durationMs: act.durationMs }, nowMs);
+        }
+      }
+    }
+
+    function applySinglePillEffectStep(resolved, meta = null) {
+      if (!resolved || typeof resolved !== 'object') return null;
+      const opts = meta && typeof meta === 'object' ? meta : {};
+      const nowMs = Number.isFinite(opts.timestamp) ? opts.timestamp : performance.now();
+
+      executePillPetEffect(resolved, nowMs);
+
+      const colorId = Number(resolved.collectColorId);
+      const effectId = Number(resolved.collectEffectId);
+      const localColors =
+        pocketCodex && Array.isArray(pocketCodex.collected_pill_color_ids)
+          ? pocketCodex.collected_pill_color_ids
+          : [];
+      const localEffects =
+        pocketCodex && Array.isArray(pocketCodex.collected_pill_effect_ids)
+          ? pocketCodex.collected_pill_effect_ids
+          : [];
+      const preCheckedIsNew = !localColors.includes(colorId) || !localEffects.includes(effectId);
+
+      // 乐观更新本地缓存，确保连发后续步骤不会对同一已点亮外形重复误标「新！」
+      if (pocketCodex && typeof pocketCodex === 'object') {
+        if (!localColors.includes(colorId) && Number.isSafeInteger(colorId) && colorId >= 1 && colorId <= 15) {
+          pocketCodex = Object.assign({}, pocketCodex, {
+            collected_pill_color_ids: localColors.concat(colorId).sort((a, b) => a - b),
+          });
+        }
+        const curEffects = Array.isArray(pocketCodex.collected_pill_effect_ids)
+          ? pocketCodex.collected_pill_effect_ids
+          : [];
+        if (!curEffects.includes(effectId) && Number.isSafeInteger(effectId) && effectId >= 0 && effectId <= 49) {
+          pocketCodex = Object.assign({}, pocketCodex, {
+            collected_pill_effect_ids: curEffects.concat(effectId).sort((a, b) => a - b),
+          });
+        }
+      }
+
+      // 查找 pocket_catalog 官中药丸效果名（兜底 pill_effects.js 官中名）
+      let catalogEffectNameZh = resolved.name_zh || '';
+      if (pocketCatalog && Array.isArray(pocketCatalog.pill_effects)) {
+        const catEff = pocketCatalog.pill_effects.find((e) => e && Number(e.id) === effectId);
+        if (catEff && catEff.name_zh) {
+          catalogEffectNameZh = catEff.name_zh;
+        }
+      }
+
+      const progressLabel =
+        typeof opts.progressLabel === 'string'
+          ? opts.progressLabel
+          : typeof resolved.progressLabel === 'string'
+          ? resolved.progressLabel
+          : '';
+
+      const bannerPayload = {
+        colorId,
+        effectId,
+        nameZh: catalogEffectNameZh,
+        progressLabel,
+        polarity: resolved.polarity,
+        isGold: Boolean(resolved.isGold),
+        isHorse: Boolean(resolved.isHorse),
+        hudCrop: opts.hudCrop || null,
+        pickupCrop: opts.pickupCrop || null,
+        isNew: preCheckedIsNew,
+      };
+      if (cardPool && typeof cardPool.hideBanner === 'function') {
+        cardPool.hideBanner();
+      }
+      if (pillPool) {
+        pillPool.showBanner(bannerPayload);
+      }
+
+      if (bridge && typeof bridge.collectPocketPill === 'function') {
+        bridge
+          .collectPocketPill({
+            colorId,
+            effectId,
+            reward: resolved.reward || null,
+          })
+          .then((res) => {
+            if (!res || !res.ok) return;
+            const nextCodex = res.pocket_codex || res.pocketCodex;
+            if (nextCodex && typeof nextCodex === 'object') {
+              pocketCodex = Object.assign({}, nextCodex);
+            }
+            const realIsNew = Boolean(res.isNewColor || res.isNewEffect);
+            const curBanner = pillPool ? pillPool.getBannerState() : null;
+            if (
+              realIsNew !== preCheckedIsNew &&
+              pillPool &&
+              curBanner &&
+              curBanner.effectId === effectId &&
+              curBanner.progressLabel === progressLabel
+            ) {
+              pillPool.showBanner(Object.assign({}, bannerPayload, { isNew: realIsNew }));
+            }
+          })
+          .catch(() => {});
+      }
+
+      return { resolved, bannerPayload };
+    }
+
+    /**
+     * 可复用的批量药丸自动连发调度入口（供金药丸 #14 与后续 Batch 5 XIV-节制？共用）：
+     *   - 立即清理旧连发队列防重叠/泄漏；
+     *   - 第 1 个效果立刻执行，后续每隔 ~850ms 依次触发音效、安全演出（fromPill:true）、进度横幅与图鉴入库。
+     */
+    function triggerPillBurstSequence(queueOrOptions, options = null) {
+      const opts = options && typeof options === 'object' ? options : {};
+      let queue = null;
+      let intervalMs = Number.isFinite(opts.intervalMs)
+        ? opts.intervalMs
+        : (pillEffectsApi && pillEffectsApi.GOLD_PILL_BURST_INTERVAL_MS) || 850;
+
+      if (Array.isArray(queueOrOptions)) {
+        queue = queueOrOptions;
+      } else if (pillEffectsApi && typeof pillEffectsApi.buildGoldPillBurstQueue === 'function') {
+        const built = pillEffectsApi.buildGoldPillBurstQueue(
+          queueOrOptions && typeof queueOrOptions === 'object' ? queueOrOptions : {}
+        );
+        if (built && built.ok) {
+          queue = built.queue;
+          if (!Number.isFinite(opts.intervalMs) && Number.isFinite(built.intervalMs)) {
+            intervalMs = built.intervalMs;
+          }
+        }
+      }
+
+      if (!Array.isArray(queue) || queue.length === 0) {
+        return { started: false, count: 0 };
+      }
+
+      let hudCrop = opts.hudCrop || null;
+      let pickupCrop = opts.pickupCrop || null;
+      if (!hudCrop && !pickupCrop && pocketCatalog && Array.isArray(pocketCatalog.pill_colors)) {
+        const cid = Number(queue[0].colorId) || 14;
+        const colorEntry = pocketCatalog.pill_colors.find((c) => c && Number(c.color_id) === cid) || null;
+        if (colorEntry) {
+          hudCrop = colorEntry.hud_crop || null;
+          pickupCrop = colorEntry.pickup_crop || null;
+        }
+      }
+
+      cancelPillBurstSequence();
+
+      const runStep = (step) => {
+        if (isDestroyed || fluteMode.isSpared() || !stateMachine.isPetVisible()) {
+          cancelPillBurstSequence();
+          return;
+        }
+        applySinglePillEffectStep(step, {
+          hudCrop,
+          pickupCrop,
+          progressLabel: step && step.progressLabel ? step.progressLabel : '',
+          timestamp: performance.now(),
+        });
+      };
+
+      if (pillBurstRunner && typeof pillBurstRunner.start === 'function') {
+        return pillBurstRunner.start(queue, runStep, { intervalMs });
+      }
+      runStep(queue[0]);
+      return { started: true, count: 1, intervalMs };
+    }
+
+    function handleDesktopPillSwallowed(swallowed, clickNow = performance.now()) {
+      if (!swallowed || !swallowed.ok || !swallowed.resolved) return null;
+      const resolved = swallowed.resolved;
+
+      // 金药丸（#14）：点击 1 次即吞服消失，自动连发 3–5 个不重复随机药丸效果（~850ms 间隔）
+      if (swallowed.isGold && Array.isArray(swallowed.burstQueue) && swallowed.burstQueue.length > 0) {
+        const burstResult = triggerPillBurstSequence(swallowed.burstQueue, {
+          hudCrop: swallowed.hudCrop || null,
+          pickupCrop: swallowed.pickupCrop || null,
+          intervalMs: swallowed.burstIntervalMs,
+        });
+        return { swallowed, resolved, burstResult };
+      }
+
+      applySinglePillEffectStep(resolved, {
+        hudCrop: swallowed.hudCrop || null,
+        pickupCrop: swallowed.pickupCrop || null,
+        progressLabel: '',
+        timestamp: clickNow,
+      });
+
+      return { swallowed, resolved };
     }
 
     function spawnV102Drop(kind, source = 'action', timestamp = performance.now(), devMeta = null) {
@@ -1956,6 +2243,57 @@
         return true;
       }
 
+      if (kind === 'pill' || kind === 'pill_random' || kind === 'pill_cycle') {
+        if (!assetsAvail.pill || !pillPool || !pocketCatalog || !pocketCatalog.ready) {
+          emitDev({ ok: false, reason: 'missing_pill_assets' });
+          return false;
+        }
+        if (pillPool.getActivePillCount() >= pillPool.getMaxPills()) {
+          emitDev({ ok: false, reason: 'pill_cap_reached' });
+          return false;
+        }
+        let targetColorId = null;
+        if (kind === 'pill_cycle') {
+          const cycleSlot = devPillCycleIndex % 3;
+          devPillCycleIndex = (devPillCycleIndex + 1) % 3;
+          if (cycleSlot === 0) {
+            targetColorId = 1 + Math.floor(Math.random() * 13);
+          } else if (cycleSlot === 1) {
+            targetColorId = 14;
+          } else {
+            targetColorId = 15;
+          }
+        } else if (pillEffectsApi && typeof pillEffectsApi.drawPillAppearance === 'function') {
+          const drawn = pillEffectsApi.drawPillAppearance(Math.random);
+          targetColorId = drawn ? drawn.colorId : 1;
+        } else {
+          targetColorId = 1 + Math.floor(Math.random() * 13);
+        }
+
+        const spawnedPill = pillPool.spawnPill({
+          colorId: targetColorId,
+          catalog: pocketCatalog,
+          originX: currentPet.x,
+          originY: currentPet.y,
+          source,
+          workArea,
+          viewport,
+          assetsAvailable: true,
+          timestamp,
+        });
+        if (!spawnedPill) {
+          emitDev({ ok: false, reason: 'spawn_pill_failed' });
+          return false;
+        }
+        emitDev({
+          ok: true,
+          x: spawnedPill.targetX,
+          y: spawnedPill.targetY,
+          reason: `pill#${spawnedPill.colorId}:${spawnedPill.isGold ? 'gold' : spawnedPill.isHorse ? 'horse' : 'regular'}:${spawnedPill.nameZh}`,
+        });
+        return true;
+      }
+
       emitDev({ ok: false, reason: `unknown_kind:${kind}` });
       return false;
     }
@@ -1970,11 +2308,13 @@
         dailyLuck: getEffectiveDailyLuck(),
         isBombKnockback: Boolean(options && options.isBombKnockback),
         fromCard: Boolean(options && options.fromCard),
+        fromPill: Boolean(options && options.fromPill),
         isReminder: Boolean(options && options.isReminder),
         activeCounts: {
           golden_penny: coinPool ? coinPool.getActiveCountByKind('golden') : 0,
           mega_troll_bomb: bombPool ? bombPool.getActiveBombCount() : 0,
           card: cardPool ? cardPool.getActiveCardCount() : 0,
+          pill: pillPool ? pillPool.getActivePillCount() : 0,
         },
         availableAssets: getAvailableV102Assets(),
         bombAllowed: !getLocalNonFullscreenBombGuardReason(),
@@ -2029,6 +2369,12 @@
         const cardTargets = cardPool.getHitTargets();
         for (let i = 0; i < cardTargets.length; i += 1) {
           targets.push(cardTargets[i]);
+        }
+      }
+      if (pillPool) {
+        const pillTargets = pillPool.getHitTargets();
+        for (let i = 0; i < pillTargets.length; i += 1) {
+          targets.push(pillTargets[i]);
         }
       }
       if (stateMachine.isPetInteractive()) {
@@ -2325,6 +2671,19 @@
           beginPointerPress(event);
           inputRouter.cancel();
           handleDesktopCardCollected(pickedCard, clickNow);
+          return;
+        }
+      }
+
+      // v1.0.2 Batch 4B 桌面药丸吞服优先级高于宠物手势（命中药丸立刻吞服并消费事件，绝不漏给 input_router）
+      if (event.button === 0 && pillPool) {
+        audioManager.unlock();
+        const clickNow = performance.now();
+        const swallowedPill = pillPool.swallowPillAt(event.clientX, event.clientY, clickNow);
+        if (swallowedPill) {
+          beginPointerPress(event);
+          inputRouter.cancel();
+          handleDesktopPillSwallowed(swallowedPill, clickNow);
           return;
         }
       }
@@ -2709,8 +3068,11 @@
         closeAgentParchment(false);
         if (coinPool) coinPool.clear();
         if (cardPool) cardPool.clear();
+        if (pillPool) pillPool.clear();
+        cancelPillBurstSequence();
         if (bombPool) bombPool.clear();
         if (petTempEffects) petTempEffects.reset();
+        if (pillTempEffects) pillTempEffects.reset();
         passThrough.forceThrough({ reason: 'flute-collapse', notifyMain: true });
         syncTrayStateNow();
         syncPanelStateNow();
@@ -2760,8 +3122,11 @@
         if (isSpared) {
           if (coinPool) coinPool.clear();
           if (cardPool) cardPool.clear();
+          if (pillPool) pillPool.clear();
+          cancelPillBurstSequence();
           if (bombPool) bombPool.clear();
           if (petTempEffects) petTempEffects.reset();
+          if (pillTempEffects) pillTempEffects.reset();
           passThrough.evaluate(mouse, getActiveHitTargets());
         } else if (bombPool) {
           bombPool.cancelActiveBombs();
@@ -2784,13 +3149,14 @@
         const ts = Number.isFinite(payload.timestamp) ? payload.timestamp : performance.now();
         if (payload.to === 'slam' || payload.to === 'spin' || payload.to === 'bounce') {
           suppressNormalCoinForCurrentAction = false;
-          if (payload.isBombKnockback || payload.fromCard || payload.isReminder) {
+          if (payload.isBombKnockback || payload.fromCard || payload.fromPill || payload.isReminder) {
             suppressNormalCoinForCurrentAction = true;
           } else {
             const rollRes = triggerV102ActionRoll(payload.to, {
               timestamp: ts,
               isBombKnockback: Boolean(payload.isBombKnockback),
               fromCard: Boolean(payload.fromCard),
+              fromPill: Boolean(payload.fromPill),
               isReminder: Boolean(payload.isReminder),
             });
             suppressNormalCoinForCurrentAction = Boolean(rollRes && rollRes.suppressNormalCoin);
@@ -2819,8 +3185,11 @@
         closeAgentParchment(false);
         if (coinPool) coinPool.clear();
         if (cardPool) cardPool.clear();
+        if (pillPool) pillPool.clear();
+        cancelPillBurstSequence();
         if (bombPool) bombPool.clear();
         if (petTempEffects) petTempEffects.reset();
+        if (pillTempEffects) pillTempEffects.reset();
         passThrough.forceThrough({ reason: 'app-quit', notifyMain: true });
         scheduleConfigSave(
           {
@@ -3103,8 +3472,15 @@
         cardPool.update(safeDtMs, now);
         cardPool.updateHover(mouse);
       }
+      if (pillPool) {
+        pillPool.update(safeDtMs, now);
+        pillPool.updateHover(mouse);
+      }
       if (petTempEffects) {
         petTempEffects.update(safeDtMs);
+      }
+      if (pillTempEffects) {
+        pillTempEffects.update(safeDtMs);
       }
       if (bombPool) {
         const fsNowMs = Date.now();
@@ -3129,10 +3505,14 @@
         );
       }
 
-      // 3. 待机原地小半径转圈
+      // 3. 待机原地小半径转圈（支持药丸临时移速倍率与短暂定身，到期 100% 复原）
       const petState = stateMachine.getState();
-      if (petState === 'idle' && !inputRouter.isPressing()) {
-        orbitAngle = (orbitAngle + dtSec * IDLE_ORBIT_RAD_PER_SEC) % (Math.PI * 2);
+      const pillTempNow = pillTempEffects ? pillTempEffects.getState() : null;
+      const idleSpeedMult =
+        pillTempNow && Number.isFinite(pillTempNow.speedMultiplier) ? pillTempNow.speedMultiplier : 1;
+      const idleFrozen = Boolean(pillTempNow && pillTempNow.frozen);
+      if (petState === 'idle' && !inputRouter.isPressing() && !idleFrozen) {
+        orbitAngle = (orbitAngle + dtSec * IDLE_ORBIT_RAD_PER_SEC * idleSpeedMult) % (Math.PI * 2);
         if (orbitBlend < 1) {
           orbitBlend = Math.min(1, orbitBlend + dtSec / ORBIT_RESUME_DURATION_SEC);
         }
@@ -3189,9 +3569,25 @@
         mouse.inside &&
         isPointInCircle(mouse.x, mouse.y, fluteTarget.x, fluteTarget.y, fluteTarget.hitRadius);
 
-      const tempEffectState = petTempEffects
+      const cardTempState = petTempEffects
         ? petTempEffects.getState()
         : { scaleMultiplier: 1, aura: null };
+      const pillTempState = pillTempEffects
+        ? pillTempEffects.getState()
+        : {
+            scaleMultiplier: 1,
+            speedMultiplier: 1,
+            filter: null,
+            aura: null,
+            auraIntensity: 1,
+            frozen: false,
+            wobble: false,
+          };
+      const combinedTempScale = Math.min(
+        1.85,
+        Math.max(0.45, (cardTempState.scaleMultiplier || 1) * (pillTempState.scaleMultiplier || 1))
+      );
+      const combinedTempAura = pillTempState.aura || cardTempState.aura || null;
 
       const frame = {
         state: stateLabel,
@@ -3219,8 +3615,11 @@
           groundX: currentPet.x,
           groundY: currentPet.y + metrics.groundOffsetY,
           scale: currentPet.scale,
-          tempScaleMultiplier: tempEffectState.scaleMultiplier,
-          tempAura: tempEffectState.aura,
+          tempScaleMultiplier: combinedTempScale,
+          tempAura: combinedTempAura,
+          tempFilter: pillTempState.filter || null,
+          tempFrozen: Boolean(pillTempState.frozen),
+          tempWobble: Boolean(pillTempState.wobble),
           pressScaleX: pressScale.scaleX,
           pressScaleY: pressScale.scaleY,
           bodyRadius: currentPet.bodyRadius,
@@ -3247,6 +3646,8 @@
         coinTargets: coinPool ? coinPool.getHitTargets() : [],
         cards: cardPool ? cardPool.getCardSlots() : [],
         cardBanner: cardPool ? cardPool.getBannerState() : null,
+        pills: pillPool ? pillPool.getPillSlots() : [],
+        pillBanner: pillPool ? pillPool.getBannerState() : null,
         walletCoins: Number.isFinite(economySnapshot.coins) ? economySnapshot.coins : 0,
         reminderHint: reminderHint.active
           ? {
@@ -3271,6 +3672,7 @@
           smokes: bulletPool.getSmokeSlots(),
           coinFx: coinPool ? coinPool.getCoinFxSlots() : [],
           cardParticles: cardPool ? cardPool.getParticleSlots() : [],
+          pillParticles: pillPool ? pillPool.getParticleSlots() : [],
           bombs: bombPool ? bombPool.getBombSlots() : [],
           bombExplosions: bombPool ? bombPool.getExplosionSlots() : [],
           bombCraters: bombPool ? bombPool.getCraterSlots() : [],
@@ -3361,8 +3763,11 @@
       bulletPool.clear();
       if (coinPool) coinPool.clear();
       if (cardPool) cardPool.clear();
+      if (pillPool) pillPool.clear();
+      cancelPillBurstSequence();
       if (bombPool) bombPool.clear();
       if (petTempEffects) petTempEffects.reset();
+      if (pillTempEffects) pillTempEffects.reset();
       debugHud.destroy();
       passThrough.forceThrough({ reason: 'unload', notifyMain: true, forceSend: true });
     }
@@ -3468,8 +3873,53 @@
           : [],
         banner: cardPool ? cardPool.getBannerState() : null,
       }),
+      getPillStatus: () => ({
+        activePills: pillPool ? pillPool.getActivePillCount() : 0,
+        burst: pillBurstRunner ? pillBurstRunner.getState() : { active: false, totalSteps: 0, completedSteps: 0, pendingTimers: 0 },
+        slots: pillPool
+          ? pillPool
+              .getPillSlots()
+              .filter((p) => p.active)
+              .map((p) => ({
+                colorId: p.colorId,
+                isGold: p.isGold,
+                isHorse: p.isHorse,
+                visualScale: p.visualScale,
+                hitRadius: p.hitRadius,
+                nameZh: p.nameZh,
+                phase: p.phase,
+                x: Math.round(p.x),
+                y: Math.round(p.y),
+              }))
+          : [],
+        banner: pillPool ? pillPool.getBannerState() : null,
+      }),
+      triggerPillBurstSequence: (queueOrOptions, options = null) =>
+        triggerPillBurstSequence(queueOrOptions, options),
       getPocketCodex: () => Object.assign({}, pocketCodex),
-      getTempEffects: () => (petTempEffects ? petTempEffects.getState() : { scaleMultiplier: 1, aura: null }),
+      getTempEffects: () => ({
+        card: petTempEffects ? petTempEffects.getState() : { scaleMultiplier: 1, aura: null },
+        pill: pillTempEffects ? pillTempEffects.getState() : null,
+        scaleMultiplier:
+          (petTempEffects ? petTempEffects.getState().scaleMultiplier : 1) *
+          (pillTempEffects ? pillTempEffects.getState().scaleMultiplier : 1),
+        aura:
+          (pillTempEffects && pillTempEffects.getState().aura) ||
+          (petTempEffects && petTempEffects.getState().aura) ||
+          null,
+      }),
+      swallowActivePillForTest: (index = 0, options = null) => {
+        if (!pillPool) return null;
+        const active = pillPool.getPillSlots().filter((p) => p.active && !p.collected);
+        const target = active[index] || null;
+        if (!target) return null;
+        if (target.phase === 'appear' && target.phaseElapsedMs < 200) {
+          target.phaseElapsedMs = 200;
+        }
+        const swallowed = pillPool.swallowPillAt(target.x, target.y, performance.now(), options);
+        if (!swallowed) return null;
+        return handleDesktopPillSwallowed(swallowed, performance.now());
+      },
       collectActiveCardForTest: (index = 0) => {
         if (!cardPool) return null;
         const active = cardPool.getCardSlots().filter((c) => c.active && !c.collected);
@@ -3504,6 +3954,11 @@
       bulletPool,
       coinPool,
       bombPool,
+      cardPool,
+      pillPool,
+      pillTempEffects,
+      pillBurstRunner,
+      triggerPillBurstSequence,
       v102DropEngine,
       audioManager,
       spawnV102Drop,

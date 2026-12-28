@@ -585,6 +585,109 @@
     };
   }
 
+  /**
+   * 计算桌面药丸实体实际绘制像素尺寸（与糖梅宝宝 / 硬币 / 卡牌同像素密度：32×32 原图直接 ×2 = 64×64，大药丸再 ×1.35 = 86×86）。
+   */
+  function computePillRenderMetrics(pillSlot) {
+    const p = pillSlot && typeof pillSlot === 'object' ? pillSlot : {};
+    const baseScale = Number.isFinite(p.scale) && p.scale > 0 ? p.scale : 2;
+    const visualScale =
+      Number.isFinite(p.visualScale) && p.visualScale > 0 ? p.visualScale : p.isHorse ? 1.35 : 1.0;
+    const effectiveScale = baseScale * visualScale;
+    const crop = p.pickupCrop && p.pickupCrop.w > 0 && p.pickupCrop.h > 0 ? p.pickupCrop : { w: 32, h: 32 };
+    const drawW = Math.round(crop.w * effectiveScale);
+    const drawH = Math.round(crop.h * effectiveScale);
+    const scaleRatio = effectiveScale / 2;
+    return {
+      effectiveScale,
+      drawW,
+      drawH,
+      centerOffsetY: 10,
+      shadowOffsetY: 8,
+      shadowRx: 16 * scaleRatio,
+      shadowRy: 5.6 * scaleRatio,
+      goldHaloRx: 15 * scaleRatio,
+      goldHaloRy: 11 * scaleRatio,
+      hoverRadius: Math.round(22 * scaleRatio),
+    };
+  }
+
+  /**
+   * 计算桌面药丸吞服羊皮纸单行居中自适应布局（复用卡牌横幅紧凑单行风格）：
+   *   - [药丸 HUD 图标] + 间距 + [官中药丸效果名 (+ 连发进度如 (1/4))] + (首次点亮外形或效果时: 间距 + 纯红 #FF0000 新！)
+   */
+  function computePillBannerLayout(banner, bmfont, hasPillSprite) {
+    const baseName = banner && banner.nameZh ? String(banner.nameZh) : '';
+    const progressLabel =
+      banner && typeof banner.progressLabel === 'string' && banner.progressLabel.trim().length > 0
+        ? banner.progressLabel.trim()
+        : '';
+    const titleStr = progressLabel ? `${baseName} ${progressLabel}` : baseName;
+    const isNew = Boolean(banner && banner.isNew);
+    const badgeStr = isNew ? resolveCardBannerNewBadgeText(bmfont) : '';
+    const textScale = 0.76;
+    const isHorse = Boolean(banner && banner.isHorse);
+    const iconSize = hasPillSprite ? (isHorse ? 34 : 28) : 0;
+    const gapIconText = hasPillSprite ? 8 : 0;
+    const gapNew = isNew ? 8 : 0;
+    const padX = 18;
+    const boxH = 52;
+
+    const measurePart = (str, seed) => {
+      if (!str) return { width: 0, height: Math.round(18 * textScale) };
+      if (bmfont && typeof bmfont.measureText === 'function') {
+        try {
+          const m = bmfont.measureText(str, { scale: textScale, jitter: 'handwritten', seed });
+          if (m && Number.isFinite(m.width) && m.width > 0) {
+            return {
+              width: Math.ceil(m.width),
+              height: Math.ceil(
+                Number.isFinite(m.lineHeight) && m.lineHeight > 0 ? m.lineHeight : m.height || 18 * textScale
+              ),
+            };
+          }
+        } catch (_err) {
+          /* 回退估算尺寸 */
+        }
+      }
+      let estW = 0;
+      for (const ch of Array.from(str)) {
+        estW += ch.codePointAt(0) < 128 ? 8 : 13;
+      }
+      return {
+        width: Math.max(12, Math.ceil(estW)),
+        height: Math.max(12, Math.round(18 * textScale)),
+      };
+    };
+
+    const titleMetrics = measurePart(titleStr, `pill-bn-t:${banner ? banner.effectId : 0}`);
+    const badgeMetrics = isNew
+      ? measurePart(badgeStr, `pill-bn-new:${banner ? banner.effectId : 0}`)
+      : { width: 0, height: 0 };
+
+    const contentW = iconSize + gapIconText + titleMetrics.width + gapNew + badgeMetrics.width;
+    const boxW = Math.max(116, Math.min(356, Math.ceil(contentW + padX * 2)));
+
+    return {
+      boxW,
+      boxH,
+      padX,
+      iconSize,
+      gapIconText,
+      gapNew,
+      textScale,
+      titleStr,
+      titleW: titleMetrics.width,
+      titleH: titleMetrics.height,
+      isNew,
+      badgeStr,
+      badgeW: badgeMetrics.width,
+      badgeH: badgeMetrics.height,
+      badgeColor: CARD_BANNER_NEW_COLOR,
+      contentW,
+    };
+  }
+
   class Renderer {
     constructor(canvas, options = {}) {
       if (!canvas || typeof canvas.getContext !== 'function') {
@@ -1767,6 +1870,236 @@
     }
 
     /**
+     * 层 4A-3B：桌面药丸实体（1..13 常规 + #14 金药丸呼吸高光 + #15 大药丸 1.35× 缩放）。
+     */
+    _drawPills(pills, assets) {
+      if (!Array.isArray(pills) || pills.length === 0) return;
+      const ctx = this.ctx;
+      const pillImages = assets && assets.pillImages ? assets.pillImages : null;
+      const pickupImg = pillImages && isDrawableImage(pillImages.pickup) ? pillImages.pickup : null;
+      const starFlashImg = (pillImages && pillImages.starFlash) || (assets && assets.starFlashImage) || null;
+
+      for (let i = 0; i < pills.length; i += 1) {
+        const p = pills[i];
+        if (!p || !p.active || !Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
+        if (p.blinkHidden || p.alpha <= 0.01) continue;
+
+        const rm = computePillRenderMetrics(p);
+        const effectiveScale = rm.effectiveScale;
+        const zOffset = Number.isFinite(p.zOffset) && p.zOffset > 0 ? p.zOffset : 0;
+        const squashX = Number.isFinite(p.squashX) && p.squashX > 0 ? p.squashX : 1;
+        const squashY = Number.isFinite(p.squashY) && p.squashY > 0 ? p.squashY : 1;
+        const drawX = Math.round(p.x);
+        const drawY = Math.round(p.y - zOffset);
+
+        if (p.phase !== 'collect') {
+          const shadowShrink = Math.max(0.55, 1 - zOffset / 75);
+          this._drawGroundShadow(
+            p.x,
+            p.y + rm.shadowOffsetY,
+            rm.shadowRx * shadowShrink,
+            rm.shadowRy * shadowShrink,
+            0.3 * p.alpha,
+            assets
+          );
+        }
+
+        // #14 金药丸贴合轮廓的克制金色呼吸光晕（收敛半径与透明度，避免大圆圈感）
+        if (p.isGold && p.phase !== 'collect') {
+          const glowPhase = Number.isFinite(p.goldGlowPhase) ? p.goldGlowPhase : Date.now() * 0.005;
+          const pulse = 0.72 + 0.28 * Math.sin(glowPhase);
+          ctx.save();
+          ctx.translate(drawX, drawY - rm.centerOffsetY);
+          if (typeof ctx.ellipse === 'function') {
+            ctx.globalAlpha = 0.16 * pulse * p.alpha;
+            ctx.fillStyle = '#facc15';
+            ctx.beginPath();
+            ctx.ellipse(0, 0, rm.goldHaloRx * (0.96 + 0.06 * pulse), rm.goldHaloRy * (0.96 + 0.06 * pulse), 0, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.globalAlpha = 0.36 * pulse * p.alpha;
+            ctx.strokeStyle = '#fef08a';
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.ellipse(0, 0, (rm.goldHaloRx + 2) * (0.97 + 0.05 * pulse), (rm.goldHaloRy + 2) * (0.97 + 0.05 * pulse), 0, 0, Math.PI * 2);
+            ctx.stroke();
+          } else {
+            ctx.globalAlpha = 0.16 * pulse * p.alpha;
+            ctx.fillStyle = '#facc15';
+            ctx.beginPath();
+            ctx.arc(0, 0, Math.round(rm.goldHaloRx * 0.95), 0, Math.PI * 2);
+            ctx.fill();
+            ctx.globalAlpha = 0.36 * pulse * p.alpha;
+            ctx.strokeStyle = '#fef08a';
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.arc(0, 0, Math.round(rm.goldHaloRx + 1.5), 0, Math.PI * 2);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+
+        // 悬停可点击高亮环
+        if (p.hovered && p.phase !== 'collect') {
+          ctx.save();
+          ctx.globalAlpha = 0.76 * p.alpha;
+          ctx.strokeStyle = p.isGold ? '#facc15' : p.isHorse ? '#fb923c' : '#fde047';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(drawX, drawY - rm.centerOffsetY, rm.hoverRadius, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        const crop = p.pickupCrop && p.pickupCrop.w > 0 && p.pickupCrop.h > 0 ? p.pickupCrop : null;
+        const hoverBoost = p.hovered && p.phase !== 'collect' ? 1.07 : 1;
+
+        ctx.save();
+        ctx.imageSmoothingEnabled = false;
+        ctx.globalAlpha = Math.min(1, Math.max(0, p.alpha));
+        ctx.translate(drawX, drawY - rm.centerOffsetY);
+        ctx.scale(squashX * hoverBoost, squashY * hoverBoost);
+
+        if (pickupImg && crop && typeof ctx.drawImage === 'function') {
+          const dw = rm.drawW;
+          const dh = rm.drawH;
+          ctx.drawImage(pickupImg, crop.x, crop.y, crop.w, crop.h, -Math.round(dw / 2), -Math.round(dh / 2), dw, dh);
+        } else {
+          // 68 核心态或无图兜底：清晰像素胶囊占位
+          const rw = Math.round(16 * effectiveScale);
+          const rh = Math.round(10 * effectiveScale);
+          ctx.fillStyle = p.isGold ? '#facc15' : p.isHorse ? '#fb923c' : '#60a5fa';
+          ctx.fillRect(-Math.round(rw / 2), -Math.round(rh / 2), rw, rh);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, -Math.round(rh / 2), Math.round(rw / 2), rh);
+        }
+        ctx.restore();
+
+        // 金药丸偶尔叠加微闪星点
+        if (p.isGold && p.phase === 'idle' && isDrawableImage(starFlashImg) && Math.sin(p.goldGlowPhase || 0) > 0.85) {
+          ctx.save();
+          ctx.globalAlpha = 0.6 * p.alpha;
+          ctx.fillStyle = '#fef9c3';
+          ctx.fillRect(drawX + 10, drawY - 18, 3, 3);
+          ctx.fillRect(drawX - 12, drawY - 4, 2, 2);
+          ctx.restore();
+        }
+      }
+    }
+
+    /**
+     * 层 4C-3：吞服药丸后的以撒风格紧凑单行羊皮纸横幅（[药丸 HUD 图标] [官中药丸效果名] + 首次纯红「新！」）。
+     */
+    _drawPillBanner(banner, pet, viewport, workArea, assets) {
+      if (!banner || !banner.active || !banner.nameZh) return;
+      const alpha = Number.isFinite(banner.alpha) ? Math.min(1, Math.max(0, banner.alpha)) : 0;
+      if (alpha <= 0.01) return;
+
+      const ctx = this.ctx;
+      const bmfont = assets && assets.bmfont && typeof assets.bmfont.drawText === 'function' ? assets.bmfont : null;
+      const pillImages = assets && assets.pillImages ? assets.pillImages : null;
+      const cardImages = assets && assets.cardImages ? assets.cardImages : null;
+      const hudImg =
+        (pillImages && isDrawableImage(pillImages.uiCardspills) && pillImages.uiCardspills) ||
+        (cardImages && isDrawableImage(cardImages.uiCardspills) && cardImages.uiCardspills) ||
+        null;
+      const pickupImg = pillImages && isDrawableImage(pillImages.pickup) ? pillImages.pickup : null;
+
+      let spriteImg = null;
+      let spriteCrop = null;
+      if (hudImg && banner.hudCrop && banner.hudCrop.w > 0 && banner.hudCrop.h > 0) {
+        spriteImg = hudImg;
+        spriteCrop = banner.hudCrop;
+      } else if (pickupImg && banner.pickupCrop && banner.pickupCrop.w > 0 && banner.pickupCrop.h > 0) {
+        spriteImg = pickupImg;
+        spriteCrop = banner.pickupCrop;
+      }
+      const hasPillSprite = Boolean(spriteImg && spriteCrop && typeof ctx.drawImage === 'function');
+
+      const layout = computePillBannerLayout(banner, bmfont, hasPillSprite);
+      const rect = computeReminderHintRect(pet, layout.boxW, layout.boxH, viewport, workArea);
+      const x = rect.x;
+      const y = rect.y;
+
+      const drawText = (text, tx, ty, opts = {}) => {
+        const str = text ? String(text) : '';
+        if (!str) return;
+        const scale = Number.isFinite(opts.scale) ? opts.scale : layout.textScale;
+        const color = opts.color || INK_PRIMARY;
+        if (bmfont) {
+          bmfont.drawText(ctx, str, tx, ty, {
+            scale,
+            color,
+            align: 'left',
+            jitter: opts.jitter || 'handwritten',
+            seed: opts.seed || str,
+          });
+          return;
+        }
+        ctx.save();
+        ctx.font = `700 ${Math.max(10, Math.round(16 * scale))}px "IsaacPixelCJK", "Microsoft YaHei UI", sans-serif`;
+        ctx.fillStyle = color;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        ctx.fillText(str, Math.round(tx), Math.round(ty));
+        ctx.restore();
+      };
+
+      ctx.save();
+      try {
+        ctx.globalAlpha = alpha * 0.97;
+        ctx.imageSmoothingEnabled = false;
+
+        const paperImg = assets && assets.uiPromptRebirthImage ? assets.uiPromptRebirthImage : null;
+        drawTornPaperNineSlice(ctx, paperImg, x, y, layout.boxW, layout.boxH);
+
+        let cursorX = Math.round(x + (layout.boxW - layout.contentW) / 2);
+
+        if (hasPillSprite) {
+          const iconX = cursorX;
+          const iconY = Math.round(y + (layout.boxH - layout.iconSize) / 2);
+          ctx.save();
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(
+            spriteImg,
+            spriteCrop.x,
+            spriteCrop.y,
+            spriteCrop.w,
+            spriteCrop.h,
+            iconX,
+            iconY,
+            layout.iconSize,
+            layout.iconSize
+          );
+          ctx.restore();
+          cursorX += layout.iconSize + layout.gapIconText;
+        }
+
+        const titleColor =
+          banner.polarity === 'negative' ? '#6b1d45' : banner.isGold ? '#784800' : INK_PRIMARY;
+        const titleY = Math.round(y + (layout.boxH - layout.titleH) / 2);
+        drawText(layout.titleStr, cursorX, titleY, {
+          scale: layout.textScale,
+          color: titleColor,
+          jitter: 'handwritten',
+          seed: `pill-bn-t:${banner.effectId}`,
+        });
+
+        if (layout.isNew && layout.badgeStr) {
+          const badgeX = cursorX + layout.titleW + layout.gapNew;
+          const badgeY = Math.round(y + (layout.boxH - layout.badgeH) / 2);
+          drawText(layout.badgeStr, badgeX, badgeY, {
+            scale: layout.textScale,
+            color: layout.badgeColor,
+            jitter: 'handwritten',
+            seed: `pill-bn-new:${banner.effectId}`,
+          });
+        }
+      } finally {
+        ctx.restore();
+      }
+    }
+
+    /**
      * 层 4B-0：塔罗牌临时光环/氛围视觉特效（安全可复原，到期自动消失）。
      */
     _drawPetTempAura(pet) {
@@ -1847,6 +2180,73 @@
         ctx.beginPath();
         ctx.arc(cx, cy, r * 1.08, 0, Math.PI * 2);
         ctx.stroke();
+      } else if (aura === 'toxic_gas') {
+        ctx.globalAlpha = 0.34 * pulse;
+        ctx.fillStyle = '#4ade80';
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.24, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 0.72 * pulse;
+        ctx.strokeStyle = '#22c55e';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.36, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (aura === 'bad_trip' || aura === 'goofy_face') {
+        ctx.globalAlpha = 0.3 * pulse;
+        ctx.fillStyle = aura === 'bad_trip' ? '#a855f7' : '#f472b6';
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.18, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 0.72 * pulse;
+        ctx.strokeStyle = '#fde047';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.3, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (aura === 'pretty_fly') {
+        const orbitR = r * 1.28;
+        const baseAng = Date.now() * 0.005;
+        for (let k = 0; k < 2; k += 1) {
+          const ang = baseAng + k * Math.PI;
+          const fx = Math.round(cx + Math.cos(ang) * orbitR);
+          const fy = Math.round(cy + Math.sin(ang) * orbitR * 0.72);
+          ctx.globalAlpha = 0.9;
+          ctx.fillStyle = '#1f2937';
+          ctx.fillRect(fx - 3, fy - 2, 6, 4);
+          ctx.fillStyle = '#e2e8f0';
+          ctx.fillRect(fx - 4, fy - 4, 3, 2);
+          ctx.fillRect(fx + 1, fy - 4, 3, 2);
+        }
+      } else if (aura === 'pink_charm' || aura === 'lemon_glow' || aura === 'rainbow_sunshine') {
+        const fill =
+          aura === 'pink_charm' ? '#f472b6' : aura === 'lemon_glow' ? '#fde047' : '#38bdf8';
+        const stroke =
+          aura === 'pink_charm' ? '#fbcfe8' : aura === 'lemon_glow' ? '#fef9c3' : '#facc15';
+        ctx.globalAlpha = 0.3 * pulse;
+        ctx.fillStyle = fill;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 0.72 * pulse;
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.32, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (aura === 'retro_pixel') {
+        ctx.globalAlpha = 0.4 * pulse;
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(Math.round(cx - r), Math.round(cy - r), Math.round(r * 2), Math.round(r * 2));
+      }
+      if (pet.tempFrozen) {
+        ctx.globalAlpha = 0.45;
+        ctx.strokeStyle = '#93c5fd';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.06, 0, Math.PI * 2);
+        ctx.stroke();
       }
       ctx.restore();
     }
@@ -1891,7 +2291,9 @@
             ctx.globalAlpha *= 0.62;
           }
           if (typeof ctx.filter === 'string') {
-            if (pet.tempAura === 'stone') {
+            if (pet.tempFilter === 'retro_pixel') {
+              ctx.filter = 'contrast(1.35) saturate(1.4)';
+            } else if (pet.tempAura === 'stone') {
               ctx.filter = 'grayscale(90%) contrast(1.1)';
             } else if (pet.tempAura === 'dark_eclipse') {
               ctx.filter = 'invert(0.86) hue-rotate(180deg)';
@@ -1899,7 +2301,12 @@
               ctx.filter = 'saturate(1.45) brightness(0.95)';
             }
           }
-          ctx.translate(snappedGx, snappedGy);
+          const wobbleOffsetX = pet.tempWobble ? Math.round(Math.sin(Date.now() * 0.02) * 4) : 0;
+          const wobbleRotRad = pet.tempWobble ? Math.sin(Date.now() * 0.014) * 0.14 : 0;
+          ctx.translate(snappedGx + wobbleOffsetX, snappedGy);
+          if (wobbleRotRad !== 0) {
+            ctx.rotate(wobbleRotRad);
+          }
           const flipCombined = Boolean(pet.facingFlipX) !== Boolean(f.microFlipX);
           if (flipCombined) {
             ctx.scale(-1, 1);
@@ -2354,6 +2761,9 @@
       if (frame.cards && Array.isArray(frame.cards)) {
         this._drawCards(frame.cards, assets);
       }
+      if (frame.pills && Array.isArray(frame.pills)) {
+        this._drawPills(frame.pills, assets);
+      }
       if (frame.fx && frame.fx.bombs) {
         this._drawBombs(frame.fx.bombs, assets);
       }
@@ -2366,10 +2776,15 @@
       if (frame.fx && frame.fx.cardParticles) {
         this._drawCardParticles(frame.fx.cardParticles);
       }
+      if (frame.fx && frame.fx.pillParticles) {
+        this._drawCardParticles(frame.fx.pillParticles);
+      }
       if (frame.fx && frame.fx.bombExplosions) {
         this._drawBombExplosions(frame.fx.bombExplosions, assets);
       }
-      if (frame.cardBanner && frame.cardBanner.active) {
+      if (frame.pillBanner && frame.pillBanner.active) {
+        this._drawPillBanner(frame.pillBanner, frame.pet, frame.viewport, frame.workArea, assets);
+      } else if (frame.cardBanner && frame.cardBanner.active) {
         this._drawCardBanner(frame.cardBanner, frame.pet, frame.viewport, frame.workArea, assets);
       } else if (frame.reminderHint && frame.reminderHint.active) {
         this._drawReminderHint(frame.reminderHint, frame.pet, frame.viewport, frame.workArea, assets);
@@ -2401,5 +2816,7 @@
     computeReminderHintRect,
     resolveCardBannerNewBadgeText,
     computeCardBannerLayout,
+    computePillBannerLayout,
+    computePillRenderMetrics,
   };
 });
