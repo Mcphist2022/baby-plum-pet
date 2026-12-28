@@ -1875,6 +1875,77 @@
     };
   }
 
+  /**
+   * XVII - 星星专属：从当前尚未收集的道具差集中随机点亮 1 件道具（去重排序、同步深口袋上限）；
+   * 已全图鉴时不做任何道具/硬币/钥匙/数值兜底改动，直接返回 allCollected: true。
+   */
+  function unlockRandomUncollectedItem(economyInput, basementInput, catalogInput, options = {}) {
+    const catalog = ensureCatalog(catalogInput);
+    const rng = createSafeRng(options);
+    const curBasement = sanitizeBasementState(basementInput);
+    const curEconomy = syncEconomyWithCollection(economyInput, curBasement.collected_item_ids, options);
+
+    const collectedSet = new Set(curBasement.collected_item_ids);
+    const uncollected = [];
+    for (let i = 0; i < catalog.items.length; i += 1) {
+      const item = catalog.items[i];
+      if (!item || !Number.isSafeInteger(item.id) || collectedSet.has(item.id)) continue;
+      uncollected.push(item);
+    }
+
+    if (uncollected.length === 0) {
+      return {
+        ok: true,
+        unlocked: false,
+        allCollected: true,
+        item: null,
+        deepPocketsUnlocked: false,
+        collectedCount: collectedSet.size,
+        totalCount: catalog.items.length,
+        economy: curEconomy,
+        basement: curBasement,
+      };
+    }
+
+    const picked = uncollected[Math.min(uncollected.length - 1, Math.floor(rng() * uncollected.length))];
+    const { ids: nextCollected } = appendCollectedId(curBasement.collected_item_ids, picked.id);
+    const deepPocketsUnlocked = !curEconomy.has_deep_pockets && picked.id === DEEP_POCKETS_ITEM_ID;
+    const nextEconomy = syncEconomyWithCollection(curEconomy, nextCollected, options);
+    const nextBasement = Object.assign({}, curBasement, {
+      collected_item_ids: nextCollected,
+    });
+
+    const nameZh = picked.name_zh || picked.name_en || `#${picked.id}`;
+    const nameEn = picked.name_en || '';
+    const itemPayload = {
+      id: picked.id,
+      nameZh,
+      nameEn,
+      name_zh: nameZh,
+      name_en: nameEn,
+      quality: picked.quality,
+      iconPath: picked.local_path || null,
+      atlasX: picked.atlas_x,
+      atlasY: picked.atlas_y,
+      atlas_x: picked.atlas_x,
+      atlas_y: picked.atlas_y,
+      width: picked.width || 32,
+      height: picked.height || 32,
+    };
+
+    return {
+      ok: true,
+      unlocked: true,
+      allCollected: false,
+      item: itemPayload,
+      deepPocketsUnlocked,
+      collectedCount: nextCollected.length,
+      totalCount: catalog.items.length,
+      economy: nextEconomy,
+      basement: nextBasement,
+    };
+  }
+
   function getMysteryGiftSpriteMeta(catalogInput) {
     if (itemCatalog && typeof itemCatalog.getMysteryGiftSpriteMeta === 'function') {
       return itemCatalog.getMysteryGiftSpriteMeta(catalogInput);
@@ -1937,6 +2008,7 @@
     triggerDiceRoom,
     closeDiceRoom,
     queryCollection,
+    unlockRandomUncollectedItem,
     buildBasementView,
     getMysteryGiftSpriteMeta,
   };

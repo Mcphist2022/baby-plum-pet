@@ -1041,6 +1041,12 @@
         })
       : null;
 
+    const specialDropPool = ns.SpecialDropPool
+      ? new ns.SpecialDropPool({
+          eventBus,
+        })
+      : null;
+
     const pillBurstRunner =
       pillEffectsApi && typeof pillEffectsApi.PillBurstRunner === 'function'
         ? new pillEffectsApi.PillBurstRunner({
@@ -1153,6 +1159,7 @@
       active: false,
       type: '',
       text: '',
+      itemIcon: null,
       startedAt: 0,
       durationMs: remindersApi ? remindersApi.REMINDER_HINT_DURATION_MS : 4000,
       alpha: 0,
@@ -1233,6 +1240,7 @@
       reminderHint.active = true;
       reminderHint.type = type;
       reminderHint.text = label;
+      reminderHint.itemIcon = null;
       reminderHint.startedAt = nowMs;
       reminderHint.durationMs = remindersApi ? remindersApi.REMINDER_HINT_DURATION_MS : 4000;
       reminderHint.alpha = 0.05;
@@ -1244,9 +1252,62 @@
       reminderHint.active = true;
       reminderHint.type = 'v102_toast';
       reminderHint.text = text.trim();
+      reminderHint.itemIcon = null;
       reminderHint.startedAt = nowMs;
       reminderHint.durationMs = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 2600;
       reminderHint.alpha = 0.05;
+    }
+
+    /**
+     * 复用「幸运+1」同款桌面羊皮纸横幅样式，直接展示「+ [道具图标] [道具官中]」（供 XVII-星星等调用）。
+     */
+    function showItemUnlockBanner(item, options = null) {
+      if (!item || typeof item !== 'object') return null;
+      const nameZh =
+        (typeof item.nameZh === 'string' && item.nameZh.trim()) ||
+        (typeof item.name_zh === 'string' && item.name_zh.trim()) ||
+        (typeof item.nameEn === 'string' && item.nameEn.trim()) ||
+        (Number.isSafeInteger(Number(item.id)) ? `#${item.id}` : '');
+      if (!nameZh) return null;
+      const opts = options && typeof options === 'object' ? options : {};
+      const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : performance.now();
+      const durationMs = Number.isFinite(opts.durationMs) && opts.durationMs > 0 ? opts.durationMs : 3200;
+      const atlasX = Number.isFinite(item.atlasX)
+        ? item.atlasX
+        : Number.isFinite(item.atlas_x)
+          ? item.atlas_x
+          : null;
+      const atlasY = Number.isFinite(item.atlasY)
+        ? item.atlasY
+        : Number.isFinite(item.atlas_y)
+          ? item.atlas_y
+          : null;
+      const width = Number.isFinite(item.width) && item.width > 0 ? item.width : 32;
+      const height = Number.isFinite(item.height) && item.height > 0 ? item.height : 32;
+      const iconPath =
+        typeof item.iconPath === 'string' && item.iconPath
+          ? item.iconPath
+          : typeof item.local_path === 'string' && item.local_path
+            ? item.local_path
+            : null;
+
+      reminderHint.active = true;
+      reminderHint.type = 'item_unlock';
+      reminderHint.text = `+ ${nameZh}`;
+      reminderHint.itemIcon = {
+        id: Number.isSafeInteger(Number(item.id)) ? Number(item.id) : 0,
+        nameZh,
+        prefix: '+',
+        iconPath,
+        atlasX,
+        atlasY,
+        width,
+        height,
+      };
+      reminderHint.startedAt = nowMs;
+      reminderHint.durationMs = durationMs;
+      reminderHint.alpha = 0.05;
+      return Object.assign({}, reminderHint);
     }
 
     // v1.0.2 全屏防打扰状态缓存（1000ms TTL 同步主进程 isFullscreenAppActive，支持 force 即时刷新避免状态粘滞）
@@ -1956,6 +2017,88 @@
     }
 
     /**
+     * 处理桌面特殊掉落物（红心软糖 / 魂心冰饮 / 地下室钥匙）被点击拾取：
+     *   - 强制透传 fromCard / fromPill 标记，绝不二次触发自然掉落套娃；
+     *   - heart_red / heart_soul：立刻触发糖梅喂食开心演出 + 免费状态回复（满值照常允许）；
+     *   - key：直接调用主进程 IPC 奖励 +1 地下室钥匙并实时同步面板。
+     */
+    function handleDesktopSpecialDropCollected(collected, nowMs = performance.now()) {
+      if (!collected || typeof collected !== 'object') return null;
+      const fromCard = Boolean(collected.fromCard);
+      const fromPill = Boolean(collected.fromPill);
+      const particlePool = cardPool || pillPool;
+      if (particlePool && typeof particlePool.spawnParticles === 'function') {
+        particlePool.spawnParticles(collected.particlePreset || 'stars', collected.x, collected.y, 12);
+      }
+
+      if (collected.action === 'feed') {
+        audioManager.unlock();
+        if (!collected.pickupSfxEmitted) {
+          const pickupSfx =
+            collected.pickupSfx || (collected.kind === 'heart_soul' ? 'heart_soul_pickup' : 'heart_red_pickup');
+          audioManager.play(pickupSfx);
+        }
+        eventBus.emit('pet:feed_happy', {
+          supplyId: collected.supplyId || '',
+          supplyName: collected.labelZh || '',
+          spentCoins: 0,
+          fromCard,
+          fromPill,
+          fromSpecialDrop: true,
+          suppressSfx: true,
+          timestamp: nowMs,
+        });
+        showPetToast(collected.labelZh || '投喂成功', 2200, nowMs);
+        if (bridge && typeof bridge.feedSpecialDrop === 'function') {
+          bridge
+            .feedSpecialDrop({
+              kind: collected.kind,
+              supplyId: collected.supplyId,
+              fromCard,
+              fromPill,
+            })
+            .catch(() => {});
+        }
+        return {
+          ok: true,
+          kind: collected.kind,
+          action: 'feed',
+          supplyId: collected.supplyId,
+          fromCard,
+          fromPill,
+        };
+      }
+
+      if (collected.action === 'grant_key') {
+        audioManager.unlock();
+        if (!collected.pickupSfxEmitted) {
+          audioManager.play(collected.pickupSfx || 'key_pickup');
+        }
+        if (bridge && typeof bridge.grantBasementKey === 'function') {
+          bridge
+            .grantBasementKey({ amount: 1 })
+            .then((res) => {
+              if (!res || !res.ok) return;
+              showPetToast(res.maxed ? '钥匙已满' : '+1 钥匙', 2200, performance.now());
+            })
+            .catch(() => {});
+        } else {
+          showPetToast('+1 钥匙', 2200, nowMs);
+        }
+        return {
+          ok: true,
+          kind: collected.kind,
+          action: 'grant_key',
+          amount: 1,
+          fromCard,
+          fromPill,
+        };
+      }
+
+      return null;
+    }
+
+    /**
      * 可复用的批量药丸自动连发调度入口（供金药丸 #14 与后续 Batch 5 XIV-节制？共用）：
      *   - 立即清理旧连发队列防重叠/泄漏；
      *   - 第 1 个效果立刻执行，后续每隔 ~850ms 依次触发音效、安全演出（fromPill:true）、进度横幅与图鉴入库。
@@ -2196,7 +2339,12 @@
         return true;
       }
 
-      if (kind === 'card' || kind === 'tarot_card_upright' || kind === 'tarot_card_reverse') {
+      if (
+        kind === 'card' ||
+        kind === 'tarot_card_upright' ||
+        kind === 'tarot_card_reverse' ||
+        kind === 'tarot_card_specific'
+      ) {
         if (!assetsAvail.card || !cardPool || !pocketCatalog || !pocketCatalog.ready) {
           emitDev({ ok: false, reason: 'missing_tarot_card_assets' });
           return false;
@@ -2205,17 +2353,32 @@
           emitDev({ ok: false, reason: 'card_cap_reached' });
           return false;
         }
-        const forceReversed =
-          kind === 'tarot_card_reverse' ? true : kind === 'tarot_card_upright' ? false : undefined;
-        const picked =
-          typeof ns.pickRandomTarotCard === 'function'
-            ? ns.pickRandomTarotCard(
-                pocketCatalog,
-                pocketCodex.collected_tarot_ids,
-                Math.random,
-                forceReversed !== undefined ? { forceReversed } : null
-              )
-            : null;
+        let picked = null;
+        const explicitCardId =
+          devMeta && Number.isSafeInteger(Number(devMeta.cardId)) ? Number(devMeta.cardId) : null;
+        if (kind === 'tarot_card_specific' || explicitCardId !== null) {
+          const allCards = [
+            ...(Array.isArray(pocketCatalog.tarot_cards) ? pocketCatalog.tarot_cards : []),
+            ...(Array.isArray(pocketCatalog.reverse_tarot_cards) ? pocketCatalog.reverse_tarot_cards : []),
+          ];
+          picked = allCards.find((c) => c && Number(c.id) === explicitCardId) || null;
+          if (!picked) {
+            emitDev({ ok: false, reason: `card_not_found:${explicitCardId}` });
+            return false;
+          }
+        } else {
+          const forceReversed =
+            kind === 'tarot_card_reverse' ? true : kind === 'tarot_card_upright' ? false : undefined;
+          picked =
+            typeof ns.pickRandomTarotCard === 'function'
+              ? ns.pickRandomTarotCard(
+                  pocketCatalog,
+                  pocketCodex.collected_tarot_ids,
+                  Math.random,
+                  forceReversed !== undefined ? { forceReversed } : null
+                )
+              : null;
+        }
         if (!picked) {
           emitDev({ ok: false, reason: 'no_tarot_card_available' });
           return false;
@@ -2239,6 +2402,49 @@
           x: spawnedCard.targetX,
           y: spawnedCard.targetY,
           reason: `card#${spawnedCard.cardId}:${spawnedCard.reversed ? 'reverse' : 'upright'}:${spawnedCard.nameZh}`,
+        });
+        return true;
+      }
+
+      if (kind === 'special_drop') {
+        if (!specialDropPool) {
+          emitDev({ ok: false, reason: 'no_special_drop_pool' });
+          return false;
+        }
+        const dropKind =
+          devMeta && typeof devMeta.dropKind === 'string' && devMeta.dropKind
+            ? devMeta.dropKind
+            : devMeta && typeof devMeta.specialDropKind === 'string'
+              ? devMeta.specialDropKind
+              : '';
+        if (typeof ns.isValidSpecialDropKind === 'function' && !ns.isValidSpecialDropKind(dropKind)) {
+          emitDev({ ok: false, reason: `invalid_special_drop_kind:${dropKind}` });
+          return false;
+        }
+        if (specialDropPool.getActiveDropCount() >= specialDropPool.getMaxDrops()) {
+          emitDev({ ok: false, reason: 'special_drop_cap_reached' });
+          return false;
+        }
+        const spawnedDrop = specialDropPool.spawnDrop({
+          kind: dropKind,
+          originX: currentPet.x,
+          originY: currentPet.y,
+          source,
+          fromCard: devMeta && 'fromCard' in devMeta ? Boolean(devMeta.fromCard) : true,
+          fromPill: Boolean(devMeta && devMeta.fromPill),
+          workArea,
+          viewport,
+          timestamp,
+        });
+        if (!spawnedDrop) {
+          emitDev({ ok: false, reason: 'spawn_special_drop_failed' });
+          return false;
+        }
+        emitDev({
+          ok: true,
+          x: spawnedDrop.targetX,
+          y: spawnedDrop.targetY,
+          reason: `special_drop:${spawnedDrop.kind}:${spawnedDrop.labelZh}`,
         });
         return true;
       }
@@ -2375,6 +2581,12 @@
         const pillTargets = pillPool.getHitTargets();
         for (let i = 0; i < pillTargets.length; i += 1) {
           targets.push(pillTargets[i]);
+        }
+      }
+      if (specialDropPool) {
+        const specialTargets = specialDropPool.getHitTargets();
+        for (let i = 0; i < specialTargets.length; i += 1) {
+          targets.push(specialTargets[i]);
         }
       }
       if (stateMachine.isPetInteractive()) {
@@ -2684,6 +2896,19 @@
           beginPointerPress(event);
           inputRouter.cancel();
           handleDesktopPillSwallowed(swallowedPill, clickNow);
+          return;
+        }
+      }
+
+      // v1.0.2 Batch 5A 桌面特殊掉落物（红心软糖 / 魂心冰饮 / 地下室钥匙）点击拾取优先级高于宠物手势
+      if (event.button === 0 && specialDropPool) {
+        audioManager.unlock();
+        const clickNow = performance.now();
+        const pickedDrop = specialDropPool.collectDropAt(event.clientX, event.clientY, clickNow);
+        if (pickedDrop) {
+          beginPointerPress(event);
+          inputRouter.cancel();
+          handleDesktopSpecialDropCollected(pickedDrop, clickNow);
           return;
         }
       }
@@ -3069,6 +3294,7 @@
         if (coinPool) coinPool.clear();
         if (cardPool) cardPool.clear();
         if (pillPool) pillPool.clear();
+        if (specialDropPool) specialDropPool.clear();
         cancelPillBurstSequence();
         if (bombPool) bombPool.clear();
         if (petTempEffects) petTempEffects.reset();
@@ -3123,6 +3349,7 @@
           if (coinPool) coinPool.clear();
           if (cardPool) cardPool.clear();
           if (pillPool) pillPool.clear();
+          if (specialDropPool) specialDropPool.clear();
           cancelPillBurstSequence();
           if (bombPool) bombPool.clear();
           if (petTempEffects) petTempEffects.reset();
@@ -3163,7 +3390,9 @@
           }
         } else if (payload.to === 'happy') {
           suppressNormalCoinForCurrentAction = true;
-          triggerV102ActionRoll('happy', { timestamp: ts });
+          if (!payload.fromCard && !payload.fromPill) {
+            triggerV102ActionRoll('happy', { timestamp: ts });
+          }
         } else if (payload.to === 'idle') {
           suppressNormalCoinForCurrentAction = false;
         }
@@ -3186,6 +3415,7 @@
         if (coinPool) coinPool.clear();
         if (cardPool) cardPool.clear();
         if (pillPool) pillPool.clear();
+        if (specialDropPool) specialDropPool.clear();
         cancelPillBurstSequence();
         if (bombPool) bombPool.clear();
         if (petTempEffects) petTempEffects.reset();
@@ -3372,6 +3602,11 @@
             if (!payload || typeof payload.kind !== 'string') return;
             spawnV102Drop(payload.kind, 'dev_trigger', performance.now(), {
               accelerator: typeof payload.accelerator === 'string' ? payload.accelerator : '',
+              cardId: payload.cardId,
+              reversed: payload.reversed,
+              dropKind: payload.dropKind,
+              fromCard: payload.fromCard,
+              fromPill: payload.fromPill,
             });
           })
         );
@@ -3475,6 +3710,10 @@
       if (pillPool) {
         pillPool.update(safeDtMs, now);
         pillPool.updateHover(mouse);
+      }
+      if (specialDropPool) {
+        specialDropPool.update(safeDtMs, now);
+        specialDropPool.updateHover(mouse);
       }
       if (petTempEffects) {
         petTempEffects.update(safeDtMs);
@@ -3648,12 +3887,14 @@
         cardBanner: cardPool ? cardPool.getBannerState() : null,
         pills: pillPool ? pillPool.getPillSlots() : [],
         pillBanner: pillPool ? pillPool.getBannerState() : null,
+        specialDrops: specialDropPool ? specialDropPool.getDropSlots() : [],
         walletCoins: Number.isFinite(economySnapshot.coins) ? economySnapshot.coins : 0,
         reminderHint: reminderHint.active
           ? {
               active: true,
               type: reminderHint.type,
               text: reminderHint.text,
+              itemIcon: reminderHint.itemIcon ? Object.assign({}, reminderHint.itemIcon) : null,
               alpha: reminderHint.alpha,
             }
           : null,
@@ -3764,6 +4005,7 @@
       if (coinPool) coinPool.clear();
       if (cardPool) cardPool.clear();
       if (pillPool) pillPool.clear();
+      if (specialDropPool) specialDropPool.clear();
       cancelPillBurstSequence();
       if (bombPool) bombPool.clear();
       if (petTempEffects) petTempEffects.reset();
@@ -3935,6 +4177,33 @@
       },
       spawnV102Drop: (kind, source = 'dev_trigger', devMeta = null) =>
         spawnV102Drop(kind, source, performance.now(), devMeta),
+      spawnSpecialDrop: (dropKind, options = null) =>
+        spawnV102Drop(
+          'special_drop',
+          options && typeof options.source === 'string' ? options.source : 'card',
+          performance.now(),
+          Object.assign({ dropKind, fromCard: true }, options && typeof options === 'object' ? options : null)
+        ),
+      getSpecialDropStatus: () => ({
+        activeDrops: specialDropPool ? specialDropPool.getActiveDropCount() : 0,
+        slots: specialDropPool
+          ? specialDropPool
+              .getDropSlots()
+              .filter((d) => d.active)
+              .map((d) => ({
+                kind: d.kind,
+                labelZh: d.labelZh,
+                action: d.action,
+                supplyId: d.supplyId,
+                fromCard: d.fromCard,
+                fromPill: d.fromPill,
+                phase: d.phase,
+                x: Math.round(d.x),
+                y: Math.round(d.y),
+              }))
+          : [],
+      }),
+      showItemUnlockBanner: (item, options = null) => showItemUnlockBanner(item, options),
       reloadAssetsNow: () =>
         bridge && typeof bridge.getAssetBundle === 'function'
           ? bridge.getAssetBundle().then((nextBundle) => reloadAssetsFromBundle(nextBundle))
@@ -3956,6 +4225,8 @@
       bombPool,
       cardPool,
       pillPool,
+      specialDropPool,
+      showItemUnlockBanner,
       pillTempEffects,
       pillBurstRunner,
       triggerPillBurstSequence,

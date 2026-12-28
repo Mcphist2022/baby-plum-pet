@@ -136,6 +136,8 @@ const CHANNELS = Object.freeze({
   BASEMENT_TRIGGER_DICE: 'baby-plum:basement-trigger-dice',
   BASEMENT_CLOSE_DICE: 'baby-plum:basement-close-dice',
   BASEMENT_QUERY_COLLECTION: 'baby-plum:basement-query-collection',
+  BASEMENT_GRANT_KEY: 'baby-plum:basement-grant-key',
+  CARE_FEED_DROP: 'baby-plum:care-feed-drop',
   UPDATE_GET_STATE: 'baby-plum:update-get-state',
   UPDATE_CHECK: 'baby-plum:update-check',
   UPDATE_ACTION: 'baby-plum:update-action',
@@ -151,6 +153,7 @@ const CHANNELS = Object.freeze({
   GET_POCKET_CATALOG: 'baby-plum:get-pocket-catalog',
   POCKET_COLLECT_CARD: 'baby-plum:pocket-collect-card',
   POCKET_COLLECT_PILL: 'baby-plum:pocket-collect-pill',
+  POCKET_UNLOCK_RANDOM_ITEM: 'baby-plum:pocket-unlock-random-item',
   DEV_TRIGGER: 'baby-plum:dev-trigger',
   DEV_TRIGGER_RESULT: 'baby-plum:dev-trigger-result',
   ASSETS_RELOADED: 'baby-plum:assets-reloaded',
@@ -260,6 +263,13 @@ const V102_SFX_SLOTS = Object.freeze([
   'thumbs_up_amplified',
   'thumbs_down_amplified',
   'fart_mega',
+  'defeat_splat',
+  'defeat_0',
+  'defeat_2',
+  'heart_drop',
+  'heart_red_pickup',
+  'key_drop',
+  'key_pickup',
 ]);
 
 const agentQuotaService = new AgentQuotaService();
@@ -482,13 +492,15 @@ function scanSfxBundleOnce(skillsConfig, resolveOptsOverride = null) {
       try {
         if (fs.existsSync(fullPath)) {
           const stat = fs.statSync(fullPath);
-          if (stat.isFile() && stat.size > 0) {
+          if (stat.isFile() && stat.size >= 12) {
             const buf = fs.readFileSync(fullPath);
-            resolved = {
-              url: pathToFileURL(fullPath).href,
-              dataBase64: buf.toString('base64'),
-            };
-            break;
+            if (buf.toString('latin1', 0, 4) === 'RIFF' && buf.toString('latin1', 8, 12) === 'WAVE') {
+              resolved = {
+                url: pathToFileURL(fullPath).href,
+                dataBase64: buf.toString('base64'),
+              };
+              break;
+            }
           }
         }
       } catch (_error) {
@@ -576,6 +588,9 @@ function loadAssetBundleOnce() {
       pillPickup: readRawTextIfExists('v102/pocket/005.071_pill blue-blue.anm2'),
       pillGold: readRawTextIfExists('v102/pocket/005.084_pill gold-gold.anm2'),
       pillHorse: readRawTextIfExists('v102/pocket/005.071_horse pill blue-blue.anm2'),
+      pickupHeartRed: readRawTextIfExists('v102/pickups/005.011_heart.anm2'),
+      pickupHeartSoul: readRawTextIfExists('v102/pickups/005.013_heart (soul).anm2'),
+      pickupKey: readRawTextIfExists('v102/pickups/005.031_key.anm2'),
       optionsMenu: readRawTextIfExists('ui_theme/main_menu/optionsmenu.anm2'),
     },
     images: {
@@ -606,6 +621,8 @@ function loadAssetBundleOnce() {
       uiCardspills: rawImageUrlIfExists('v102/pocket/ui_cardspills.png'),
       starFlash: rawImageUrlIfExists('v102/pocket/effect_023_starflash.png'),
       pillPickup: rawImageUrlIfExists('v102/pocket/pickup_007_pill.png'),
+      pickupHeart: rawImageUrlIfExists('v102/pickups/pickup_001_heart.png'),
+      pickupKey: rawImageUrlIfExists('v102/pickups/pickup_003_key.png'),
       uiHearts: rawImageUrlIfExists('ui_theme/hearts/ui_hearts.png'),
       hudPickups: rawImageUrlIfExists('ui_theme/paper/hudpickups.png'),
       uiEmptyScreen: menuEmptyScreenUrl,
@@ -1717,6 +1734,196 @@ function handleQueryBasementCollectionInMain(filters) {
   const cfg = latestConfigCache || loadUserConfig();
   const catalog = loadItemCatalogOnce();
   return basementCore.queryCollection(catalog, cfg.basement, filters && typeof filters === 'object' ? filters : {});
+}
+
+const SPECIAL_DROP_SUPPLY_MAP = Object.freeze({
+  heart_red: 'heart_candy',
+  heart_soul: 'soul_soda',
+  heart_candy: 'heart_candy',
+  soul_soda: 'soul_soda',
+});
+
+/**
+ * 桌面特殊掉落物（地下室钥匙）安全奖励入口：严格限制单次合法增量（1..3，默认 1）并持久化广播，68 核心态零报错。
+ */
+function handleGrantBasementKeyInMain(payload = null, deps = null) {
+  const opts = deps && typeof deps === 'object' ? deps : {};
+  const rawAmount =
+    payload && typeof payload === 'object' && 'amount' in payload ? Number(payload.amount) : 1;
+  if (!Number.isSafeInteger(rawAmount) || rawAmount < 1 || rawAmount > 3) {
+    return { ok: false, reason: 'invalid_amount' };
+  }
+
+  const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+  const ecoCfg = getEconomyConfig();
+  const cfg = opts.config ? sanitizeBusinessConfig(opts.config) : latestConfigCache || loadUserConfig();
+  const res = economyCore.addKeys(cfg.economy, rawAmount, { nowMs, config: ecoCfg });
+  if (!res.ok) {
+    return { ok: false, reason: 'add_keys_failed' };
+  }
+
+  if (opts.dryRun) {
+    const catalog = opts.catalog || loadItemCatalogOnce();
+    return {
+      ok: true,
+      requested: rawAmount,
+      added: res.pocketAdded,
+      keys: res.economy.keys,
+      keyCap: res.keyCap || economyCore.DEFAULT_KEY_CAP || 99,
+      maxed: res.pocketAdded === 0,
+      economy: economyCore.buildEconomyView(res.economy, nowMs, ecoCfg),
+      basement: basementCore.buildBasementView(cfg.basement, catalog, { nowMs }),
+    };
+  }
+
+  const savedEco = persistEconomyLedger(res.economy);
+  broadcastEconomyAndPanel({
+    ok: true,
+    reason: 'special_drop_key',
+    skipCareNotice: true,
+  });
+  const latestCfg = latestConfigCache || cfg;
+  const catalog = opts.catalog || loadItemCatalogOnce();
+  return {
+    ok: true,
+    requested: rawAmount,
+    added: res.pocketAdded,
+    keys: savedEco.keys,
+    keyCap: res.keyCap || economyCore.DEFAULT_KEY_CAP || 99,
+    maxed: res.pocketAdded === 0,
+    economy: economyCore.buildEconomyView(savedEco, nowMs, ecoCfg),
+    basement: basementCore.buildBasementView(latestCfg.basement, catalog, { nowMs }),
+  };
+}
+
+/**
+ * 桌面特殊掉落物（红心软糖 / 魂心冰饮）免费喂食结算：不扣金币、满值照常允许，实时持久化并广播面板。
+ */
+function handleCareFeedDropInMain(payload, deps = null) {
+  if (!payload || typeof payload !== 'object') {
+    return { ok: false, reason: 'invalid_payload' };
+  }
+  const rawKey =
+    typeof payload.supplyId === 'string' && payload.supplyId
+      ? payload.supplyId
+      : typeof payload.kind === 'string'
+        ? payload.kind
+        : '';
+  const supplyId = SPECIAL_DROP_SUPPLY_MAP[rawKey] || '';
+  if (!supplyId) {
+    return { ok: false, reason: 'invalid_supply' };
+  }
+
+  const opts = deps && typeof deps === 'object' ? deps : {};
+  const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+  const ecoCfg = getEconomyConfig();
+  const cfg = opts.config ? sanitizeBusinessConfig(opts.config) : latestConfigCache || loadUserConfig();
+  const res = economyCore.applyFreeCareSupply(cfg.economy, supplyId, nowMs, ecoCfg);
+  if (!res.ok) {
+    return { ok: false, reason: res.reason || 'feed_failed' };
+  }
+
+  if (opts.dryRun) {
+    return {
+      ok: true,
+      supplyId,
+      supplyName: res.supply ? res.supply.name : '',
+      spentCoins: 0,
+      fromCard: Boolean(payload.fromCard),
+      fromPill: Boolean(payload.fromPill),
+      economy: economyCore.buildEconomyView(res.economy, nowMs, ecoCfg),
+    };
+  }
+
+  const savedEco = persistEconomyLedger(res.economy);
+  broadcastEconomyAndPanel({
+    ok: true,
+    reason: 'special_drop_feed',
+    skipCareNotice: true,
+  });
+  return {
+    ok: true,
+    supplyId,
+    supplyName: res.supply ? res.supply.name : '',
+    spentCoins: 0,
+    fromCard: Boolean(payload.fromCard),
+    fromPill: Boolean(payload.fromPill),
+    economy: economyCore.buildEconomyView(savedEco, nowMs, ecoCfg),
+  };
+}
+
+/**
+ * XVII - 星星专属 IPC：计算道具图鉴尚未收集的差集，未全收集时随机点亮 1 件道具并持久化广播；
+ * 已全图鉴时不做任何数值/硬币/钥匙兜底改动，仅返回 allCollected: true。
+ */
+function handleUnlockRandomItemInMain(deps = null) {
+  const opts = deps && typeof deps === 'object' ? deps : {};
+  const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+  const ecoCfg = getEconomyConfig();
+  const cfg = opts.config ? sanitizeBusinessConfig(opts.config) : latestConfigCache || loadUserConfig();
+  const catalog = opts.catalog || loadItemCatalogOnce();
+
+  const res = basementCore.unlockRandomUncollectedItem(cfg.economy, cfg.basement, catalog, {
+    nowMs,
+    rng: opts.rng,
+    economyConfig: ecoCfg,
+  });
+
+  let itemOut = null;
+  if (res.unlocked && res.item) {
+    const atlasUrl = rawImageUrlIfExists('items/items_atlas.png');
+    itemOut = Object.assign({}, res.item, {
+      iconPath: res.item.iconPath || atlasUrl || null,
+    });
+  }
+
+  if (!res.unlocked) {
+    // 已全图鉴：严格零写入、零数值/硬币/钥匙兜底改动
+    return {
+      ok: true,
+      unlocked: false,
+      allCollected: true,
+      item: null,
+      deepPocketsUnlocked: false,
+      collectedCount: res.collectedCount,
+      totalCount: res.totalCount,
+      economy: economyCore.buildEconomyView(res.economy, nowMs, ecoCfg),
+      basement: basementCore.buildBasementView(res.basement, catalog, { nowMs }),
+    };
+  }
+
+  if (opts.dryRun) {
+    return {
+      ok: true,
+      unlocked: true,
+      allCollected: false,
+      item: itemOut,
+      deepPocketsUnlocked: Boolean(res.deepPocketsUnlocked),
+      collectedCount: res.collectedCount,
+      totalCount: res.totalCount,
+      economy: economyCore.buildEconomyView(res.economy, nowMs, ecoCfg),
+      basement: basementCore.buildBasementView(res.basement, catalog, { nowMs }),
+    };
+  }
+
+  const saved = persistEconomyAndBasement(res.economy, res.basement);
+  broadcastEconomyAndPanel({
+    ok: true,
+    reason: 'pocket_unlock_random_item',
+    skipCareNotice: true,
+  });
+
+  return {
+    ok: true,
+    unlocked: true,
+    allCollected: false,
+    item: itemOut,
+    deepPocketsUnlocked: Boolean(res.deepPocketsUnlocked),
+    collectedCount: res.collectedCount,
+    totalCount: res.totalCount,
+    economy: economyCore.buildEconomyView(saved.economy, nowMs, ecoCfg),
+    basement: basementCore.buildBasementView(saved.basement, catalog, { nowMs }),
+  };
 }
 
 function flushConfigOnQuit() {
@@ -5240,12 +5447,296 @@ function dispatchDevReminderTrigger(type, options = null) {
   return okRes;
 }
 
+const DEV_TAROT_ROMAN_TO_UPRIGHT_ID = Object.freeze({
+  I: 2,
+  II: 3,
+  III: 4,
+  IV: 5,
+  V: 6,
+  VI: 7,
+  VII: 8,
+  VIII: 9,
+  IX: 10,
+  X: 11,
+  XI: 12,
+  XII: 13,
+  XIII: 14,
+  XIV: 15,
+  XV: 16,
+  XVI: 17,
+  XVII: 18,
+  XVIII: 19,
+  XIX: 20,
+  XX: 21,
+  XXI: 22,
+});
+
+const DEV_VALID_SPECIAL_DROP_KINDS = Object.freeze(['heart_red', 'heart_soul', 'key']);
+
+/**
+ * 解析开发态定向刷卡参数（支持正位 ID 1..22、逆位 ID 56..77、罗马编号 I..XXI 及逆位后缀 ?/r 或 reversed=1）。
+ * 非法或越界值严格返回 null。
+ */
+function resolveDevTarotCardId(rawCardId, rawReversed = null) {
+  if (rawCardId === null || rawCardId === undefined) return null;
+  const text = String(rawCardId).trim();
+  if (!text) return null;
+  const forceRevParam =
+    rawReversed === true ||
+    rawReversed === 1 ||
+    rawReversed === '1' ||
+    String(rawReversed || '').trim().toLowerCase() === 'true';
+
+  // 1. 纯数字（正位 1..22 或逆位 56..77）
+  if (/^\d+$/.test(text)) {
+    const n = Number(text);
+    if (n >= pocketCatalogCore.TAROT_UPRIGHT_MIN_ID && n <= pocketCatalogCore.TAROT_UPRIGHT_MAX_ID) {
+      return forceRevParam ? { cardId: n + 55, reversed: true } : { cardId: n, reversed: false };
+    }
+    if (n >= pocketCatalogCore.TAROT_REVERSE_MIN_ID && n <= pocketCatalogCore.TAROT_REVERSE_MAX_ID) {
+      return { cardId: n, reversed: true };
+    }
+    return null;
+  }
+
+  // 2. 数字加逆位后缀（如 14? / 14r / 0?）
+  const numRevMatch = /^(\d+)([?？rR])$/.exec(text);
+  if (numRevMatch) {
+    const n = Number(numRevMatch[1]);
+    if (n === 0) return { cardId: 56, reversed: true };
+    if (n >= pocketCatalogCore.TAROT_UPRIGHT_MIN_ID && n <= pocketCatalogCore.TAROT_UPRIGHT_MAX_ID) {
+      return { cardId: n + 55, reversed: true };
+    }
+    return null;
+  }
+
+  // 3. 罗马编号（如 XVII / XVII? / XIII）
+  const upper = text.replace(/？/g, '?').toUpperCase();
+  const hasRevSuffix = upper.endsWith('?');
+  const romanKey = hasRevSuffix ? upper.slice(0, -1).trim() : upper;
+  if (Object.prototype.hasOwnProperty.call(DEV_TAROT_ROMAN_TO_UPRIGHT_ID, romanKey)) {
+    const uprightId = DEV_TAROT_ROMAN_TO_UPRIGHT_ID[romanKey];
+    const isRev = hasRevSuffix || forceRevParam;
+    return isRev ? { cardId: uprightId + 55, reversed: true } : { cardId: uprightId, reversed: false };
+  }
+
+  return null;
+}
+
+function dispatchDevCardTrigger(rawCardId, options = null) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const logFn = typeof opts.log === 'function' ? opts.log : console.log;
+  const source = typeof opts.source === 'string' && opts.source ? opts.source : 'http';
+  const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+
+  if (!isDevTriggersAllowed(opts)) {
+    const res = {
+      ok: false,
+      dispatched: false,
+      blocked: true,
+      type: 'card',
+      reason: 'dev_triggers_disabled',
+      source,
+      statusCode: 403,
+      timestamp: nowMs,
+    };
+    logFn(`[dev-trigger] card (${source}) BLOCKED: ${JSON.stringify(res)}`);
+    return res;
+  }
+
+  const resolved = resolveDevTarotCardId(rawCardId, opts.reversed);
+  if (!resolved) {
+    const res = {
+      ok: false,
+      dispatched: false,
+      blocked: false,
+      type: 'card',
+      cardId: rawCardId === undefined || rawCardId === null ? '' : String(rawCardId),
+      reason: 'invalid_card_id',
+      source,
+      statusCode: 400,
+      timestamp: nowMs,
+    };
+    logFn(`[dev-trigger] card (${source}) INVALID: ${JSON.stringify(res)}`);
+    return res;
+  }
+
+  const targetWindow = 'mainWindow' in opts ? opts.mainWindow : mainWindow;
+  const quitting = 'isQuitting' in opts ? Boolean(opts.isQuitting) : isQuitting;
+  const spared = 'spared' in opts ? Boolean(opts.spared) : Boolean(latestPanelState && latestPanelState.spared);
+
+  if (quitting || !targetWindow || (typeof targetWindow.isDestroyed === 'function' && targetWindow.isDestroyed())) {
+    const res = {
+      ok: false,
+      dispatched: false,
+      blocked: true,
+      type: 'card',
+      cardId: resolved.cardId,
+      reversed: resolved.reversed,
+      reason: 'window_unavailable',
+      source,
+      timestamp: nowMs,
+    };
+    logFn(`[dev-trigger] card#${resolved.cardId} (${source}) BLOCKED: ${JSON.stringify(res)}`);
+    return res;
+  }
+
+  if (spared) {
+    const res = {
+      ok: false,
+      dispatched: false,
+      blocked: true,
+      type: 'card',
+      cardId: resolved.cardId,
+      reversed: resolved.reversed,
+      reason: 'spared',
+      source,
+      timestamp: nowMs,
+    };
+    logFn(`[dev-trigger] card#${resolved.cardId} (${source}) BLOCKED: ${JSON.stringify(res)}`);
+    return res;
+  }
+
+  const payload = {
+    kind: 'tarot_card_specific',
+    cardId: resolved.cardId,
+    reversed: resolved.reversed,
+    accelerator: source,
+    source,
+    timestamp: nowMs,
+  };
+  targetWindow.webContents.send(CHANNELS.DEV_TRIGGER, payload);
+
+  const okRes = {
+    ok: true,
+    dispatched: true,
+    blocked: false,
+    type: 'card',
+    cardId: resolved.cardId,
+    reversed: resolved.reversed,
+    channel: CHANNELS.DEV_TRIGGER,
+    reason: 'dispatched',
+    source,
+    timestamp: nowMs,
+  };
+  logFn(
+    `[dev-trigger] card#${resolved.cardId} (${resolved.reversed ? 'reverse' : 'upright'}) (${source}) OK: ${JSON.stringify(okRes)}`
+  );
+  return okRes;
+}
+
+function dispatchDevSpecialDropTrigger(rawKind, options = null) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const logFn = typeof opts.log === 'function' ? opts.log : console.log;
+  const source = typeof opts.source === 'string' && opts.source ? opts.source : 'http';
+  const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+
+  if (!isDevTriggersAllowed(opts)) {
+    const res = {
+      ok: false,
+      dispatched: false,
+      blocked: true,
+      type: 'special_drop',
+      reason: 'dev_triggers_disabled',
+      source,
+      statusCode: 403,
+      timestamp: nowMs,
+    };
+    logFn(`[dev-trigger] special_drop (${source}) BLOCKED: ${JSON.stringify(res)}`);
+    return res;
+  }
+
+  const kind = typeof rawKind === 'string' ? rawKind.trim().toLowerCase() : '';
+  if (!DEV_VALID_SPECIAL_DROP_KINDS.includes(kind)) {
+    const res = {
+      ok: false,
+      dispatched: false,
+      blocked: false,
+      type: 'special_drop',
+      kind,
+      reason: 'invalid_special_drop_kind',
+      source,
+      statusCode: 400,
+      timestamp: nowMs,
+    };
+    logFn(`[dev-trigger] special_drop (${source}) INVALID: ${JSON.stringify(res)}`);
+    return res;
+  }
+
+  const targetWindow = 'mainWindow' in opts ? opts.mainWindow : mainWindow;
+  const quitting = 'isQuitting' in opts ? Boolean(opts.isQuitting) : isQuitting;
+  const spared = 'spared' in opts ? Boolean(opts.spared) : Boolean(latestPanelState && latestPanelState.spared);
+
+  if (quitting || !targetWindow || (typeof targetWindow.isDestroyed === 'function' && targetWindow.isDestroyed())) {
+    const res = {
+      ok: false,
+      dispatched: false,
+      blocked: true,
+      type: 'special_drop',
+      kind,
+      reason: 'window_unavailable',
+      source,
+      timestamp: nowMs,
+    };
+    logFn(`[dev-trigger] special_drop:${kind} (${source}) BLOCKED: ${JSON.stringify(res)}`);
+    return res;
+  }
+
+  if (spared) {
+    const res = {
+      ok: false,
+      dispatched: false,
+      blocked: true,
+      type: 'special_drop',
+      kind,
+      reason: 'spared',
+      source,
+      timestamp: nowMs,
+    };
+    logFn(`[dev-trigger] special_drop:${kind} (${source}) BLOCKED: ${JSON.stringify(res)}`);
+    return res;
+  }
+
+  const payload = {
+    kind: 'special_drop',
+    dropKind: kind,
+    fromCard: true,
+    accelerator: source,
+    source,
+    timestamp: nowMs,
+  };
+  targetWindow.webContents.send(CHANNELS.DEV_TRIGGER, payload);
+
+  const okRes = {
+    ok: true,
+    dispatched: true,
+    blocked: false,
+    type: 'special_drop',
+    kind,
+    channel: CHANNELS.DEV_TRIGGER,
+    reason: 'dispatched',
+    source,
+    timestamp: nowMs,
+  };
+  logFn(`[dev-trigger] special_drop:${kind} (${source}) OK: ${JSON.stringify(okRes)}`);
+  return okRes;
+}
+
 function createDevTriggerHttpServer(deps = null) {
   const opts = deps && typeof deps === 'object' ? deps : {};
   const dispatchFn =
     typeof opts.dispatchReminder === 'function'
       ? opts.dispatchReminder
       : (type) => dispatchDevReminderTrigger(type, Object.assign({ source: 'http' }, opts));
+  const dispatchCardFn =
+    typeof opts.dispatchCard === 'function'
+      ? opts.dispatchCard
+      : (cardId, extra) =>
+          dispatchDevCardTrigger(cardId, Object.assign({ source: 'http' }, opts, extra || null));
+  const dispatchSpecialDropFn =
+    typeof opts.dispatchSpecialDrop === 'function'
+      ? opts.dispatchSpecialDrop
+      : (kind) => dispatchDevSpecialDropTrigger(kind, Object.assign({ source: 'http' }, opts));
 
   return http.createServer((req, res) => {
     const sendJson = (statusCode, body) => {
@@ -5280,8 +5771,18 @@ function createDevTriggerHttpServer(deps = null) {
       return;
     }
 
-    const type = parsedUrl.searchParams.get('type') || '';
-    const result = dispatchFn(type);
+    const type = (parsedUrl.searchParams.get('type') || '').trim().toLowerCase();
+    let result;
+    if (type === 'card') {
+      const cardId = parsedUrl.searchParams.get('cardId');
+      const reversed = parsedUrl.searchParams.get('reversed');
+      result = dispatchCardFn(cardId, { reversed });
+    } else if (type === 'special_drop') {
+      const kind = parsedUrl.searchParams.get('kind');
+      result = dispatchSpecialDropFn(kind);
+    } else {
+      result = dispatchFn(type);
+    }
     const statusCode = result && Number.isSafeInteger(result.statusCode) ? result.statusCode : 200;
     sendJson(statusCode, result);
   });
@@ -5473,6 +5974,15 @@ function registerIpcHandlers() {
   );
   ipcMain.handle(CHANNELS.POCKET_COLLECT_PILL, (_event, payload) =>
     handleCollectPocketPillInMain(payload)
+  );
+  ipcMain.handle(CHANNELS.POCKET_UNLOCK_RANDOM_ITEM, () =>
+    handleUnlockRandomItemInMain()
+  );
+  ipcMain.handle(CHANNELS.BASEMENT_GRANT_KEY, (_event, payload) =>
+    handleGrantBasementKeyInMain(payload)
+  );
+  ipcMain.handle(CHANNELS.CARE_FEED_DROP, (_event, payload) =>
+    handleCareFeedDropInMain(payload)
   );
   ipcMain.on(CHANNELS.DEV_TRIGGER_RESULT, (_event, payload) => {
     if (!payload || typeof payload !== 'object') return;
@@ -6187,6 +6697,9 @@ module.exports = {
   isDevTriggersAllowed,
   resolveDevTriggerPort,
   dispatchDevReminderTrigger,
+  resolveDevTarotCardId,
+  dispatchDevCardTrigger,
+  dispatchDevSpecialDropTrigger,
   createDevTriggerHttpServer,
   startDevTriggerHttpServer,
   stopDevTriggerHttpServer,
@@ -6206,6 +6719,9 @@ module.exports = {
   handleEconomyEarnInMain,
   handleCollectPocketCardInMain,
   handleCollectPocketPillInMain,
+  handleUnlockRandomItemInMain,
+  handleGrantBasementKeyInMain,
+  handleCareFeedDropInMain,
   bootstrapSingleInstance,
   sanitizeDisabledInteractiveIds,
   sanitizeBusinessConfig,

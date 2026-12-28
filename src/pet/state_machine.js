@@ -889,12 +889,16 @@
           }
         }),
 
-        // M5.1/M5.2：喂食成功从桌面自带静置动作池随机抽取一个动作展示 + 糖梅溜溜笛音效（严格守卫非待机/不可交互状态，允许连续投喂刷新展示且可随时被交互打断）
+        // M5.1/M5.2：喂食成功从桌面自带静置动作池随机抽取一个动作展示 + 糖梅溜溜笛音效（严格守卫非待机/不可交互状态，允许连续投喂刷新展示且可随时被交互打断；支持透传 fromCard/fromPill 严防二次掉落套娃）
         bus.on('pet:feed_happy', (payload) => {
           if (!this.isPetInteractive() || (this._state !== 'idle' && this._state !== 'happy')) return;
           const ts = payload && Number.isFinite(payload.timestamp) ? payload.timestamp : this._now();
           this._recordGesture('pet:feed_happy', payload);
-          this._startHappy(ts);
+          this._startHappy(ts, {
+            fromCard: Boolean(payload && payload.fromCard),
+            fromPill: Boolean(payload && payload.fromPill),
+            suppressSfx: Boolean(payload && payload.suppressSfx),
+          });
         }),
 
         // M5：控制面板一键触发招式（仅 idle 可交互态接受，严格守卫招式互斥）
@@ -1037,11 +1041,14 @@
 
     // ======================== 招式与 M4/M5.1 演出启动 ========================
 
-    _startHappy(timestamp) {
+    _startHappy(timestamp, overrides = null) {
       const actionId = this._pickIdleActionId(this._lastFeedHappyActionId);
       this._lastFeedHappyActionId = actionId;
       const flipX = this._rand01() < 0.5;
       const durationMs = this._idleActions.feed_happy_duration_ms;
+      const fromCard = Boolean(overrides && overrides.fromCard);
+      const fromPill = Boolean(overrides && overrides.fromPill);
+      const suppressSfx = Boolean(overrides && overrides.suppressSfx);
 
       this._introDescendActive = false;
       this._petVisible = true;
@@ -1056,10 +1063,14 @@
         elapsedMs: 0,
         durationMs,
         flipX,
+        fromCard,
+        fromPill,
       };
       this._setAnimation('Idle', 0);
-      this._emitAudio(this._idleActions.feed_happy_sfx, timestamp);
-      this._transition('happy', timestamp);
+      if (!suppressSfx) {
+        this._emitAudio(this._idleActions.feed_happy_sfx, timestamp);
+      }
+      this._transition('happy', timestamp, fromCard || fromPill ? { fromCard, fromPill } : null);
     }
 
     _startSlam(timestamp, overrides = null) {
@@ -1069,6 +1080,7 @@
       const shootFrame = this._getShootFrame(animName, cfg.shoot_frame);
       const fromCard = Boolean(overrides && overrides.fromCard);
       const fromPill = Boolean(overrides && overrides.fromPill);
+      const suppressSfx = Boolean(overrides && overrides.suppressSfx);
       const isReminder = Boolean(overrides && overrides.isReminder);
 
       this._introDescendActive = false;
@@ -1190,6 +1202,7 @@
 
       const fromCard = Boolean(overrides && overrides.fromCard);
       const fromPill = Boolean(overrides && overrides.fromPill);
+      const suppressSfx = Boolean(overrides && overrides.suppressSfx);
       const isReminder = Boolean(overrides && overrides.isReminder);
 
       this._introDescendActive = false;
@@ -1282,6 +1295,7 @@
       const isBombKnockback = Boolean(overrides && overrides.isBombKnockback);
       const fromCard = Boolean(overrides && overrides.fromCard);
       const fromPill = Boolean(overrides && overrides.fromPill);
+      const suppressSfx = Boolean(overrides && overrides.suppressSfx);
       const isReminder = Boolean(overrides && overrides.isReminder);
 
       this._introDescendActive = false;
@@ -1543,6 +1557,8 @@
 
       this._setAnimation('Death', 0);
       this._transition('hidden', timestamp, fromCard ? { fromCard: true } : null);
+      // 原版两段式死亡音效第 1 段：@0 拍扁趴地瞬间立即播放 death burst small（defeat_splat）
+      this._emitAudio('defeat_splat', timestamp);
     }
 
     // ======================== 弹幕、血泊与烟雾发射 ========================
@@ -2257,38 +2273,38 @@
       }
     }
 
+    _tickSoyEggStream(runtime, dtMs, now) {
+      if (!runtime || !runtime.soyEggStreamActive) return;
+      runtime.soyEggElapsedMs += dtMs;
+      runtime.soyEggCarryMs += dtMs;
+      while (
+        runtime.soyEggCarryMs >= runtime.soyEggIntervalMs &&
+        runtime.soyEggEmittedCount < runtime.soyEggTargetCount &&
+        runtime.soyEggElapsedMs <= runtime.soyEggDurationMs + runtime.soyEggIntervalMs
+      ) {
+        runtime.soyEggCarryMs -= runtime.soyEggIntervalMs;
+        this._emitEggSoyPulse(runtime, now);
+      }
+      if (
+        runtime.soyEggElapsedMs >= runtime.soyEggDurationMs ||
+        runtime.soyEggEmittedCount >= runtime.soyEggTargetCount
+      ) {
+        runtime.soyEggStreamActive = false;
+      }
+    }
+
     _updateHidden(runtime, dtMs, tickDelta, now) {
       if (runtime.subPhase === 'dying') {
         const nextTick = this._animTick + tickDelta;
         this._animTick = nextTick;
 
-        // Death Trigger EventId=1, AtFrame=10：密集环形红泪弹炸开 + 脚下血泊（豆奶态切换高频连发）
-        if (!runtime.burstFired && nextTick >= runtime.burstFrame) {
-          runtime.burstFired = true;
-          this._emitEggDeathBurst(now, runtime);
-        } else if (runtime.soyEggStreamActive) {
-          runtime.soyEggElapsedMs += dtMs;
-          runtime.soyEggCarryMs += dtMs;
-          while (
-            runtime.soyEggCarryMs >= runtime.soyEggIntervalMs &&
-            runtime.soyEggEmittedCount < runtime.soyEggTargetCount &&
-            runtime.soyEggElapsedMs <= runtime.soyEggDurationMs + runtime.soyEggIntervalMs
-          ) {
-            runtime.soyEggCarryMs -= runtime.soyEggIntervalMs;
-            this._emitEggSoyPulse(runtime, now);
-          }
-          if (
-            runtime.soyEggElapsedMs >= runtime.soyEggDurationMs ||
-            runtime.soyEggEmittedCount >= runtime.soyEggTargetCount
-          ) {
-            runtime.soyEggStreamActive = false;
-          }
-        }
-
-        // Death Trigger EventId=0, AtFrame=51：defeat 音效 + 像素烟雾粒子 + 隐藏本体
+        // @1..@50 纯哭脸拍扁抖动，严禁在 @10 提前爆红泪弹或提前播爆裂音；
+        // @51（explodeFrame）：同一帧同步触发 defeat（双变体随机）+ 环形红泪弹 + 血泊 + 像素烟雾 + 隐藏本体
         if (!runtime.explodeFired && nextTick >= runtime.explodeFrame) {
           runtime.explodeFired = true;
+          runtime.burstFired = true;
           this._emitAudio('defeat', now);
+          this._emitEggDeathBurst(now, runtime);
           this._petVisible = false;
           if (this._onSpawnSmoke) {
             const center = this._safeAnchor();
@@ -2299,6 +2315,8 @@
               durationMs: this._egg.smoke_duration_ms,
             });
           }
+        } else if (runtime.soyEggStreamActive) {
+          this._tickSoyEggStream(runtime, dtMs, now);
         }
 
         if (nextTick >= runtime.durationTicks) {
@@ -2312,6 +2330,9 @@
 
       if (runtime.subPhase === 'respawning') {
         this._petVisible = false;
+        if (runtime.soyEggStreamActive) {
+          this._tickSoyEggStream(runtime, dtMs, now);
+        }
         runtime.respawnElapsedMs += dtMs;
         if (runtime.respawnElapsedMs >= runtime.respawnDelayMs) {
           runtime.subPhase = 'reviving';

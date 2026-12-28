@@ -63,6 +63,8 @@ const CHANNELS = Object.freeze({
   BASEMENT_TRIGGER_DICE: 'baby-plum:basement-trigger-dice',
   BASEMENT_CLOSE_DICE: 'baby-plum:basement-close-dice',
   BASEMENT_QUERY_COLLECTION: 'baby-plum:basement-query-collection',
+  BASEMENT_GRANT_KEY: 'baby-plum:basement-grant-key',
+  CARE_FEED_DROP: 'baby-plum:care-feed-drop',
   SET_AUTO_START: 'baby-plum:set-auto-start',
   GET_STARTUP_STATE: 'baby-plum:get-startup-state',
   MAIN_WINDOW_SHOWN: 'baby-plum:main-window-shown',
@@ -73,6 +75,7 @@ const CHANNELS = Object.freeze({
   GET_POCKET_CATALOG: 'baby-plum:get-pocket-catalog',
   POCKET_COLLECT_CARD: 'baby-plum:pocket-collect-card',
   POCKET_COLLECT_PILL: 'baby-plum:pocket-collect-pill',
+  POCKET_UNLOCK_RANDOM_ITEM: 'baby-plum:pocket-unlock-random-item',
   DEV_TRIGGER: 'baby-plum:dev-trigger',
   DEV_TRIGGER_RESULT: 'baby-plum:dev-trigger-result',
   ASSETS_RELOADED: 'baby-plum:assets-reloaded',
@@ -623,6 +626,47 @@ const babyPlumApi = Object.freeze({
       colorId,
       effectId,
       reward: safeReward,
+    });
+  },
+
+  /**
+   * XVII - 星星专属：随机解锁 1 件未收集道具并持久化广播；已全图鉴时返回 allCollected: true。
+   */
+  unlockRandomItem() {
+    return ipcRenderer.invoke(CHANNELS.POCKET_UNLOCK_RANDOM_ITEM);
+  },
+
+  /**
+   * 桌面特殊掉落物（钥匙）：安全奖励 +1（1..3）把地下室钥匙并持久化广播。
+   */
+  grantBasementKey(payload = null) {
+    const rawAmount =
+      payload && typeof payload === 'object' && 'amount' in payload ? Number(payload.amount) : 1;
+    if (!Number.isSafeInteger(rawAmount) || rawAmount < 1 || rawAmount > 3) {
+      return Promise.resolve({ ok: false, reason: 'invalid_amount' });
+    }
+    return ipcRenderer.invoke(CHANNELS.BASEMENT_GRANT_KEY, { amount: rawAmount });
+  },
+
+  /**
+   * 桌面特殊掉落物（红心软糖 / 魂心冰饮）：免费喂食状态回复并持久化广播。
+   */
+  feedSpecialDrop(payload) {
+    if (!payload || typeof payload !== 'object') {
+      return Promise.resolve({ ok: false, reason: 'invalid_payload' });
+    }
+    const kind =
+      payload.kind === 'heart_red' || payload.kind === 'heart_soul' ? payload.kind : '';
+    const supplyId =
+      payload.supplyId === 'heart_candy' || payload.supplyId === 'soul_soda' ? payload.supplyId : '';
+    if (!kind && !supplyId) {
+      return Promise.resolve({ ok: false, reason: 'invalid_supply' });
+    }
+    return ipcRenderer.invoke(CHANNELS.CARE_FEED_DROP, {
+      kind,
+      supplyId,
+      fromCard: Boolean(payload.fromCard),
+      fromPill: Boolean(payload.fromPill),
     });
   },
 

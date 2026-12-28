@@ -522,10 +522,10 @@ test('M5.3-7 #330 豆奶（Soy Milk）：小体积乳白着色与三大招式高
     `expected Soy Milk Bounce >= 2.2x fire rate: soy=${hBounceSoy.spawnedBullets.length}, normal=${hBounceNormal.spawnedBullets.length}`
   );
 
-  // 4. 击破彩蛋爆发适配高频小泪
+  // 4. 击破彩蛋爆发适配高频小泪（Batch 5A：@51 爆裂起同步触发豆奶连发）
   const hEgg = createHarness({ tearMods: { soyMilk: true } });
   hEgg.bus.emit('egg:defeat', { timestamp: hEgg.getNow() });
-  for (let i = 0; i < 35; i += 1) hEgg.step(50);
+  for (let i = 0; i < 45; i += 1) hEgg.step(50);
   assert.ok(hEgg.spawnedBullets.length >= 36, `expected Soy Milk Egg burst >= 36 tears, got ${hEgg.spawnedBullets.length}`);
 });
 

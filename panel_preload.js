@@ -38,8 +38,10 @@ const PANEL_CHANNELS = Object.freeze({
   BASEMENT_TRIGGER_DICE: 'baby-plum:basement-trigger-dice',
   BASEMENT_CLOSE_DICE: 'baby-plum:basement-close-dice',
   BASEMENT_QUERY_COLLECTION: 'baby-plum:basement-query-collection',
+  BASEMENT_GRANT_KEY: 'baby-plum:basement-grant-key',
   GET_POCKET_CATALOG: 'baby-plum:get-pocket-catalog',
   POCKET_COLLECT_PILL: 'baby-plum:pocket-collect-pill',
+  POCKET_UNLOCK_RANDOM_ITEM: 'baby-plum:pocket-unlock-random-item',
   UPDATE_GET_STATE: 'baby-plum:update-get-state',
   UPDATE_CHECK: 'baby-plum:update-check',
   UPDATE_ACTION: 'baby-plum:update-action',
@@ -247,6 +249,19 @@ const babyPlumPanelApi = Object.freeze({
       effectId,
       reward: safeReward,
     });
+  },
+
+  unlockRandomItem() {
+    return ipcRenderer.invoke(PANEL_CHANNELS.POCKET_UNLOCK_RANDOM_ITEM);
+  },
+
+  grantBasementKey(payload = null) {
+    const rawAmount =
+      payload && typeof payload === 'object' && 'amount' in payload ? Number(payload.amount) : 1;
+    if (!Number.isSafeInteger(rawAmount) || rawAmount < 1 || rawAmount > 3) {
+      return Promise.resolve({ ok: false, reason: 'invalid_amount' });
+    }
+    return ipcRenderer.invoke(PANEL_CHANNELS.BASEMENT_GRANT_KEY, { amount: rawAmount });
   },
 
   getUpdateState() {

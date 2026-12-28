@@ -29,6 +29,8 @@
     root.BabyPlum.Renderer = api.Renderer;
     root.BabyPlum.computeParchmentRect = api.computeParchmentRect;
     root.BabyPlum.computeReminderHintRect = api.computeReminderHintRect;
+    root.BabyPlum.computeItemUnlockBannerLayout = api.computeItemUnlockBannerLayout;
+    root.BabyPlum.computeSpecialDropRenderMetrics = api.computeSpecialDropRenderMetrics;
   }
 })(typeof globalThis !== 'undefined' ? globalThis : this, function (bmfontLib) {
   'use strict';
@@ -358,6 +360,144 @@
     return frames[frames.length - 1];
   }
 
+  function lerpNum(a, b, t) {
+    return a + (b - a) * t;
+  }
+
+  function clampTintByte(v, fallback = 255) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(0, Math.min(255, Math.round(n)));
+  }
+
+  function clampOffsetByte(v, fallback = 0) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(-255, Math.min(255, Math.round(n)));
+  }
+
+  function sampleAllLayerFrames(anm2Data, animName, tickFloat = 0) {
+    if (!anm2Data || !anm2Data.animations) return [];
+    const anim =
+      anm2Data.animations[animName] ||
+      (anm2Data.defaultAnimation ? anm2Data.animations[anm2Data.defaultAnimation] : null) ||
+      (Array.isArray(anm2Data.animationNames) && anm2Data.animationNames.length > 0
+        ? anm2Data.animations[anm2Data.animationNames[0]]
+        : null);
+    if (!anim || !anim.layers || anim.layers.length === 0) return [];
+
+    const layerDefs = anm2Data.layerDefs || {};
+    const sheets = anm2Data.spritesheets || {};
+    const out = [];
+
+    for (let li = 0; li < anim.layers.length; li += 1) {
+      const layer = anim.layers[li];
+      if (!layer || !layer.visible || !layer.frames || layer.frames.length === 0) continue;
+      const animTotal = Math.max(1, anim.durationTicks > 0 ? anim.durationTicks : layer.totalTicks);
+      const rawTick = Number.isFinite(tickFloat) ? tickFloat : 0;
+      const tick = anim.loop
+        ? ((rawTick % animTotal) + animTotal) % animTotal
+        : Math.max(0, Math.min(animTotal - 0.0001, rawTick));
+
+      const frames = layer.frames;
+      let idx = frames.length - 1;
+      let pastLayerEnd = true;
+      for (let fi = 0; fi < frames.length; fi += 1) {
+        if (tick < frames[fi].endTick) {
+          idx = fi;
+          pastLayerEnd = false;
+          break;
+        }
+      }
+      const cur = frames[idx];
+      if (!cur || !cur.visible || cur.width <= 0 || cur.height <= 0) continue;
+
+      let sampled = cur;
+      const next = idx + 1 < frames.length ? frames[idx + 1] : anim.loop && !pastLayerEnd ? frames[0] : null;
+      if (!pastLayerEnd && cur.interpolated && next && cur.delay > 1) {
+        const localT = Math.min(1, Math.max(0, (tick - cur.startTick) / cur.delay));
+        sampled = {
+          xPosition: lerpNum(cur.xPosition, next.xPosition, localT),
+          yPosition: lerpNum(cur.yPosition, next.yPosition, localT),
+          xPivot: cur.xPivot,
+          yPivot: cur.yPivot,
+          xCrop: cur.xCrop,
+          yCrop: cur.yCrop,
+          width: cur.width,
+          height: cur.height,
+          xScale: lerpNum(cur.xScale, next.xScale, localT),
+          yScale: lerpNum(cur.yScale, next.yScale, localT),
+          rotation: lerpNum(cur.rotation, next.rotation, localT),
+          redTint: clampTintByte(lerpNum(cur.redTint, next.redTint, localT), 255),
+          greenTint: clampTintByte(lerpNum(cur.greenTint, next.greenTint, localT), 255),
+          blueTint: clampTintByte(lerpNum(cur.blueTint, next.blueTint, localT), 255),
+          alphaTint: clampTintByte(lerpNum(cur.alphaTint, next.alphaTint, localT), 255),
+          redOffset: clampOffsetByte(lerpNum(cur.redOffset || 0, next.redOffset || 0, localT), 0),
+          greenOffset: clampOffsetByte(lerpNum(cur.greenOffset || 0, next.greenOffset || 0, localT), 0),
+          blueOffset: clampOffsetByte(lerpNum(cur.blueOffset || 0, next.blueOffset || 0, localT), 0),
+          visible: true,
+        };
+      }
+
+      const def = layerDefs[String(layer.layerId)] || null;
+      const sheetId = def ? def.spritesheetId : '0';
+      out.push({
+        layerId: layer.layerId,
+        layerName: def ? def.name : '',
+        spritesheetId: sheetId,
+        spritesheetPath: sheets[sheetId] || '',
+        frame: sampled,
+      });
+    }
+    return out;
+  }
+
+  /**
+   * 离屏烘焙 .anm2 颜色乘法 + 偏移（RedTint/GreenTint/BlueTint 与 RedOffset/GreenOffset/BlueOffset）：
+   * 精确还原原版红心/魂心脉动红/蓝高光与拾取闪白。
+   */
+  function bakeColorTransformedTile(sourceSheet, cf, createCanvasFn) {
+    if (!sourceSheet || !cf || cf.width <= 0 || cf.height <= 0) return null;
+    let off = null;
+    if (typeof createCanvasFn === 'function') {
+      off = createCanvasFn(cf.width, cf.height);
+    } else if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+      off = document.createElement('canvas');
+      off.width = cf.width;
+      off.height = cf.height;
+    }
+    if (!off || typeof off.getContext !== 'function') return null;
+    const octx = off.getContext('2d');
+    if (!octx || typeof octx.drawImage !== 'function' || typeof octx.getImageData !== 'function') return null;
+
+    try {
+      octx.imageSmoothingEnabled = false;
+      octx.clearRect(0, 0, cf.width, cf.height);
+      octx.drawImage(sourceSheet, cf.xCrop, cf.yCrop, cf.width, cf.height, 0, 0, cf.width, cf.height);
+      const imgData = octx.getImageData(0, 0, cf.width, cf.height);
+      const data = imgData && imgData.data;
+      if (!data) return null;
+
+      const rMul = (Number.isFinite(cf.redTint) ? cf.redTint : 255) / 255;
+      const gMul = (Number.isFinite(cf.greenTint) ? cf.greenTint : 255) / 255;
+      const bMul = (Number.isFinite(cf.blueTint) ? cf.blueTint : 255) / 255;
+      const rOff = Number.isFinite(cf.redOffset) ? cf.redOffset : 0;
+      const gOff = Number.isFinite(cf.greenOffset) ? cf.greenOffset : 0;
+      const bOff = Number.isFinite(cf.blueOffset) ? cf.blueOffset : 0;
+
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] === 0) continue;
+        data[i] = Math.max(0, Math.min(255, Math.round(data[i] * rMul + rOff)));
+        data[i + 1] = Math.max(0, Math.min(255, Math.round(data[i + 1] * gMul + gOff)));
+        data[i + 2] = Math.max(0, Math.min(255, Math.round(data[i + 2] * bMul + bOff)));
+      }
+      octx.putImageData(imgData, 0, 0);
+      return off;
+    } catch (_err) {
+      return null;
+    }
+  }
+
   function findAllLayerFrames(anm2Data, animName, tickFloat = 0) {
     if (!anm2Data || !anm2Data.animations) return [];
     const anim =
@@ -613,6 +753,101 @@
   }
 
   /**
+   * 计算桌面特殊掉落物（红心 / 魂心 / 地下室钥匙原版 .anm2 地面拾取物）像素绘制尺寸：
+   *   - 按原版 32×32 帧以 2× 整数倍率（64×64 px）锐利渲染（钥匙 body 16×32 → 32×64 px，同像素密度）；
+   *   - 命中热区与阴影同步对齐至 (x, y - 12)，半径 30px。
+   */
+  function computeSpecialDropRenderMetrics(dropSlot) {
+    const d = dropSlot && typeof dropSlot === 'object' ? dropSlot : {};
+    const scale = Number.isFinite(d.scale) && d.scale > 0 ? d.scale : 2;
+    const defaultW = d.kind === 'key' ? 16 : 32;
+    const defaultH = 32;
+    const crop = d.crop && d.crop.w > 0 && d.crop.h > 0 ? d.crop : { x: 0, y: 0, w: defaultW, h: defaultH };
+    const drawW = Math.round(crop.w * scale);
+    const drawH = Math.round(crop.h * scale);
+    const scaleRatio = scale / 2;
+    return {
+      scale,
+      drawW,
+      drawH,
+      frameW: Math.round(32 * scale),
+      frameH: Math.round(32 * scale),
+      centerOffsetY: Math.round(12 * scaleRatio),
+      shadowOffsetY: Math.round(4 * scaleRatio),
+      shadowRx: 14 * scaleRatio,
+      shadowRy: 5 * scaleRatio,
+      hoverRadius: Math.round(30 * scaleRatio),
+    };
+  }
+
+  /**
+   * 计算「+ [道具图标] [道具官中]」桌面羊皮纸横幅布局（复用「幸运+1」同款紧凑羊皮纸标签样式）。
+   */
+  function computeItemUnlockBannerLayout(hint, bmfont) {
+    const iconMeta = hint && hint.itemIcon && typeof hint.itemIcon === 'object' ? hint.itemIcon : null;
+    const prefixStr = iconMeta && typeof iconMeta.prefix === 'string' && iconMeta.prefix ? iconMeta.prefix : '+';
+    const nameStr =
+      (iconMeta && typeof iconMeta.nameZh === 'string' && iconMeta.nameZh.trim()) ||
+      (hint && typeof hint.text === 'string' ? hint.text.replace(/^\+\s*/, '').trim() : '');
+    const textScale = 0.78;
+    const iconSize = 22;
+    const gapPrefixIcon = 5;
+    const gapIconName = 6;
+    const padX = 12;
+    const boxH = 34;
+
+    const measurePart = (str, seed) => {
+      if (!str) return { width: 0, height: Math.round(18 * textScale) };
+      if (bmfont && typeof bmfont.measureText === 'function') {
+        try {
+          const m = bmfont.measureText(str, { scale: textScale, jitter: 'handwritten', seed });
+          if (m && Number.isFinite(m.width) && m.width > 0) {
+            return {
+              width: Math.ceil(m.width),
+              height: Math.ceil(
+                Number.isFinite(m.lineHeight) && m.lineHeight > 0 ? m.lineHeight : m.height || 18 * textScale
+              ),
+            };
+          }
+        } catch (_err) {
+          /* 回退估算尺寸 */
+        }
+      }
+      let estW = 0;
+      for (const ch of Array.from(str)) {
+        estW += ch.codePointAt(0) < 128 ? 8 : 13;
+      }
+      return {
+        width: Math.max(8, Math.ceil(estW)),
+        height: Math.max(12, Math.round(18 * textScale)),
+      };
+    };
+
+    const itemId = iconMeta && Number.isSafeInteger(Number(iconMeta.id)) ? Number(iconMeta.id) : 0;
+    const prefixMetrics = measurePart(prefixStr, `item-bn-p:${itemId}`);
+    const nameMetrics = measurePart(nameStr, `item-bn-n:${itemId}`);
+    const contentW = prefixMetrics.width + gapPrefixIcon + iconSize + gapIconName + nameMetrics.width;
+    const boxW = Math.max(88, Math.min(280, Math.ceil(contentW + padX * 2)));
+
+    return {
+      boxW,
+      boxH,
+      padX,
+      iconSize,
+      gapPrefixIcon,
+      gapIconName,
+      textScale,
+      prefixStr,
+      prefixW: prefixMetrics.width,
+      prefixH: prefixMetrics.height,
+      nameStr,
+      nameW: nameMetrics.width,
+      nameH: nameMetrics.height,
+      contentW,
+    };
+  }
+
+  /**
    * 计算桌面药丸吞服羊皮纸单行居中自适应布局（复用卡牌横幅紧凑单行风格）：
    *   - [药丸 HUD 图标] + 间距 + [官中药丸效果名 (+ 连发进度如 (1/4))] + (首次点亮外形或效果时: 间距 + 纯红 #FF0000 新！)
    */
@@ -708,6 +943,7 @@
       this._tearCache = new Map();
       this._tearCacheDpr = 0;
       this._tintedTearCache = new Map();
+      this._colorTransformCache = new Map();
       this._sheetIds = new WeakMap();
       this._nextSheetId = 1;
       this._createOffscreenCanvas =
@@ -1986,6 +2222,190 @@
       }
     }
 
+    _getColorTransformedTile(sheet, cf) {
+      if (!sheet || !cf || cf.width <= 0 || cf.height <= 0) return null;
+      const rT = Number.isFinite(cf.redTint) ? cf.redTint : 255;
+      const gT = Number.isFinite(cf.greenTint) ? cf.greenTint : 255;
+      const bT = Number.isFinite(cf.blueTint) ? cf.blueTint : 255;
+      const rO = Number.isFinite(cf.redOffset) ? cf.redOffset : 0;
+      const gO = Number.isFinite(cf.greenOffset) ? cf.greenOffset : 0;
+      const bO = Number.isFinite(cf.blueOffset) ? cf.blueOffset : 0;
+      if (rT === 255 && gT === 255 && bT === 255 && rO === 0 && gO === 0 && bO === 0) {
+        return null;
+      }
+      const q = (v) => Math.round(v / 4) * 4;
+      let sheetId = this._sheetIds.get(sheet);
+      if (!sheetId) {
+        sheetId = this._nextSheetId++;
+        this._sheetIds.set(sheet, sheetId);
+      }
+      const key = `${sheetId}|${cf.xCrop},${cf.yCrop},${cf.width},${cf.height}|${q(rT)},${q(gT)},${q(bT)}|${q(rO)},${q(gO)},${q(bO)}`;
+      if (this._colorTransformCache.has(key)) {
+        return this._colorTransformCache.get(key);
+      }
+      if (this._colorTransformCache.size >= 96) {
+        this._colorTransformCache.clear();
+      }
+      const baked = bakeColorTransformedTile(sheet, cf, this._createOffscreenCanvas);
+      this._colorTransformCache.set(key, baked);
+      return baked;
+    }
+
+    /**
+     * 层 4A-3C：桌面可点击原版地面拾取物（红心 / 魂心 / 地下室钥匙，原版 .anm2 Appear → Idle → Collect 多图层驱动，2× 整数倍率锐利渲染）。
+     * 68 核心态缺失扩展资产时安全降级为像素占位图，绝不回退 UI 图标、绝不崩溃。
+     */
+    _drawSpecialDrops(drops, assets) {
+      if (!Array.isArray(drops) || drops.length === 0) return;
+      const ctx = this.ctx;
+      const canDraw = typeof ctx.drawImage === 'function';
+      const pickupImages = assets && assets.pickupImages ? assets.pickupImages : null;
+      const pickupAnm2 = assets && assets.pickupAnm2 ? assets.pickupAnm2 : null;
+      const heartImg = pickupImages && isDrawableImage(pickupImages.heart) ? pickupImages.heart : null;
+      const keyImg = pickupImages && isDrawableImage(pickupImages.key) ? pickupImages.key : null;
+
+      for (let i = 0; i < drops.length; i += 1) {
+        const d = drops[i];
+        if (!d || !d.active || !Number.isFinite(d.x) || !Number.isFinite(d.y)) continue;
+        if (d.blinkHidden || d.alpha <= 0.01) continue;
+
+        const rm = computeSpecialDropRenderMetrics(d);
+        const scale = rm.scale;
+        const drawX = Math.round(d.x);
+        const drawY = Math.round(d.y);
+        const animName =
+          d.animName || (d.phase === 'appear' ? 'Appear' : d.phase === 'collect' ? 'Collect' : 'Idle');
+        const anm2 = pickupAnm2 ? pickupAnm2[d.kind] || null : null;
+        const sheetImg = d.kind === 'key' ? keyImg : heartImg;
+
+        if (canDraw && sheetImg && anm2) {
+          const layers = sampleAllLayerFrames(anm2, animName, d.animTick || 0);
+          if (layers.length === 0) continue;
+
+          const primaryFrame = layers[0].frame;
+          if (d.phase !== 'collect') {
+            const airLift = Math.max(0, -(primaryFrame.yPosition || 0));
+            const shadowShrink = Math.max(0.6, 1 - airLift / 90);
+            this._drawGroundShadow(
+              drawX,
+              drawY + rm.shadowOffsetY,
+              rm.shadowRx * shadowShrink,
+              rm.shadowRy * shadowShrink,
+              0.3 * d.alpha,
+              assets
+            );
+          }
+
+          if (d.hovered && d.phase !== 'collect') {
+            ctx.save();
+            ctx.globalAlpha = 0.78 * d.alpha;
+            ctx.strokeStyle = d.hoverColor || '#fde047';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(drawX, drawY - rm.centerOffsetY, rm.hoverRadius, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
+          }
+
+          const hoverBoost = d.hovered && d.phase !== 'collect' ? 1.06 : 1;
+          for (let li = 0; li < layers.length; li += 1) {
+            const cf = layers[li].frame;
+            if (!cf || !cf.visible || cf.width <= 0 || cf.height <= 0) continue;
+            const layerAlpha = Math.min(1, Math.max(0, d.alpha * (cf.alphaTint / 255)));
+            if (layerAlpha <= 0.01) continue;
+
+            const transformed = this._getColorTransformedTile(sheetImg, cf);
+            ctx.save();
+            ctx.imageSmoothingEnabled = false;
+            ctx.globalAlpha = layerAlpha;
+            ctx.translate(drawX, drawY);
+            ctx.translate(cf.xPosition * scale, cf.yPosition * scale);
+            if (cf.rotation !== 0) {
+              ctx.rotate((cf.rotation * Math.PI) / 180);
+            }
+            ctx.scale((cf.xScale / 100) * scale * hoverBoost, (cf.yScale / 100) * scale * hoverBoost);
+            if (transformed) {
+              ctx.drawImage(transformed, 0, 0, cf.width, cf.height, -cf.xPivot, -cf.yPivot, cf.width, cf.height);
+            } else {
+              ctx.drawImage(
+                sheetImg,
+                cf.xCrop,
+                cf.yCrop,
+                cf.width,
+                cf.height,
+                -cf.xPivot,
+                -cf.yPivot,
+                cf.width,
+                cf.height
+              );
+            }
+            ctx.restore();
+          }
+          continue;
+        }
+
+        // 68 核心态或仅贴图无骨架的安全降级路径（绝不崩溃、绝不回退 UI 图标）
+        const fallbackAlpha =
+          d.phase === 'collect' ? Math.max(0, 1 - (d.animTick || 0) / 6) : Math.min(1, Math.max(0, d.alpha));
+        if (fallbackAlpha <= 0.01) continue;
+
+        if (d.phase !== 'collect') {
+          this._drawGroundShadow(drawX, drawY + rm.shadowOffsetY, rm.shadowRx, rm.shadowRy, 0.3 * fallbackAlpha, assets);
+        }
+
+        if (d.hovered && d.phase !== 'collect') {
+          ctx.save();
+          ctx.globalAlpha = 0.78 * fallbackAlpha;
+          ctx.strokeStyle = d.hoverColor || '#fde047';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(drawX, drawY - rm.centerOffsetY, rm.hoverRadius, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        const crop = d.crop && d.crop.w > 0 && d.crop.h > 0 ? d.crop : null;
+        const hoverBoost = d.hovered && d.phase !== 'collect' ? 1.06 : 1;
+
+        ctx.save();
+        ctx.imageSmoothingEnabled = false;
+        ctx.globalAlpha = fallbackAlpha;
+        ctx.translate(drawX, drawY - rm.centerOffsetY);
+        ctx.scale(hoverBoost, hoverBoost);
+
+        if (canDraw && sheetImg && crop) {
+          ctx.drawImage(
+            sheetImg,
+            crop.x,
+            crop.y,
+            crop.w,
+            crop.h,
+            -Math.round(rm.drawW / 2),
+            -Math.round(rm.drawH / 2),
+            rm.drawW,
+            rm.drawH
+          );
+        } else if (d.kind === 'key') {
+          ctx.fillStyle = '#475569';
+          ctx.fillRect(-8, -18, 16, 16);
+          ctx.fillRect(-3, -2, 6, 18);
+          ctx.fillRect(3, 6, 6, 3);
+          ctx.fillRect(3, 12, 6, 3);
+          ctx.fillStyle = '#e2e8f0';
+          ctx.fillRect(-5, -15, 10, 10);
+          ctx.fillRect(-1, -2, 3, 16);
+        } else {
+          ctx.fillStyle = d.fallbackColor || (d.kind === 'heart_soul' ? '#38bdf8' : '#dc2626');
+          ctx.fillRect(-12, -10, 10, 10);
+          ctx.fillRect(2, -10, 10, 10);
+          ctx.fillRect(-16, -2, 32, 10);
+          ctx.fillRect(-10, 8, 20, 6);
+          ctx.fillRect(-4, 14, 8, 4);
+        }
+        ctx.restore();
+      }
+    }
+
     /**
      * 层 4C-3：吞服药丸后的以撒风格紧凑单行羊皮纸横幅（[药丸 HUD 图标] [官中药丸效果名] + 首次纯红「新！」）。
      */
@@ -2632,16 +3052,125 @@
     }
 
     /**
-     * 层 4C：头顶羊皮纸风像素短提示（整点如 HH:00、久坐如 动一动~，4000ms 自动平滑淡出，100% 鼠标穿透）。
+     * 层 4C：头顶羊皮纸风像素短提示（整点如 HH:00、久坐如 动一动~、「幸运 +1」以及「+ [道具图标] [道具官中]」，自动平滑淡出，100% 鼠标穿透）。
      */
-    _drawReminderHint(reminderHint, pet, viewport, workArea, assets) {
-      if (!reminderHint || !reminderHint.active || !reminderHint.text) return;
+    _drawReminderHint(reminderHint, pet, viewport, workArea, assets, options = null) {
+      if (!reminderHint || !reminderHint.active) return;
+      const hasItemIcon = Boolean(reminderHint.itemIcon && typeof reminderHint.itemIcon === 'object');
+      if (!hasItemIcon && !reminderHint.text) return;
       const alpha = Number.isFinite(reminderHint.alpha) ? Math.min(1, Math.max(0, reminderHint.alpha)) : 0;
       if (alpha <= 0.01) return;
 
       const ctx = this.ctx;
-      const text = String(reminderHint.text);
       const bmfont = assets && assets.bmfont && typeof assets.bmfont.drawText === 'function' ? assets.bmfont : null;
+      const extraLiftY =
+        options && typeof options.extraLiftY === 'number' && Number.isFinite(options.extraLiftY)
+          ? Math.max(0, options.extraLiftY)
+          : 0;
+
+      if (hasItemIcon) {
+        const layout = computeItemUnlockBannerLayout(reminderHint, bmfont);
+        const rect = computeReminderHintRect(pet, layout.boxW, layout.boxH, viewport, workArea);
+        const minY = workArea && Number.isFinite(workArea.y) ? workArea.y + 8 : 8;
+        const x = rect.x;
+        const y = Math.max(minY, Math.round(rect.y - extraLiftY));
+        const iconMeta = reminderHint.itemIcon;
+        const atlasImg = assets && isDrawableImage(assets.itemsAtlasImage) ? assets.itemsAtlasImage : null;
+        const canDrawAtlas = Boolean(
+          atlasImg &&
+            typeof ctx.drawImage === 'function' &&
+            Number.isFinite(iconMeta.atlasX) &&
+            Number.isFinite(iconMeta.atlasY) &&
+            Number.isFinite(iconMeta.width) &&
+            iconMeta.width > 0 &&
+            Number.isFinite(iconMeta.height) &&
+            iconMeta.height > 0
+        );
+
+        const drawPart = (str, tx, ty, seed) => {
+          if (!str) return;
+          if (bmfont) {
+            bmfont.drawText(ctx, str, tx, ty, {
+              scale: layout.textScale,
+              color: INK_PRIMARY,
+              align: 'left',
+              jitter: 'handwritten',
+              seed,
+            });
+            return;
+          }
+          ctx.font = '700 13px "IsaacPixelCJK", "Microsoft YaHei UI", sans-serif';
+          ctx.fillStyle = INK_PRIMARY;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'top';
+          ctx.fillText(str, Math.round(tx), Math.round(ty) + 1);
+        };
+
+        ctx.save();
+        try {
+          ctx.globalAlpha = alpha * 0.96;
+          ctx.imageSmoothingEnabled = false;
+
+          // 复用「幸运+1」同款像素风羊皮纸标签样式
+          ctx.fillStyle = 'rgba(43, 36, 32, 0.28)';
+          ctx.fillRect(x + 2, y + 2, layout.boxW, layout.boxH);
+
+          ctx.fillStyle = '#e8dccb';
+          ctx.fillRect(x, y, layout.boxW, layout.boxH);
+
+          ctx.strokeStyle = INK_PRIMARY;
+          ctx.lineWidth = 2;
+          ctx.strokeRect(x + 1, y + 1, layout.boxW - 2, layout.boxH - 2);
+
+          if (extraLiftY <= 0) {
+            const tipX = Math.round(x + layout.boxW / 2);
+            ctx.fillStyle = INK_PRIMARY;
+            ctx.fillRect(tipX - 3, y + layout.boxH, 6, 2);
+            ctx.fillRect(tipX - 1, y + layout.boxH + 2, 2, 2);
+            ctx.fillStyle = '#e8dccb';
+            ctx.fillRect(tipX - 2, y + layout.boxH - 1, 4, 2);
+          }
+
+          let cursorX = Math.round(x + (layout.boxW - layout.contentW) / 2);
+          const itemId = Number.isSafeInteger(Number(iconMeta.id)) ? Number(iconMeta.id) : 0;
+
+          // 1. 前缀 "+"
+          const prefixY = Math.round(y + (layout.boxH - layout.prefixH) / 2);
+          drawPart(layout.prefixStr, cursorX, prefixY, `item-bn-p:${itemId}`);
+          cursorX += layout.prefixW + layout.gapPrefixIcon;
+
+          // 2. 道具图标（优先 items_atlas.png 锐利裁切，缺图时像素金星徽章兜底）
+          const iconY = Math.round(y + (layout.boxH - layout.iconSize) / 2);
+          if (canDrawAtlas) {
+            ctx.drawImage(
+              atlasImg,
+              iconMeta.atlasX,
+              iconMeta.atlasY,
+              iconMeta.width,
+              iconMeta.height,
+              cursorX,
+              iconY,
+              layout.iconSize,
+              layout.iconSize
+            );
+          } else {
+            ctx.fillStyle = '#b47412';
+            ctx.fillRect(cursorX + 2, iconY + 2, layout.iconSize - 4, layout.iconSize - 4);
+            ctx.fillStyle = '#fef08a';
+            ctx.fillRect(cursorX + 5, iconY + 5, layout.iconSize - 10, layout.iconSize - 10);
+          }
+          cursorX += layout.iconSize + layout.gapIconName;
+
+          // 3. 道具官中名称
+          const nameY = Math.round(y + (layout.boxH - layout.nameH) / 2);
+          drawPart(layout.nameStr, cursorX, nameY, `item-bn-n:${itemId}`);
+        } finally {
+          ctx.restore();
+        }
+        return;
+      }
+
+      const text = String(reminderHint.text);
       const textScale = 0.78;
       let textWidth = Math.max(36, text.length * 12);
       if (bmfont && typeof bmfont.measureText === 'function') {
@@ -2764,6 +3293,9 @@
       if (frame.pills && Array.isArray(frame.pills)) {
         this._drawPills(frame.pills, assets);
       }
+      if (frame.specialDrops && Array.isArray(frame.specialDrops)) {
+        this._drawSpecialDrops(frame.specialDrops, assets);
+      }
       if (frame.fx && frame.fx.bombs) {
         this._drawBombs(frame.fx.bombs, assets);
       }
@@ -2782,12 +3314,22 @@
       if (frame.fx && frame.fx.bombExplosions) {
         this._drawBombExplosions(frame.fx.bombExplosions, assets);
       }
+      const hasPrimaryBanner = Boolean(
+        (frame.pillBanner && frame.pillBanner.active) || (frame.cardBanner && frame.cardBanner.active)
+      );
       if (frame.pillBanner && frame.pillBanner.active) {
         this._drawPillBanner(frame.pillBanner, frame.pet, frame.viewport, frame.workArea, assets);
       } else if (frame.cardBanner && frame.cardBanner.active) {
         this._drawCardBanner(frame.cardBanner, frame.pet, frame.viewport, frame.workArea, assets);
-      } else if (frame.reminderHint && frame.reminderHint.active) {
-        this._drawReminderHint(frame.reminderHint, frame.pet, frame.viewport, frame.workArea, assets);
+      }
+      if (frame.reminderHint && frame.reminderHint.active) {
+        if (!hasPrimaryBanner) {
+          this._drawReminderHint(frame.reminderHint, frame.pet, frame.viewport, frame.workArea, assets);
+        } else if (frame.reminderHint.type === 'item_unlock' && frame.reminderHint.itemIcon) {
+          this._drawReminderHint(frame.reminderHint, frame.pet, frame.viewport, frame.workArea, assets, {
+            extraLiftY: 58,
+          });
+        }
       }
       if (frame.parchment && frame.parchment.visible) {
         this._drawAgentParchment(frame.parchment, frame.pet, frame.viewport, frame.workArea, assets);
@@ -2818,5 +3360,7 @@
     computeCardBannerLayout,
     computePillBannerLayout,
     computePillRenderMetrics,
+    computeSpecialDropRenderMetrics,
+    computeItemUnlockBannerLayout,
   };
 });

@@ -382,6 +382,12 @@
     });
   }
 
+  function clampColorOffset(value, fallback = 0) {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(-255, Math.min(255, Math.round(n)));
+  }
+
   function parseFrameTag(attrString) {
     const a = parseAttributes(attrString);
     return {
@@ -400,6 +406,9 @@
       greenTint: clampTint(toNum(a.GreenTint, 255), 255),
       blueTint: clampTint(toNum(a.BlueTint, 255), 255),
       alphaTint: clampTint(toNum(a.AlphaTint, 255), 255),
+      redOffset: clampColorOffset(toNum(a.RedOffset, 0), 0),
+      greenOffset: clampColorOffset(toNum(a.GreenOffset, 0), 0),
+      blueOffset: clampColorOffset(toNum(a.BlueOffset, 0), 0),
       delay: Math.max(1, Math.round(toNum(a.Delay, 1))),
       visible: toBool(a.Visible, true),
       interpolated: toBool(a.Interpolated, false),
@@ -560,19 +569,21 @@
   function sampleAnm2Layer(anim, layer, tickFloat) {
     if (!anim || !layer || !layer.visible || !layer.frames || layer.frames.length === 0) return null;
 
-    const total = Math.max(1, layer.totalTicks > 0 ? layer.totalTicks : anim.durationTicks);
+    const animTotal = Math.max(1, anim.durationTicks > 0 ? anim.durationTicks : layer.totalTicks);
     let tick = Number.isFinite(tickFloat) ? tickFloat : 0;
     if (anim.loop) {
-      tick = ((tick % total) + total) % total;
+      tick = ((tick % animTotal) + animTotal) % animTotal;
     } else {
-      tick = Math.max(0, Math.min(total - 0.0001, tick));
+      tick = Math.max(0, Math.min(animTotal - 0.0001, tick));
     }
 
     const frames = layer.frames;
     let idx = frames.length - 1;
+    let pastLayerEnd = true;
     for (let i = 0; i < frames.length; i += 1) {
       if (tick < frames[i].endTick) {
         idx = i;
+        pastLayerEnd = false;
         break;
       }
     }
@@ -580,8 +591,8 @@
     const cur = frames[idx];
     if (!cur.visible) return null;
 
-    const next = idx + 1 < frames.length ? frames[idx + 1] : anim.loop ? frames[0] : null;
-    if (cur.interpolated && next && cur.delay > 1) {
+    const next = idx + 1 < frames.length ? frames[idx + 1] : anim.loop && !pastLayerEnd ? frames[0] : null;
+    if (!pastLayerEnd && cur.interpolated && next && cur.delay > 1) {
       const localT = Math.min(1, Math.max(0, (tick - cur.startTick) / cur.delay));
       return {
         xPosition: lerp(cur.xPosition, next.xPosition, localT),
@@ -599,6 +610,9 @@
         greenTint: clampTint(lerp(cur.greenTint, next.greenTint, localT), 255),
         blueTint: clampTint(lerp(cur.blueTint, next.blueTint, localT), 255),
         alphaTint: clampTint(lerp(cur.alphaTint, next.alphaTint, localT), 255),
+        redOffset: clampColorOffset(lerp(cur.redOffset || 0, next.redOffset || 0, localT), 0),
+        greenOffset: clampColorOffset(lerp(cur.greenOffset || 0, next.greenOffset || 0, localT), 0),
+        blueOffset: clampColorOffset(lerp(cur.blueOffset || 0, next.blueOffset || 0, localT), 0),
         visible: true,
       };
     }
@@ -1117,6 +1131,11 @@
         upright: null,
         reverse: null,
       };
+      this.pickupAnm2 = {
+        heart_red: null,
+        heart_soul: null,
+        key: null,
+      };
 
       // 预加载至内存的精灵图对象（4 套皮肤 + 通用/变体弹幕 + 硬币 + 炸弹 + 卡牌/药丸 + UI 心形/拾取物）
       this.images = {
@@ -1144,6 +1163,8 @@
         uiCardfronts: null,
         uiCardspills: null,
         pillPickup: null,
+        pickupHeart: null,
+        pickupKey: null,
         starFlash: null,
         uiHearts: null,
         hudPickups: null,
@@ -1221,6 +1242,11 @@
         upright: parseSafe(xmls.tarotCard),
         reverse: parseSafe(xmls.reverseTarotCard),
       };
+      this.pickupAnm2 = {
+        heart_red: parseSafe(xmls.pickupHeartRed),
+        heart_soul: parseSafe(xmls.pickupHeartSoul),
+        key: parseSafe(xmls.pickupKey),
+      };
 
       const keys = [
         'babyplum',
@@ -1247,6 +1273,8 @@
         'uiCardfronts',
         'uiCardspills',
         'pillPickup',
+        'pickupHeart',
+        'pickupKey',
         'starFlash',
         'uiHearts',
         'hudPickups',
@@ -1414,6 +1442,17 @@
       return Boolean(this.images.pillPickup);
     }
 
+    hasPickupAssets() {
+      return Boolean(
+        this.pickupAnm2 &&
+          this.pickupAnm2.heart_red &&
+          this.pickupAnm2.heart_soul &&
+          this.pickupAnm2.key &&
+          this.images.pickupHeart &&
+          this.images.pickupKey
+      );
+    }
+
     /**
      * 采样糖梅宝宝原版 Boss 动画帧（向后兼容 M3/M4）。
      */
@@ -1509,9 +1548,15 @@
           uiCardspills: this.images.uiCardspills,
           starFlash: this.images.starFlash,
         },
+        pickupImages: {
+          heart: this.images.pickupHeart,
+          key: this.images.pickupKey,
+        },
+        pickupAnm2: this.pickupAnm2,
         starFlashImage: this.images.starFlash,
         uiHeartsImage: this.images.uiHearts,
         hudPickupsImage: this.images.hudPickups,
+        itemsAtlasImage: this.images.itemsAtlas,
         uiPromptRebirthImage: this.images.uiPromptRebirth,
         uiCharacterMenuBgImage: this.images.uiCharacterMenuBg,
       };

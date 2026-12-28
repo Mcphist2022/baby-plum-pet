@@ -640,9 +640,16 @@ test('Batch2.5-2: 全部 15 个 v102/sfx 槽位（含原版炸弹爆炸音 0/1 �
     'thumbs_up_amplified',
     'thumbs_down_amplified',
     'fart_mega',
+    'defeat_splat',
+    'defeat_0',
+    'defeat_2',
+    'heart_drop',
+    'heart_red_pickup',
+    'key_drop',
+    'key_pickup',
   ];
 
-  // 1. 清单 + 主进程 V102_SFX_SLOTS + 默认增益表全部 19 项零遗漏
+  // 1. 清单 + 主进程 V102_SFX_SLOTS + 默认增益表全部 26 项零遗漏
   const manifestSlots = isaacManifest.V102_SFX_ASSET_MAPPINGS.map((m) => m.slot);
   assert.deepEqual(manifestSlots, expected15);
   assert.deepEqual(Array.from(mainExports.V102_SFX_SLOTS), expected15);

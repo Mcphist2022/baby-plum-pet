@@ -30,6 +30,8 @@
     root.BabyPlum.MAX_SFX_VOLUME = api.MAX_SFX_VOLUME;
     root.BabyPlum.DEFAULT_SLOT_GAINS = api.DEFAULT_SLOT_GAINS;
     root.BabyPlum.DEFAULT_SLOT_FALLBACKS = api.DEFAULT_SLOT_FALLBACKS;
+    root.BabyPlum.DEFAULT_SLOT_VARIANTS = api.DEFAULT_SLOT_VARIANTS;
+    root.BabyPlum.DEFAULT_SLOT_ALIASES = api.DEFAULT_SLOT_ALIASES;
     root.BabyPlum.normalizeSfxVolume = api.normalizeSfxVolume;
     root.BabyPlum.computeSfxGain = api.computeSfxGain;
   }
@@ -68,6 +70,30 @@
     thumbs_up_amplified: 0.95,
     thumbs_down_amplified: 0.95,
     fart_mega: 0.85,
+    defeat_splat: 1.0,
+    defeat_0: 0.95,
+    defeat_2: 0.95,
+    heart_drop: 0.95,
+    heart_red_pickup: 1.0,
+    heart_soul_pickup: 0.92,
+    key_drop: 1.0,
+    key_pickup: 1.0,
+  });
+
+  /**
+   * 逻辑槽位别名映射（零磁盘重复文件，复用到已导入的目标槽位，保留独立增益配置）：
+   *   - heart_soul_pickup 直接复用 v102/sfx/card_holy.wav（SoundId 54 feedback/holy!.wav）。
+   */
+  const DEFAULT_SLOT_ALIASES = Object.freeze({
+    heart_soul_pickup: 'card_holy',
+  });
+
+  /**
+   * 同语义多变体随机轮播映射：播放逻辑槽位时在已加载的变体之间随机抽取其一；
+   * 若扩展变体均未导入（如老用户 68 核心态），无缝回退至主槽位及 DEFAULT_SLOT_FALLBACKS。
+   */
+  const DEFAULT_SLOT_VARIANTS = Object.freeze({
+    defeat: Object.freeze(['defeat_0', 'defeat_2']),
   });
 
   /**
@@ -85,6 +111,15 @@
     thumbs_up_amplified: Object.freeze(['thumbs_up']),
     thumbs_down_amplified: Object.freeze(['thumbs_down']),
     fart_mega: Object.freeze(['fart']),
+    defeat_splat: Object.freeze(['slam', 'bounce']),
+    defeat_0: Object.freeze(['defeat_2', 'defeat', 'explosion_strong1', 'slam']),
+    defeat_2: Object.freeze(['defeat_0', 'defeat', 'explosion_strong1', 'slam']),
+    defeat: Object.freeze(['defeat_0', 'defeat_2', 'explosion_strong1', 'slam']),
+    heart_drop: Object.freeze(['pill_drop', 'penny_drop']),
+    heart_red_pickup: Object.freeze(['powerup_1', 'penny_pickup']),
+    heart_soul_pickup: Object.freeze(['card_holy', 'powerup_1', 'paper_in']),
+    key_drop: Object.freeze(['penny_drop']),
+    key_pickup: Object.freeze(['penny_pickup', 'powerup_1']),
   });
 
   function normalizeSfxVolume(value, fallback = DEFAULT_SFX_VOLUME) {
@@ -180,12 +215,14 @@
         sfxVolume,
         volume,
         slotGains = null,
+        randomFn = null,
       } = options;
 
       this.basePath = basePath.endsWith('/') ? basePath : `${basePath}/`;
       this._audioFactory = typeof audioFactory === 'function' ? audioFactory : defaultAudioFactory;
       this._audioContextFactory =
         typeof audioContextFactory === 'function' ? audioContextFactory : defaultAudioContextFactory;
+      this._randomFn = typeof randomFn === 'function' ? randomFn : Math.random;
       this._muted = Boolean(muted);
       const rawVolume = sfxVolume !== undefined ? sfxVolume : volume;
       this._sfxVolume = normalizeSfxVolume(rawVolume, DEFAULT_SFX_VOLUME);
@@ -196,6 +233,7 @@
       this._cache = new Map();
       /** @type {Map<string, number>} */
       this._playCounts = new Map();
+      this._lastPlayedSlot = null;
 
       // Web Audio 低延迟预解码缓存与活跃节点追踪
       this._audioCtx = null;
@@ -371,7 +409,18 @@
     }
 
     has(name) {
-      return this._files.has(name) || this._decodedBuffers.has(name) || this._rawBuffers.has(name);
+      if (this._files.has(name) || this._decodedBuffers.has(name) || this._rawBuffers.has(name)) {
+        return true;
+      }
+      const aliasTarget = DEFAULT_SLOT_ALIASES[name];
+      if (aliasTarget && aliasTarget !== name) {
+        return (
+          this._files.has(aliasTarget) ||
+          this._decodedBuffers.has(aliasTarget) ||
+          this._rawBuffers.has(aliasTarget)
+        );
+      }
+      return false;
     }
 
     getSlotGain(name) {
@@ -476,7 +525,7 @@
       }
     }
 
-    _playDecodedBuffer(name, volumeScale = 1) {
+    _playDecodedBuffer(name, volumeScale = 1, gainSlotName = name) {
       const buffer = this._decodedBuffers.get(name);
       const ctx = this._audioCtx;
       if (!buffer || !ctx || typeof ctx.createBufferSource !== 'function') return false;
@@ -493,7 +542,7 @@
           typeof volumeScale === 'number' && Number.isFinite(volumeScale)
             ? Math.min(2, Math.max(0, volumeScale))
             : 1;
-        const combinedScale = Math.min(2, Math.max(0, baseScale * this.getSlotGain(name)));
+        const combinedScale = Math.min(2, Math.max(0, baseScale * this.getSlotGain(gainSlotName)));
         if (Math.abs(combinedScale - 1) > 1e-4 && target && typeof ctx.createGain === 'function' && typeof source.connect === 'function') {
           const localGain = ctx.createGain();
           if (localGain && localGain.gain) {
@@ -510,6 +559,7 @@
         };
         source.start(0);
         this._playCounts.set(name, (this._playCounts.get(name) || 0) + 1);
+        this._lastPlayedSlot = name;
         return true;
       } catch (_error) {
         return false;
@@ -569,14 +619,26 @@
           result.catch(() => {});
         }
         this._playCounts.set(name, (this._playCounts.get(name) || 0) + 1);
+        this._lastPlayedSlot = name;
         return true;
       } catch (_error) {
         return false;
       }
     }
 
+    getLastPlayedSlot() {
+      return this._lastPlayedSlot;
+    }
+
+    _rand01() {
+      const raw = Number(this._randomFn());
+      if (!Number.isFinite(raw)) return 0;
+      return Math.min(0.999999, Math.max(0, raw));
+    }
+
     /**
      * 播放音效。加载 / 播放路径的任何同步失败都静默返回 false，绝不抛出异常。
+     * 若主槽位注册了变体组（如 defeat -> defeat_0 / defeat_2），优先在可用变体中随机轮播；
      * 若主槽位尚未解码就绪或缺失，自动按 DEFAULT_SLOT_FALLBACKS / options.fallback 回退到可用槽位。
      * 成功调用实例的 play() 即返回 true；其返回的 rejected Promise 会在内部吞掉。
      * @param {string} name
@@ -591,13 +653,46 @@
           : 1;
       if (this._muted || gain <= 0 || volumeScale <= 0) return false;
 
+      // 0. 变体组随机轮播（如 defeat 在已加载的 defeat_0 / defeat_2 之间随机二选一）
+      const variants = DEFAULT_SLOT_VARIANTS[name];
+      if (Array.isArray(variants) && variants.length > 0) {
+        const decodedVariants = variants.filter((v) => this._decodedBuffers.has(v));
+        const fileVariants = variants.filter((v) => this._files.has(v));
+        const pool = decodedVariants.length > 0 ? decodedVariants : fileVariants;
+        if (pool.length > 0) {
+          const startIdx = Math.floor(this._rand01() * pool.length);
+          for (let offset = 0; offset < pool.length; offset += 1) {
+            const candidate = pool[(startIdx + offset) % pool.length];
+            const candGain = Math.min(1, Math.max(0, gain * volumeScale * this.getSlotGain(candidate)));
+            if (candGain <= 0) continue;
+            if (this._decodedBuffers.has(candidate) && this._playDecodedBuffer(candidate, volumeScale)) {
+              return true;
+            }
+            if (this._playHtmlFallback(candidate, candGain)) {
+              return true;
+            }
+          }
+        }
+      }
+
       const slotGain = this.getSlotGain(name);
       const effectiveGain = Math.min(1, Math.max(0, gain * volumeScale * slotGain));
       if (effectiveGain <= 0) return false;
 
       // 1. 主槽位已预解码 Web Audio Buffer -> 零延迟播放
       if (this._decodedBuffers.has(name)) {
-        if (this._playDecodedBuffer(name, volumeScale)) return true;
+        if (this._playDecodedBuffer(name, volumeScale, name)) return true;
+      }
+
+      // 1.5 逻辑别名路由（零磁盘重复文件，保留独立槽位增益，如 heart_soul_pickup -> card_holy）
+      const aliasTarget = DEFAULT_SLOT_ALIASES[name];
+      if (aliasTarget && aliasTarget !== name) {
+        if (this._decodedBuffers.has(aliasTarget)) {
+          if (this._playDecodedBuffer(aliasTarget, volumeScale, name)) return true;
+        }
+        if (this._playHtmlFallback(aliasTarget, effectiveGain)) {
+          return true;
+        }
       }
 
       const fallbacks = this._collectFallbackSlots(name, options);
@@ -674,6 +769,8 @@
     MAX_SFX_VOLUME,
     DEFAULT_SLOT_GAINS,
     DEFAULT_SLOT_FALLBACKS,
+    DEFAULT_SLOT_VARIANTS,
+    DEFAULT_SLOT_ALIASES,
     normalizeSfxVolume,
     computeSfxGain,
     AudioManager,

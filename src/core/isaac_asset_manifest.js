@@ -574,6 +574,33 @@ const V102_DIRECT_ASSET_MAPPINGS = Object.freeze([
     category: 'v102_pocket',
     sources: ['resources/gfx/005.071_horse pill blue-blue.anm2'],
   },
+
+  // 5. 地面拾取物（红心 / 魂心 / 钥匙原版 .anm2 骨架与精灵表，v1.0.2 Batch 5A 精修）
+  {
+    targetRel: 'v102/pickups/005.011_heart.anm2',
+    category: 'v102_pickups',
+    sources: ['resources/gfx/005.011_heart.anm2'],
+  },
+  {
+    targetRel: 'v102/pickups/005.013_heart (soul).anm2',
+    category: 'v102_pickups',
+    sources: ['resources/gfx/005.013_heart (soul).anm2'],
+  },
+  {
+    targetRel: 'v102/pickups/005.031_key.anm2',
+    category: 'v102_pickups',
+    sources: ['resources/gfx/005.031_key.anm2'],
+  },
+  {
+    targetRel: 'v102/pickups/pickup_001_heart.png',
+    category: 'v102_pickups',
+    sources: ['resources/gfx/items/pick ups/pickup_001_heart.png'],
+  },
+  {
+    targetRel: 'v102/pickups/pickup_003_key.png',
+    category: 'v102_pickups',
+    sources: ['resources/gfx/items/pick ups/pickup_003_key.png'],
+  },
 ]);
 
 /**
@@ -676,6 +703,41 @@ const V102_SFX_ASSET_MAPPINGS = Object.freeze([
     slot: 'fart_mega',
     targetRel: 'v102/sfx/fart_mega.wav',
     sources: ['resources/sfx/fart_mega.wav'],
+  },
+  {
+    slot: 'defeat_splat',
+    targetRel: 'v102/sfx/defeat_splat.wav',
+    sources: ['resources/sfx/death burst small.wav'],
+  },
+  {
+    slot: 'defeat_0',
+    targetRel: 'v102/sfx/defeat_0.wav',
+    sources: ['resources/sfx/death_burst_large_0.wav'],
+  },
+  {
+    slot: 'defeat_2',
+    targetRel: 'v102/sfx/defeat_2.wav',
+    sources: ['resources/sfx/death_burst_large_2.wav'],
+  },
+  {
+    slot: 'heart_drop',
+    targetRel: 'v102/sfx/heart_drop.wav',
+    sources: ['resources/sfx/meat feet slow.wav'],
+  },
+  {
+    slot: 'heart_red_pickup',
+    targetRel: 'v102/sfx/heart_red_pickup.wav',
+    sources: ['resources/sfx/heartin.wav'],
+  },
+  {
+    slot: 'key_drop',
+    targetRel: 'v102/sfx/key_drop.wav',
+    sources: ['resources/sfx/feedback/key drop 2.wav'],
+  },
+  {
+    slot: 'key_pickup',
+    targetRel: 'v102/sfx/key_pickup.wav',
+    sources: ['resources/sfx/feedback/key pickup guantlet 4.wav'],
   },
 ]);
 

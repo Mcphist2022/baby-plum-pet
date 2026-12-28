@@ -536,6 +536,51 @@
   }
 
   /**
+   * 免费投喂桌面特殊掉落物（红心软糖 / 魂心冰饮）：不扣金币、饱食/心情满值时照常允许喂食并播放演出。
+   */
+  function applyFreeCareSupply(economy, supplyId, nowMs = Date.now(), rawConfig = null) {
+    const cfg = normalizeEconomyConfig(rawConfig);
+    const safeNow = nonNegativeInt(nowMs, Date.now());
+    const cur = applyOfflineDecay(economy, safeNow, cfg);
+
+    const supply = cfg.supplies.find((item) => item.id === supplyId);
+    if (!supply) {
+      return {
+        ok: false,
+        reason: 'unknown_supply',
+        economy: cur,
+        message: '未找到该补给品',
+      };
+    }
+
+    const eff = supply.effects;
+    const nextXp = cur.xp + (eff.xp || 0);
+    const progress = computeLevelProgress(nextXp, cfg);
+
+    const nextEconomy = sanitizeEconomyState(
+      Object.assign({}, cur, {
+        xp: nextXp,
+        level: progress.level,
+        vitality: clampStat(cur.vitality + (eff.vitality || 0), cfg.stat_min, cfg.stat_max),
+        fullness: clampStat(cur.fullness + (eff.fullness || 0), cfg.stat_min, cfg.stat_max),
+        mood: clampStat(cur.mood + (eff.mood || 0), cfg.stat_min, cfg.stat_max),
+        luck: clampStat(cur.luck + (eff.luck || 0), 0, MAX_STORED_LUCK),
+        last_care_ts: safeNow,
+      }),
+      cfg
+    );
+
+    return {
+      ok: true,
+      reason: 'free_supply_applied',
+      supply,
+      spentCoins: 0,
+      economy: nextEconomy,
+      message: `已喂食「${supply.name}」`,
+    };
+  }
+
+  /**
    * 增加金币（仅允许正整数入账，用于拾取硬币或定时完成发币）。
    */
   function addCoins(economy, amount, options = {}) {
@@ -821,6 +866,7 @@
     applyOfflineDecay,
     performDailyCheckin,
     applyCareSupply,
+    applyFreeCareSupply,
     addCoins,
     addLuckyPennyReward,
     spendCoins,

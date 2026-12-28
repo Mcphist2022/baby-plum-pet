@@ -1232,6 +1232,23 @@ function trimExtractedContainerTrailingBytes(buffer) {
   return buffer;
 }
 
+function inspectRiffWaveHeader(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 12) {
+    return { valid: false, riff: '', wave: '', byteLength: Buffer.isBuffer(buffer) ? buffer.length : 0, declaredSize: 0 };
+  }
+  const riff = buffer.toString('latin1', 0, 4);
+  const wave = buffer.toString('latin1', 8, 12);
+  const declaredSize = 8 + buffer.readUInt32LE(4);
+  const valid = riff === 'RIFF' && wave === 'WAVE' && declaredSize >= 12 && declaredSize <= buffer.length;
+  return {
+    valid,
+    riff,
+    wave,
+    byteLength: buffer.length,
+    declaredSize,
+  };
+}
+
 function copyFileWithDirs(srcAbs, dstAbs, fsApi = fs) {
   fsApi.mkdirSync(path.dirname(dstAbs), { recursive: true });
   const raw = fsApi.readFileSync(srcAbs);
@@ -1769,6 +1786,7 @@ module.exports = {
   runResourceExtractor,
   buildActiveExtractorFilelist,
   trimExtractedContainerTrailingBytes,
+  inspectRiffWaveHeader,
   extractAndRebuildToStaging,
   validateStagingDir,
   commitStagingAtomically,

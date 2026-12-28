@@ -703,9 +703,10 @@ test('Batch3.2: 正位「XIII-死神」(#14) 触发原版 Death 哭脸亡语演�
   }
   assert.equal(sm.getState(), 'idle', 'must revive back to idle cleanly');
   assert.equal(sm.isPetVisible(), true);
-  assert.ok(spawnedBullets > 0, 'Death @10 should emit red tear burst');
-  assert.ok(spawnedSplashes > 0, 'Death @10 should emit blood puddle splash');
+  assert.ok(spawnedBullets > 0, 'Death @51 should emit red tear burst');
+  assert.ok(spawnedSplashes > 0, 'Death @51 should emit blood puddle splash');
   assert.ok(spawnedSmokes > 0, 'Death @51 should emit pixel smoke');
+  assert.ok(audioPlayed.some((a) => a.name === 'defeat_splat'), 'Death @0 should play defeat_splat sfx');
   assert.ok(audioPlayed.some((a) => a.name === 'defeat'), 'Death @51 should play defeat sfx');
   assert.equal(hideEvents.length, 1);
   assert.equal(reviveEvents.length, 1);
