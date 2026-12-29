@@ -25,6 +25,7 @@
     root.BabyPlum.DEFAULT_COINS_CONFIG = api.DEFAULT_COINS_CONFIG;
     root.BabyPlum.normalizeCoinsConfig = api.normalizeCoinsConfig;
     root.BabyPlum.rollBounceCoinKind = api.rollBounceCoinKind;
+    root.BabyPlum.GOLDEN_PENNY_STREAK_REACT_THRESHOLD = api.GOLDEN_PENNY_STREAK_REACT_THRESHOLD;
   }
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
@@ -39,6 +40,7 @@
   const GOLDEN_LIFETIME_MS = 12000;
   const GOLDEN_BLINK_LAST_MS = 2000;
   const GOLDEN_DISAPPEAR_RATE = 0.08;
+  const GOLDEN_PENNY_STREAK_REACT_THRESHOLD = 10;
   const GOLDEN_TELEPORT_MARGIN_PX = 48;
   const GOLDEN_TELEPORT_MIN_DIST_PX = 120;
   const GOLDEN_OFFLINE_MAX_COINS = 30;
@@ -203,6 +205,8 @@
       hovered: false,
       fromCard: false,
       fromChest: false,
+      goldenRespawnCount: 0,
+      streakReacted: false,
     };
   }
 
@@ -236,6 +240,8 @@
     slot.hovered = false;
     slot.fromCard = false;
     slot.fromChest = false;
+    slot.goldenRespawnCount = 0;
+    slot.streakReacted = false;
   }
 
   function createFloatSlot() {
@@ -721,6 +727,7 @@
         const disappearRoll = this._rand01();
         const disappeared = disappearRoll < GOLDEN_DISAPPEAR_RATE;
         let teleportedTo = null;
+        let streakTriggered = false;
 
         if (disappeared) {
           slot.collected = true;
@@ -741,6 +748,12 @@
           const wa = (options && options.workArea) || slot.workArea;
           const vp = (options && options.viewport) || slot.viewport;
           teleportedTo = pickGoldenTeleportPoint(hitX, hitY, wa, vp, () => this._rand01());
+
+          slot.goldenRespawnCount = (Number.isFinite(slot.goldenRespawnCount) ? slot.goldenRespawnCount : 0) + 1;
+          if (!slot.streakReacted && slot.goldenRespawnCount > GOLDEN_PENNY_STREAK_REACT_THRESHOLD) {
+            slot.streakReacted = true;
+            streakTriggered = true;
+          }
 
           // 旧位置：非交互瞬态 Collect 收集动画 + 金色星芒粒子散开（~380ms 自动销毁）
           this._spawnCoinFx({
@@ -787,11 +800,24 @@
           y: hitY,
           disappeared,
           teleportedTo,
+          respawnCount: slot.goldenRespawnCount,
+          streakReacted: Boolean(slot.streakReacted),
+          streakTriggered,
         };
 
         if (this._eventBus) {
           this._eventBus.emit('audio:play', { name: 'penny_pickup', timestamp: ts });
           this._eventBus.emit('coin:collect', Object.assign({}, result, { timestamp: ts }));
+          if (streakTriggered) {
+            this._eventBus.emit('coin:golden_streak_react', {
+              respawnCount: slot.goldenRespawnCount,
+              threshold: GOLDEN_PENNY_STREAK_REACT_THRESHOLD,
+              x: hitX,
+              y: hitY,
+              teleportedTo,
+              timestamp: ts,
+            });
+          }
         }
         return result;
       }
@@ -1036,6 +1062,7 @@
     GOLDEN_LIFETIME_MS,
     GOLDEN_BLINK_LAST_MS,
     GOLDEN_DISAPPEAR_RATE,
+    GOLDEN_PENNY_STREAK_REACT_THRESHOLD,
     GOLDEN_TELEPORT_MARGIN_PX,
     GOLDEN_TELEPORT_MIN_DIST_PX,
     GOLDEN_OFFLINE_MAX_COINS,

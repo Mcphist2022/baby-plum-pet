@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "scale": 2,
+  "panel_size": "small",
   "muted": false,
   "sfx_volume": 3,
   "tears_enabled": true,

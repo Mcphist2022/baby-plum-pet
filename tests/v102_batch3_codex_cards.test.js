@@ -189,10 +189,10 @@ test('Batch3-1: 全局单掉落互斥轮盘（拖拽零掉落、招式/待机互
   assert.equal(rBombGuard.rolledKind, 'mega_troll_bomb');
   assert.equal(rBombGuard.blockedReason, 'guard_blocked');
 
-  // 4. 6 种待机自主动作（idle_action）：正面区间一致，绝对不含红笑脸炸弹（特殊项 48% + 兜底 52%）
+  // 4. 6 种待机自主动作（idle_action）：v1.0.3 升级为 6 项 100% 稀有池（无轮空、绝对不含红笑脸炸弹）
   const idleIntervals = v102Drops.buildActionWheelIntervals('idle_action', 0);
   assert.equal(idleIntervals.some((iv) => iv.kind === 'mega_troll_bomb'), false);
-  assert.equal(probe(0.55, 'idle_action').drop, null);
+  assert.equal(probe(0.55, 'idle_action').drop, 'chest_normal');
   assert.equal(probe(0.12, 'idle_action').drop, 'card');
 
   // 5. 喂食开心（happy）：无兜底区间，严格保持原 50% 卡牌 / 50% 药丸不变

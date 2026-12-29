@@ -28,6 +28,11 @@
     root.BabyPlum.DEFAULT_SFX_VOLUME = api.DEFAULT_SFX_VOLUME;
     root.BabyPlum.MIN_SFX_VOLUME = api.MIN_SFX_VOLUME;
     root.BabyPlum.MAX_SFX_VOLUME = api.MAX_SFX_VOLUME;
+    root.BabyPlum.IDLE_WARMUP_THRESHOLD_MS = api.IDLE_WARMUP_THRESHOLD_MS;
+    root.BabyPlum.SILENT_WARMUP_DURATION_MS = api.SILENT_WARMUP_DURATION_MS;
+    root.BabyPlum.PENDING_RESUME_EXPIRE_MS = api.PENDING_RESUME_EXPIRE_MS;
+    root.BabyPlum.WARMUP_COOLDOWN_MS = api.WARMUP_COOLDOWN_MS;
+    root.BabyPlum.MAX_CONSECUTIVE_RESUME_FAILURES = api.MAX_CONSECUTIVE_RESUME_FAILURES;
     root.BabyPlum.DEFAULT_SLOT_GAINS = api.DEFAULT_SLOT_GAINS;
     root.BabyPlum.DEFAULT_SLOT_FALLBACKS = api.DEFAULT_SLOT_FALLBACKS;
     root.BabyPlum.DEFAULT_SLOT_VARIANTS = api.DEFAULT_SLOT_VARIANTS;
@@ -41,6 +46,11 @@
   const DEFAULT_SFX_VOLUME = 3;
   const MIN_SFX_VOLUME = 0;
   const MAX_SFX_VOLUME = 10;
+  const IDLE_WARMUP_THRESHOLD_MS = 30000;
+  const SILENT_WARMUP_DURATION_MS = 25;
+  const PENDING_RESUME_EXPIRE_MS = 500;
+  const WARMUP_COOLDOWN_MS = 5000;
+  const MAX_CONSECUTIVE_RESUME_FAILURES = 2;
 
   /**
    * 全部 19 个 v1.0.2 扩展音效槽位的默认增益平衡表：
@@ -240,6 +250,7 @@
         volume,
         slotGains = null,
         randomFn = null,
+        now = null,
       } = options;
 
       this.basePath = basePath.endsWith('/') ? basePath : `${basePath}/`;
@@ -247,6 +258,7 @@
       this._audioContextFactory =
         typeof audioContextFactory === 'function' ? audioContextFactory : defaultAudioContextFactory;
       this._randomFn = typeof randomFn === 'function' ? randomFn : Math.random;
+      this._now = typeof now === 'function' ? now : () => Date.now();
       this._muted = Boolean(muted);
       const rawVolume = sfxVolume !== undefined ? sfxVolume : volume;
       this._sfxVolume = normalizeSfxVolume(rawVolume, DEFAULT_SFX_VOLUME);
@@ -259,7 +271,7 @@
       this._playCounts = new Map();
       this._lastPlayedSlot = null;
 
-      // Web Audio 低延迟预解码缓存与活跃节点追踪
+      // Web Audio 低延迟预解码缓存、活跃节点追踪与首声恢复状态
       this._audioCtx = null;
       this._masterGain = null;
       /** @type {Map<string, ArrayBuffer>} */
@@ -268,24 +280,150 @@
       this._decodedBuffers = new Map();
       /** @type {Set<any>} */
       this._activeSources = new Set();
+      /** @type {Set<{ cancelled: boolean }>} */
+      this._pendingResumePlays = new Set();
+      this._lastSoundAtMs = 0;
+      this._lastWarmupAtMs = 0;
+      this._consecutiveResumeFailures = 0;
+      this._rebuildingCtxPromise = null;
+      this._ctxStateChangeHandler = null;
+      this._ctxBound = null;
     }
 
-    _ensureAudioContext() {
-      if (this._audioCtx) return this._audioCtx;
+    _detachContextStateListener(ctx) {
+      if (!ctx || this._ctxBound !== ctx || !this._ctxStateChangeHandler) return;
+      try {
+        if (typeof ctx.removeEventListener === 'function') {
+          ctx.removeEventListener('statechange', this._ctxStateChangeHandler);
+        } else if (ctx.onstatechange === this._ctxStateChangeHandler) {
+          ctx.onstatechange = null;
+        }
+      } catch (_error) {
+        /* 静默兜底 */
+      }
+      this._ctxBound = null;
+      this._ctxStateChangeHandler = null;
+    }
+
+    _attachContextStateListener(ctx) {
+      this._detachContextStateListener(this._ctxBound);
+      if (!ctx) return;
+      const handler = () => {
+        if (ctx !== this._audioCtx) return;
+        if (ctx.state === 'running') {
+          this._consecutiveResumeFailures = 0;
+        } else if (ctx.state === 'closed') {
+          const p = this._rebuildAudioContext('statechange-closed');
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        }
+      };
+      try {
+        if (typeof ctx.addEventListener === 'function') {
+          ctx.addEventListener('statechange', handler);
+          this._ctxBound = ctx;
+          this._ctxStateChangeHandler = handler;
+        } else if ('onstatechange' in ctx) {
+          ctx.onstatechange = handler;
+          this._ctxBound = ctx;
+          this._ctxStateChangeHandler = handler;
+        }
+      } catch (_error) {
+        /* 静默兜底 */
+      }
+    }
+
+    _createAndBindAudioContext() {
       try {
         const ctx = this._audioContextFactory();
         if (!ctx || typeof ctx.createBufferSource !== 'function') return null;
         this._audioCtx = ctx;
+        this._masterGain = null;
         if (typeof ctx.createGain === 'function' && ctx.destination) {
           const gain = ctx.createGain();
           gain.gain.value = this.getGain();
           gain.connect(ctx.destination);
           this._masterGain = gain;
         }
+        this._attachContextStateListener(ctx);
         return this._audioCtx;
       } catch (_error) {
         return null;
       }
+    }
+
+    _rebuildAudioContext(_reason = 'rebuild') {
+      if (this._rebuildingCtxPromise) return this._rebuildingCtxPromise;
+      const promise = (async () => {
+        const oldCtx = this._audioCtx;
+        for (const token of this._pendingResumePlays) {
+          token.cancelled = true;
+        }
+        this._pendingResumePlays.clear();
+
+        for (const source of Array.from(this._activeSources)) {
+          try {
+            if (typeof source.stop === 'function') source.stop(0);
+          } catch (_error) {
+            /* 静默兜底 */
+          }
+          this._activeSources.delete(source);
+        }
+
+        this._detachContextStateListener(oldCtx);
+        this._audioCtx = null;
+        this._masterGain = null;
+        this._decodedBuffers.clear();
+        this._consecutiveResumeFailures = 0;
+
+        if (oldCtx && oldCtx.state !== 'closed' && typeof oldCtx.close === 'function') {
+          try {
+            const closeRet = oldCtx.close();
+            if (closeRet && typeof closeRet.then === 'function') {
+              await closeRet.catch(() => {});
+            }
+          } catch (_error) {
+            /* 旧上下文关闭失败静默兜底 */
+          }
+        }
+
+        const nextCtx = this._createAndBindAudioContext();
+        if (!nextCtx) return false;
+
+        if (this._rawBuffers.size > 0) {
+          const entries = Array.from(this._rawBuffers.entries());
+          await Promise.all(
+            entries.map(([name, ab]) => this._decodeBufferSafe(name, ab))
+          );
+        }
+        return true;
+      })().finally(() => {
+        if (this._rebuildingCtxPromise === promise) {
+          this._rebuildingCtxPromise = null;
+        }
+      });
+
+      this._rebuildingCtxPromise = promise;
+      return promise;
+    }
+
+    _recordResumeFailure(reason) {
+      this._consecutiveResumeFailures += 1;
+      if (this._consecutiveResumeFailures >= MAX_CONSECUTIVE_RESUME_FAILURES) {
+        const p = this._rebuildAudioContext(reason || 'resume-failed');
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      }
+    }
+
+    _ensureAudioContext() {
+      if (this._audioCtx) {
+        if (this._audioCtx.state === 'closed') {
+          const p = this._rebuildAudioContext('ensure-closed');
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+          return this._audioCtx && this._audioCtx.state !== 'closed' ? this._audioCtx : null;
+        }
+        return this._audioCtx;
+      }
+      return this._createAndBindAudioContext();
     }
 
     _applyOutputGain() {
@@ -309,19 +447,84 @@
       return gain;
     }
 
+    _trySilentWarmup(ctx, forceWarmup = false) {
+      if (!ctx || ctx !== this._audioCtx || ctx.state !== 'running') return false;
+      const nowMs = this._now();
+      if (this._lastWarmupAtMs > 0 && nowMs - this._lastWarmupAtMs < WARMUP_COOLDOWN_MS) {
+        return false;
+      }
+      const idleExceeded =
+        this._lastSoundAtMs <= 0 || nowMs - this._lastSoundAtMs >= IDLE_WARMUP_THRESHOLD_MS;
+      if (!forceWarmup && !idleExceeded) {
+        return false;
+      }
+      if (typeof ctx.createBuffer !== 'function' || typeof ctx.createBufferSource !== 'function') {
+        return false;
+      }
+      try {
+        const sampleRate =
+          Number.isFinite(ctx.sampleRate) && ctx.sampleRate > 0 ? ctx.sampleRate : 44100;
+        const frameCount = Math.max(1, Math.round((sampleRate * SILENT_WARMUP_DURATION_MS) / 1000));
+        const silentBuffer = ctx.createBuffer(1, frameCount, sampleRate);
+        const source = ctx.createBufferSource();
+        source.buffer = silentBuffer;
+        const target = ctx.destination || this._masterGain;
+        if (target && typeof source.connect === 'function') {
+          source.connect(target);
+        }
+        source.start(0);
+        this._lastWarmupAtMs = nowMs;
+        return true;
+      } catch (_error) {
+        return false;
+      }
+    }
+
     /**
-     * 首次用户交互时尝试解锁 AudioContext（被策略拦截或无上下文时静默忽略）。
+     * 首次用户交互或系统唤醒时解锁 AudioContext，并在长闲置或 forceWarmup 时发送极短零采样静音预热。
+     * 预热自带防抖冷却，且严禁污染 _playCounts 与 _lastPlayedSlot。
+     * @param {{ forceWarmup?: boolean } | null} [options]
      */
-    unlock() {
-      const ctx = this._audioCtx || (this._rawBuffers.size > 0 || this._decodedBuffers.size > 0 ? this._ensureAudioContext() : null);
+    unlock(options = null) {
+      const forceWarmup = Boolean(options && typeof options === 'object' && options.forceWarmup === true);
+      const ctx =
+        this._audioCtx ||
+        (this._rawBuffers.size > 0 || this._decodedBuffers.size > 0 ? this._ensureAudioContext() : null);
+      if (ctx && ctx.state === 'closed') {
+        const p = this._rebuildAudioContext('unlock-closed');
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+        return false;
+      }
       if (!ctx || typeof ctx.resume !== 'function') return false;
       try {
-        if (ctx.state === 'suspended') {
+        if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
           const res = ctx.resume();
-          if (res && typeof res.catch === 'function') res.catch(() => {});
+          if (res && typeof res.then === 'function') {
+            res.then(
+              () => {
+                if (ctx !== this._audioCtx) return;
+                this._consecutiveResumeFailures = 0;
+                if (ctx.state === 'running') {
+                  this._trySilentWarmup(ctx, forceWarmup);
+                }
+              },
+              () => {
+                if (ctx !== this._audioCtx) return;
+                this._recordResumeFailure('unlock-resume-rejected');
+              }
+            );
+          } else if (ctx.state === 'running') {
+            this._consecutiveResumeFailures = 0;
+            this._trySilentWarmup(ctx, forceWarmup);
+          }
+          return true;
+        }
+        if (ctx.state === 'running') {
+          this._trySilentWarmup(ctx, forceWarmup);
         }
         return true;
       } catch (_error) {
+        this._recordResumeFailure('unlock-resume-threw');
         return false;
       }
     }
@@ -559,42 +762,95 @@
       }
     }
 
+    _startDecodedSource(ctx, buffer, name, volumeScale = 1, gainSlotName = name) {
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      const target = this._masterGain || ctx.destination;
+      const baseScale =
+        typeof volumeScale === 'number' && Number.isFinite(volumeScale)
+          ? Math.min(2, Math.max(0, volumeScale))
+          : 1;
+      const combinedScale = Math.min(2, Math.max(0, baseScale * this.getSlotGain(gainSlotName)));
+      if (
+        Math.abs(combinedScale - 1) > 1e-4 &&
+        target &&
+        typeof ctx.createGain === 'function' &&
+        typeof source.connect === 'function'
+      ) {
+        const localGain = ctx.createGain();
+        if (localGain && localGain.gain) {
+          localGain.gain.value = combinedScale;
+        }
+        source.connect(localGain);
+        localGain.connect(target);
+      } else if (target && typeof source.connect === 'function') {
+        source.connect(target);
+      }
+      this._activeSources.add(source);
+      source.onended = () => {
+        this._activeSources.delete(source);
+      };
+      source.start(0);
+      this._playCounts.set(name, (this._playCounts.get(name) || 0) + 1);
+      this._lastPlayedSlot = name;
+      this._lastSoundAtMs = this._now();
+      return true;
+    }
+
     _playDecodedBuffer(name, volumeScale = 1, gainSlotName = name) {
       const buffer = this._decodedBuffers.get(name);
       const ctx = this._audioCtx;
       if (!buffer || !ctx || typeof ctx.createBufferSource !== 'function') return false;
 
+      if (ctx.state === 'closed') {
+        const p = this._rebuildAudioContext('play-closed');
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+        return false;
+      }
+
       try {
-        if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+        if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
+          if (typeof ctx.resume !== 'function') return false;
+          const queuedAtMs = this._now();
           const res = ctx.resume();
-          if (res && typeof res.catch === 'function') res.catch(() => {});
-        }
-        const source = ctx.createBufferSource();
-        source.buffer = buffer;
-        const target = this._masterGain || ctx.destination;
-        const baseScale =
-          typeof volumeScale === 'number' && Number.isFinite(volumeScale)
-            ? Math.min(2, Math.max(0, volumeScale))
-            : 1;
-        const combinedScale = Math.min(2, Math.max(0, baseScale * this.getSlotGain(gainSlotName)));
-        if (Math.abs(combinedScale - 1) > 1e-4 && target && typeof ctx.createGain === 'function' && typeof source.connect === 'function') {
-          const localGain = ctx.createGain();
-          if (localGain && localGain.gain) {
-            localGain.gain.value = combinedScale;
+          // 若底层实现已在 resume() 内同步切换至 running，立即起播保持同步语义；
+          // 否则（真实 Chromium/Electron 异步唤醒）严格等待 resume() 结算后再起播并应用过期窗口。
+          if (ctx.state === 'running') {
+            if (res && typeof res.catch === 'function') res.catch(() => {});
+            this._consecutiveResumeFailures = 0;
+            return this._startDecodedSource(ctx, buffer, name, volumeScale, gainSlotName);
           }
-          source.connect(localGain);
-          localGain.connect(target);
-        } else if (target && typeof source.connect === 'function') {
-          source.connect(target);
+          if (res && typeof res.then === 'function') {
+            const token = { cancelled: false };
+            this._pendingResumePlays.add(token);
+            res.then(
+              () => {
+                this._pendingResumePlays.delete(token);
+                if (ctx !== this._audioCtx) return;
+                this._consecutiveResumeFailures = 0;
+                if (token.cancelled || this._muted || this.getGain() <= 0) return;
+                if (ctx.state !== 'running') return;
+                if (this._now() - queuedAtMs > PENDING_RESUME_EXPIRE_MS) return;
+                const liveBuf = this._decodedBuffers.get(name) || buffer;
+                if (!liveBuf) return;
+                try {
+                  this._startDecodedSource(ctx, liveBuf, name, volumeScale, gainSlotName);
+                } catch (_startErr) {
+                  /* 静默兜底 */
+                }
+              },
+              () => {
+                this._pendingResumePlays.delete(token);
+                if (ctx !== this._audioCtx) return;
+                this._recordResumeFailure('play-resume-rejected');
+              }
+            );
+            return true;
+          }
+          return false;
         }
-        this._activeSources.add(source);
-        source.onended = () => {
-          this._activeSources.delete(source);
-        };
-        source.start(0);
-        this._playCounts.set(name, (this._playCounts.get(name) || 0) + 1);
-        this._lastPlayedSlot = name;
-        return true;
+
+        return this._startDecodedSource(ctx, buffer, name, volumeScale, gainSlotName);
       } catch (_error) {
         return false;
       }
@@ -654,6 +910,7 @@
         }
         this._playCounts.set(name, (this._playCounts.get(name) || 0) + 1);
         this._lastPlayedSlot = name;
+        this._lastSoundAtMs = this._now();
         return true;
       } catch (_error) {
         return false;
@@ -766,6 +1023,11 @@
      * 停止全部已缓存音效与活跃 Web Audio 节点并复位进度；逐个兜底，绝不抛错。
      */
     stopAll() {
+      for (const token of this._pendingResumePlays) {
+        token.cancelled = true;
+      }
+      this._pendingResumePlays.clear();
+
       for (const source of Array.from(this._activeSources)) {
         try {
           if (typeof source.stop === 'function') source.stop(0);
@@ -801,6 +1063,11 @@
     DEFAULT_SFX_VOLUME,
     MIN_SFX_VOLUME,
     MAX_SFX_VOLUME,
+    IDLE_WARMUP_THRESHOLD_MS,
+    SILENT_WARMUP_DURATION_MS,
+    PENDING_RESUME_EXPIRE_MS,
+    WARMUP_COOLDOWN_MS,
+    MAX_CONSECUTIVE_RESUME_FAILURES,
     DEFAULT_SLOT_GAINS,
     DEFAULT_SLOT_FALLBACKS,
     DEFAULT_SLOT_VARIANTS,

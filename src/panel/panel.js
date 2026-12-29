@@ -830,7 +830,8 @@
 
     // 换肤与体型
     const skinGridEl = document.getElementById('skin-grid');
-    const scaleBtns = Array.from(document.querySelectorAll('.scale-btn'));
+    const scaleBtns = Array.from(document.querySelectorAll('#scale-segment .scale-btn'));
+    const panelSizeBtns = Array.from(document.querySelectorAll('#panel-size-segment .panel-size-btn'));
 
     // 专注定时
     const bmTimerStatus = document.getElementById('bm-timer-status');
@@ -1237,8 +1238,17 @@
     drawPickupCoinIcon(checkinCoinIconCanvas, hudPickupsImg);
     drawPickupKeyIcon(checkinKeyIconCanvas, hudPickupsImg);
 
-    // BMFont 文本绘制缓存：避免同文本/同样式重复重绘
-    const bmCache = new WeakMap();
+    // BMFont 文本绘制缓存：纳入当前 devicePixelRatio（适配 Electron setZoomFactor + Windows 高 DPI）
+    let bmCache = new WeakMap();
+    function getCurrentPanelDpr() {
+      const raw =
+        typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
+          ? window.devicePixelRatio
+          : 1;
+      return Number(Math.min(3, Math.max(1, raw)).toFixed(3));
+    }
+    let lastRenderedDpr = getCurrentPanelDpr();
+
     function clearBmCanvas(canvasEl) {
       if (!canvasEl) return;
       if (bmCache.get(canvasEl) === '') return;
@@ -1262,9 +1272,10 @@
       const color = options.color || PANEL_INK.primary;
       const jitter = options.jitter || 'handwritten';
       const seed = options.seed !== undefined ? options.seed : str;
+      const dpr = getCurrentPanelDpr();
       const bmMode =
         typeof bmfont.getStatus === 'function' && bmfont.getStatus() && bmfont.getStatus().usingBmFont ? 'bm' : 'fb';
-      const key = `${bmMode}|${str}|${scale}|${color}|${jitter}|${seed}`;
+      const key = `${bmMode}|${dpr}|${str}|${scale}|${color}|${jitter}|${seed}`;
       if (bmCache.get(canvasEl) === key) return;
       bmCache.set(canvasEl, key);
       bmfont.renderToCanvasElement(canvasEl, str, {
@@ -1272,6 +1283,7 @@
         color,
         jitter,
         seed,
+        dpr,
         padX: Number.isFinite(options.padX) ? options.padX : undefined,
         padY: Number.isFinite(options.padY) ? options.padY : undefined,
       });
@@ -2053,6 +2065,28 @@
       }
 
       // 系统设置
+      const currentPanelSize =
+        state.panelSize === 'medium' || state.panelSize === 'large'
+          ? state.panelSize
+          : state.panel_size === 'medium' || state.panel_size === 'large'
+          ? state.panel_size
+          : 'small';
+      for (const btn of panelSizeBtns) {
+        const sizeVal = btn.dataset.panelSize || 'small';
+        const active = sizeVal === currentPanelSize;
+        btn.classList.toggle('selected', active);
+        btn.setAttribute('aria-checked', String(active));
+        const c = btn.querySelector('.panel-size-bm');
+        const label = c ? c.getAttribute('data-panel-size-label') || '' : '';
+        paintBmText(c, label, {
+          scale: 0.64,
+          color: PANEL_INK.primary,
+          jitter: 'handwritten',
+          seed: `panel-size:${sizeVal}`,
+          padY: 1,
+        });
+      }
+
       applyBareToggleUi(muteSwitchBtn, bmToggleMute, Boolean(state.muted), 'mute');
       applyBareToggleUi(autoStartSwitchBtn, bmToggleAutoStart, state.autoStart !== false, 'autostart');
       renderVolumeAdjustor(normalizedVol);
@@ -4994,6 +5028,20 @@
       });
     }
 
+    for (const btn of panelSizeBtns) {
+      btn.addEventListener('click', () => {
+        const nextSize = btn.dataset.panelSize;
+        if (nextSize !== 'small' && nextSize !== 'medium' && nextSize !== 'large') return;
+        playUiSfx('beep');
+        state = Object.assign({}, state, { panelSize: nextSize, panel_size: nextSize });
+        renderState();
+        if (bridge) bridge.sendCommand('panel-size:set', nextSize);
+        if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+          window.requestAnimationFrame(() => checkDprChangeAndRepaint());
+        }
+      });
+    }
+
     for (const btn of timerPresetBtns) {
       btn.addEventListener('click', () => {
         playUiSfx('beep');
@@ -5691,11 +5739,42 @@
       });
     }
 
+    function invalidateBmCacheAndRepaint() {
+      bmCache = new WeakMap();
+      lastRenderedDpr = getCurrentPanelDpr();
+      paintStaticBmLabels();
+      renderTabLabels();
+      renderState();
+      if (typeof renderDebugConsoleDynamicUi === 'function') {
+        renderDebugConsoleDynamicUi();
+      }
+    }
+
+    function checkDprChangeAndRepaint() {
+      const nextDpr = getCurrentPanelDpr();
+      if (Math.abs(nextDpr - lastRenderedDpr) > 1e-4) {
+        invalidateBmCacheAndRepaint();
+      }
+    }
+
+    window.addEventListener('resize', () => {
+      checkDprChangeAndRepaint();
+    });
+
     if (bridge && typeof bridge.onStateUpdate === 'function') {
       bridge.onStateUpdate((nextState) => {
         if (nextState && typeof nextState === 'object') {
+          const prevPanelSize = state.panelSize || state.panel_size || 'small';
           state = Object.assign({}, state, nextState);
-          renderState();
+          const nextPanelSize = state.panelSize || state.panel_size || 'small';
+          if (nextPanelSize !== prevPanelSize) {
+            invalidateBmCacheAndRepaint();
+            if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+              window.requestAnimationFrame(() => checkDprChangeAndRepaint());
+            }
+          } else {
+            renderState();
+          }
         }
       });
       // 防启动竞态：若用户在 initPanel 异步加载素材期间就已首次点开面板，补拉一次最新状态确保首开公告绝不漏弹
@@ -5787,6 +5866,8 @@
       getSettingsState: () => ({
         muted: Boolean(state.muted),
         sfxVolume: state.sfxVolume,
+        panelSize: state.panelSize || state.panel_size || 'small',
+        dpr: getCurrentPanelDpr(),
         tearsEnabled: state.tearsEnabled !== false,
         coinDropEnabled: state.coinDropEnabled !== false,
         autoStart: state.autoStart !== false,

@@ -29,6 +29,8 @@
 
   const SCHEMA_VERSION = 1;
   const DEEP_POCKETS_ITEM_ID = 416;
+  const DEFAULT_PANEL_SIZE = 'small';
+  const VALID_PANEL_SIZES = Object.freeze(['small', 'medium', 'large']);
 
   const DEFAULT_ECONOMY = Object.freeze({
     coins: 0,
@@ -77,6 +79,7 @@
   const DEFAULT_CONFIG = Object.freeze({
     schema_version: SCHEMA_VERSION,
     scale: 2,
+    panel_size: DEFAULT_PANEL_SIZE,
     muted: false,
     sfx_volume: 3,
     tears_enabled: true,
@@ -171,6 +174,12 @@
 
     const merged = mergeWithDefaults(defaults, isPlainObject(source) ? source : {});
     if (
+      Object.prototype.hasOwnProperty.call(merged, 'panel_size') &&
+      !VALID_PANEL_SIZES.includes(merged.panel_size)
+    ) {
+      merged.panel_size = DEFAULT_PANEL_SIZE;
+    }
+    if (
       isPlainObject(merged.basement) &&
       Array.isArray(merged.basement.collected_item_ids) &&
       merged.basement.collected_item_ids.some((id) => Number(id) === DEEP_POCKETS_ITEM_ID) &&
@@ -258,6 +267,7 @@
       }
 
       if (!isCompatibleValue(schemaValue, value)) continue;
+      if (key === 'panel_size' && !VALID_PANEL_SIZES.includes(value)) continue;
       result[key] = deepClone(value);
     }
     return result;
@@ -451,6 +461,8 @@
 
   return {
     SCHEMA_VERSION,
+    DEFAULT_PANEL_SIZE,
+    VALID_PANEL_SIZES,
     DEFAULT_ECONOMY,
     DEFAULT_BASEMENT,
     DEFAULT_POCKET_CODEX,

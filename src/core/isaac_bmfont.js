@@ -1034,6 +1034,13 @@
       const scale = Number.isFinite(options.scale) && options.scale > 0 ? options.scale : 1;
       const jitter = options.jitter || 'handwritten';
       const seed = options.seed !== undefined ? options.seed : str;
+      const rawDpr =
+        Number.isFinite(options.dpr) && options.dpr > 0
+          ? options.dpr
+          : typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
+          ? window.devicePixelRatio
+          : 1;
+      const dpr = Math.min(3, Math.max(1, rawDpr));
       const defaultPadX = Math.max(4, Math.ceil(4 * scale));
       const defaultPadY = Math.max(2, Math.ceil(2 * scale));
       const padX = Number.isFinite(options.padX) ? Math.max(3, options.padX) : defaultPadX;
@@ -1049,9 +1056,11 @@
       const offsetY = -Math.min(0, measured.minY || 0);
       const targetW = Math.max(4, Math.ceil(measured.width + padX * 2 + 2));
       const targetH = Math.max(4, Math.ceil(measured.height + padY * 2));
+      const physW = Math.max(4, Math.ceil(targetW * dpr));
+      const physH = Math.max(4, Math.ceil(targetH * dpr));
 
-      if (canvasEl.width !== targetW) canvasEl.width = targetW;
-      if (canvasEl.height !== targetH) canvasEl.height = targetH;
+      if (canvasEl.width !== physW) canvasEl.width = physW;
+      if (canvasEl.height !== physH) canvasEl.height = physH;
       if (canvasEl.style) {
         canvasEl.style.width = `${targetW}px`;
         canvasEl.style.maxWidth = '100%';
@@ -1059,23 +1068,23 @@
       }
 
       const ctx = canvasEl.getContext('2d');
-      if (!ctx) return { width: targetW, height: targetH };
+      if (!ctx) return { width: targetW, height: targetH, physicalWidth: physW, physicalHeight: physH, dpr };
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.imageSmoothingEnabled = false;
-      ctx.clearRect(0, 0, targetW, targetH);
+      ctx.clearRect(0, 0, physW, physH);
 
       if (str.length > 0) {
-        this.drawText(ctx, str, padX + offsetX, padY + offsetY, {
-          scale,
+        this.drawText(ctx, str, (padX + offsetX) * dpr, (padY + offsetY) * dpr, {
+          scale: scale * dpr,
           color: options.color,
           jitter,
           seed,
-          letterSpacing: options.letterSpacing,
+          letterSpacing: Number.isFinite(options.letterSpacing) ? options.letterSpacing * dpr : undefined,
           align: 'left',
         });
       }
 
-      return { width: targetW, height: targetH };
+      return { width: targetW, height: targetH, physicalWidth: physW, physicalHeight: physH, dpr };
     }
   }
 

@@ -50,6 +50,9 @@
   const PRESS_SQUASH_SCALE_X = 1.06;
   const PRESS_SQUASH_SCALE_Y = 0.92;
   const PRESS_REBOUND_RATE = 20;
+  const GOLDEN_PENNY_STREAK_SFX_SLOT = 'flute';
+  const GOLDEN_PENNY_STREAK_EXPRESSION_ID = 'happy_giggle';
+  const GOLDEN_PENNY_STREAK_EXPRESSION_DURATION_MS = 1800;
   const CLEAR_PENDING_CLICK_FORCE_THROUGH_REASONS = Object.freeze(
     new Set(['panel-open', 'panel-guard', 'context-menu-guard', 'flute-collapse', 'app-quit', 'panel-quit'])
   );
@@ -308,6 +311,8 @@
     inputRouter = null,
     onClearPointerPresses = null,
     onResetMouse = null,
+    onSystemResume = null,
+    audioManager = null,
   }) {
     return function onForceThroughPayload(payload) {
       if (!passThrough) return;
@@ -332,6 +337,79 @@
         onResetMouse();
       }
       passThrough.forceThrough({ reason: `main:${rawReason}`, notifyMain: false });
+
+      if (rawReason === 'system-resume') {
+        if (typeof onSystemResume === 'function') {
+          onSystemResume(payload);
+        } else if (audioManager && typeof audioManager.unlock === 'function') {
+          audioManager.unlock({ forceWarmup: true });
+        }
+      }
+    };
+  }
+
+  /**
+   * 金硬币连弹 >10 次彩蛋反应（糖梅叫一声 + 衍生微表情）：
+   *   - 严格复用 145 项锁定清单中的原版核心糖梅叫声槽位（flute）；
+   *   - 仅在糖梅可见、未收起且处于 idle 态时走衍生微表情通道（happy_giggle），
+   *     严禁发射 pet:idle_action、严禁触发任何额外掉落、严禁打断拖拽或正在执行的技能动作。
+   */
+  function triggerGoldenPennyStreakReaction({
+    audioManager = null,
+    stateMachine = null,
+    fluteMode = null,
+  } = {}) {
+    const isSpared = Boolean(fluteMode && typeof fluteMode.isSpared === 'function' && fluteMode.isSpared());
+    const isPetVisible = Boolean(
+      stateMachine && typeof stateMachine.isPetVisible === 'function' ? stateMachine.isPetVisible() : true
+    );
+    if (isSpared || !isPetVisible) {
+      return {
+        reacted: false,
+        playedSfx: false,
+        triggeredExpression: false,
+        sfxSlot: GOLDEN_PENNY_STREAK_SFX_SLOT,
+        expressionId: GOLDEN_PENNY_STREAK_EXPRESSION_ID,
+      };
+    }
+
+    let playedSfx = false;
+    if (audioManager && typeof audioManager.play === 'function') {
+      if (typeof audioManager.unlock === 'function') {
+        audioManager.unlock();
+      }
+      playedSfx = Boolean(audioManager.play(GOLDEN_PENNY_STREAK_SFX_SLOT));
+    }
+
+    let triggeredExpression = false;
+    if (
+      stateMachine &&
+      typeof stateMachine.getState === 'function' &&
+      stateMachine.getState() === 'idle'
+    ) {
+      if (typeof stateMachine.triggerDerivedExpression === 'function') {
+        triggeredExpression = Boolean(
+          stateMachine.triggerDerivedExpression(
+            GOLDEN_PENNY_STREAK_EXPRESSION_ID,
+            GOLDEN_PENNY_STREAK_EXPRESSION_DURATION_MS
+          )
+        );
+      } else if (typeof stateMachine.triggerCardExpression === 'function') {
+        triggeredExpression = Boolean(
+          stateMachine.triggerCardExpression(
+            GOLDEN_PENNY_STREAK_EXPRESSION_ID,
+            GOLDEN_PENNY_STREAK_EXPRESSION_DURATION_MS
+          )
+        );
+      }
+    }
+
+    return {
+      reacted: playedSfx || triggeredExpression,
+      playedSfx,
+      triggeredExpression,
+      sfxSlot: GOLDEN_PENNY_STREAK_SFX_SLOT,
+      expressionId: GOLDEN_PENNY_STREAK_EXPRESSION_ID,
     };
   }
 
@@ -1279,6 +1357,15 @@
       return Number.isFinite(economySnapshot.daily_luck)
         ? Math.min(10, Math.max(0, Math.floor(economySnapshot.daily_luck)))
         : 0;
+    }
+
+    function getEffectiveWheelLuck() {
+      if (ns.economy && typeof ns.economy.getEffectiveWheelLuck === 'function') {
+        return ns.economy.getEffectiveWheelLuck(economySnapshot, Date.now());
+      }
+      const daily = getEffectiveDailyLuck();
+      const moodBonus = Number.isFinite(economySnapshot.mood) && economySnapshot.mood >= 80 ? 1 : 0;
+      return Math.min(11, Math.max(0, daily + moodBonus));
     }
 
     let collectedItemIds = normalizeIntegerIdList(
@@ -3786,7 +3873,7 @@
       const nowMs =
         options && Number.isFinite(options.timestamp) ? options.timestamp : performance.now();
       const outcome = v102DropEngine.rollSingleDrop(action, {
-        dailyLuck: getEffectiveDailyLuck(),
+        dailyLuck: getEffectiveWheelLuck(),
         isBombKnockback: Boolean(options && options.isBombKnockback),
         fromCard: Boolean(options && options.fromCard),
         fromPill: Boolean(options && options.fromPill),
@@ -4146,6 +4233,8 @@
           if (picked.kind === 'lucky') {
             const curDailyLuck = getEffectiveDailyLuck();
             showPetToast(curDailyLuck >= 10 ? '幸运已满' : '幸运 +1', 2600, clickNow);
+          } else if (picked.kind === 'golden' && picked.streakTriggered) {
+            triggerGoldenPennyStreakReaction({ audioManager, stateMachine, fluteMode });
           }
           if (bridge && typeof bridge.earnCoins === 'function') {
             bridge.earnCoins({
@@ -4833,6 +4922,9 @@
           onResetMouse: () => {
             mouse.inside = false;
           },
+          onSystemResume: () => {
+            audioManager.unlock({ forceWarmup: true });
+          },
         });
         unsubscribers.push(bridge.onForceThrough(handleForceThrough));
       }
@@ -4849,6 +4941,7 @@
         unsubscribers.push(
           bridge.onPlayUiSfx((payload) => {
             if (payload && typeof payload.name === 'string') {
+              audioManager.unlock();
               audioManager.play(payload.name);
             }
           })
@@ -5975,6 +6068,10 @@
     createSafeFrameRunner,
     guardStalePressBeforePointerDown,
     createForceThroughHandler,
+    GOLDEN_PENNY_STREAK_SFX_SLOT,
+    GOLDEN_PENNY_STREAK_EXPRESSION_ID,
+    GOLDEN_PENNY_STREAK_EXPRESSION_DURATION_MS,
+    triggerGoldenPennyStreakReaction,
     createWatchdogCursorHandler,
     runRendererWatchdogTick,
     NULL_RESYNC_CLEANUP_COUNT,

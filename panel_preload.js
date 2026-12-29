@@ -93,6 +93,7 @@ const ALLOWED_COMMANDS = new Set([
   'skill:trigger',
   'skin:set',
   'scale:set',
+  'panel-size:set',
   'mute:set',
   'volume:set',
   'tears:set',

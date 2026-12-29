@@ -30,10 +30,12 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  const MAX_DAILY_LUCK = 10;
+  const MAX_WHEEL_LUCK = 11;
+  const MAX_DAILY_LUCK = MAX_WHEEL_LUCK;
   const LUCK_MULTIPLIER_PER_POINT = 0.05;
   const GOLDEN_PENNY_DISAPPEAR_RATE = 0.08;
   const GOLDEN_PENNY_OFFLINE_MAX_COINS = 30;
+  const GOLDEN_PENNY_STREAK_REACT_THRESHOLD = 10;
   const CHEST_NORMAL_RATE = 0.1;
   const CHEST_GOLDEN_RATE = 0.1;
   const CHEST_TOTAL_SHARE = 0.2;
@@ -81,13 +83,27 @@
     'chest_normal',
     'chest_golden',
   ]);
+  // 挂机 100% 稀有掉落池（6 项加权归一化，无轮空、无普通硬币、无红笑脸炸弹）：
+  //   - 基础权重合计 100：card 22 / pill 22 / chest_normal 22 / chest_golden 15 / lucky_penny 11 / golden_penny 8；
+  //   - 高稀有 3 项（chest_golden / lucky_penny / golden_penny）乘有效轮盘幸运倍率 1 + effectiveLuck * 0.05，
+  //     其余 3 项保持 1.0x，按可用候选总权重重新归一化为 100%（noneRate = 0）。
+  const IDLE_RARE_BASE_WEIGHTS = Object.freeze({
+    card: 22,
+    pill: 22,
+    chest_normal: 22,
+    chest_golden: 15,
+    lucky_penny: 11,
+    golden_penny: 8,
+  });
+  const IDLE_HIGH_RARE_KINDS = Object.freeze(['chest_golden', 'lucky_penny', 'golden_penny']);
+  const IDLE_HIGH_RARE_SET = new Set(IDLE_HIGH_RARE_KINDS);
   const IDLE_WHEEL_ORDER = Object.freeze([
-    'golden_penny',
-    'lucky_penny',
     'card',
     'pill',
     'chest_normal',
     'chest_golden',
+    'lucky_penny',
+    'golden_penny',
   ]);
   // 喂食开心（happy）：无“只掉金币”兜底区间，严格保持原卡牌 50% / 药丸 50% 不变
   const HAPPY_WHEEL_SLOTS = Object.freeze([
@@ -160,16 +176,18 @@
 
   function clampDailyLuck(dailyLuck) {
     if (typeof dailyLuck !== 'number' || !Number.isFinite(dailyLuck)) return 0;
-    return Math.min(MAX_DAILY_LUCK, Math.max(0, Math.floor(dailyLuck)));
+    return Math.min(MAX_WHEEL_LUCK, Math.max(0, Math.floor(dailyLuck)));
   }
 
+  const clampWheelLuck = clampDailyLuck;
+
   /**
-   * 方案 A 正面稀有掉率倍率：1 + clamp(dailyLuck, 0, 10) * 0.05（满 +10 为 1.5x）。
-   * @param {number} dailyLuck
+   * 正面稀有掉率倍率：1 + clamp(effectiveLuck, 0, 11) * 0.05（满 +11 为 1.55x）。
+   * @param {number} effectiveLuck
    * @returns {number}
    */
-  function computeLuckMultiplier(dailyLuck) {
-    return 1 + clampDailyLuck(dailyLuck) * LUCK_MULTIPLIER_PER_POINT;
+  function computeLuckMultiplier(effectiveLuck) {
+    return 1 + clampWheelLuck(effectiveLuck) * LUCK_MULTIPLIER_PER_POINT;
   }
 
   function normalizeDropTable(overrides = null) {
@@ -216,13 +234,77 @@
   }
 
   /**
-   * 构建指定动作的严格不重叠互斥轮盘区间（不含守卫裁剪，确保被拦截项绝不顺延污染邻近掉率）。
-   * @param {string} action
-   * @param {number} [dailyLuck=0]
+   * 构建挂机 100% 稀有掉落池区间（自动过滤 disabled / 缺素材 / 满并发上限项并重归一化至 100%）。
+   * @param {number} [effectiveLuck=0]
    * @param {object} [dropTable=DEFAULT_DROP_TABLE]
+   * @param {{ activeCounts?: object, availableAssets?: object } | null} [filterOptions=null]
    * @returns {Array<{ kind: string, start: number, end: number, rate: number }>}
    */
-  function buildActionWheelIntervals(action, dailyLuck = 0, dropTable = DEFAULT_DROP_TABLE) {
+  function buildIdleRareWheelIntervals(
+    effectiveLuck = 0,
+    dropTable = DEFAULT_DROP_TABLE,
+    filterOptions = null
+  ) {
+    const table = dropTable && typeof dropTable === 'object' ? dropTable : DEFAULT_DROP_TABLE;
+    const opts = filterOptions && typeof filterOptions === 'object' ? filterOptions : null;
+    const activeCounts =
+      opts && opts.activeCounts && typeof opts.activeCounts === 'object' ? opts.activeCounts : null;
+    const availableAssets =
+      opts && opts.availableAssets && typeof opts.availableAssets === 'object' ? opts.availableAssets : null;
+    const mult = computeLuckMultiplier(effectiveLuck);
+
+    const eligible = [];
+    let totalWeight = 0;
+    for (let i = 0; i < IDLE_WHEEL_ORDER.length; i += 1) {
+      const kind = IDLE_WHEEL_ORDER[i];
+      const entry = table[kind];
+      if (!entry || !entry.enabled) continue;
+      if (availableAssets && availableAssets[kind] === false) continue;
+      if (activeCounts && entry.maxActive !== null) {
+        const active = Number.isFinite(activeCounts[kind]) ? activeCounts[kind] : 0;
+        if (active >= entry.maxActive) continue;
+      }
+      const baseWeight = IDLE_RARE_BASE_WEIGHTS[kind] || 0;
+      if (baseWeight <= 0) continue;
+      const weight = IDLE_HIGH_RARE_SET.has(kind) ? baseWeight * mult : baseWeight;
+      eligible.push({ kind, weight });
+      totalWeight += weight;
+    }
+
+    if (eligible.length === 0 || totalWeight <= 0) {
+      return [];
+    }
+
+    const intervals = [];
+    let cursor = 0;
+    for (let i = 0; i < eligible.length; i += 1) {
+      const item = eligible[i];
+      const isLast = i === eligible.length - 1;
+      const next = isLast ? 1 : roundRate(Math.min(1, cursor + item.weight / totalWeight));
+      const rate = roundRate(Math.max(0, next - cursor));
+      intervals.push({ kind: item.kind, start: cursor, end: next, rate });
+      cursor = next;
+    }
+    return intervals;
+  }
+
+  /**
+   * 构建指定动作的严格不重叠互斥轮盘区间：
+   *   - happy：固定 50% 卡牌 / 50% 药丸；
+   *   - idle_action：6 项加权归一化稀有池（无轮空、无普通硬币、无红笑脸炸弹）；
+   *   - slam / spin / bounce：保持原互斥轮盘结构（不含守卫裁剪，确保被拦截项绝不顺延污染邻近掉率）。
+   * @param {string} action
+   * @param {number} [effectiveLuck=0]
+   * @param {object} [dropTable=DEFAULT_DROP_TABLE]
+   * @param {{ activeCounts?: object, availableAssets?: object } | null} [filterOptions=null]
+   * @returns {Array<{ kind: string, start: number, end: number, rate: number }>}
+   */
+  function buildActionWheelIntervals(
+    action,
+    effectiveLuck = 0,
+    dropTable = DEFAULT_DROP_TABLE,
+    filterOptions = null
+  ) {
     if (typeof action !== 'string' || !ALL_ACTION_SET.has(action)) return [];
     const intervals = [];
     let cursor = 0;
@@ -237,11 +319,15 @@
       return intervals;
     }
 
+    if (action === 'idle_action') {
+      return buildIdleRareWheelIntervals(effectiveLuck, dropTable, filterOptions);
+    }
+
     const order = SKILL_ACTION_SET.has(action) ? SKILL_WHEEL_ORDER : IDLE_WHEEL_ORDER;
     for (let i = 0; i < order.length; i += 1) {
       if (cursor >= 1) break;
       const kind = order[i];
-      const rate = computeDropRate(kind, dailyLuck, dropTable);
+      const rate = computeDropRate(kind, effectiveLuck, dropTable);
       if (rate <= 0) continue;
       const next = roundRate(Math.min(1, cursor + rate));
       if (next > cursor) {
@@ -255,12 +341,18 @@
   /**
    * 计算完整互斥轮盘分布（含隐式 none 区间），保证全部权重总和严格为 1.0（100%）。
    * @param {string} action
-   * @param {number} [dailyLuck=0]
+   * @param {number} [effectiveLuck=0]
    * @param {object} [dropTable=DEFAULT_DROP_TABLE]
+   * @param {{ activeCounts?: object, availableAssets?: object } | null} [filterOptions=null]
    * @returns {{ action: string, slots: Array<{ kind: string, start: number, end: number, rate: number }>, noneRate: number, totalRate: number }}
    */
-  function computeWheelDistribution(action, dailyLuck = 0, dropTable = DEFAULT_DROP_TABLE) {
-    const slots = buildActionWheelIntervals(action, dailyLuck, dropTable);
+  function computeWheelDistribution(
+    action,
+    effectiveLuck = 0,
+    dropTable = DEFAULT_DROP_TABLE,
+    filterOptions = null
+  ) {
+    const slots = buildActionWheelIntervals(action, effectiveLuck, dropTable, filterOptions);
     let used = 0;
     for (let i = 0; i < slots.length; i += 1) {
       used += slots[i].rate;
@@ -488,7 +580,9 @@
       }
 
       const isHappy = action === 'happy';
-      const dailyLuck = clampDailyLuck(context && context.dailyLuck);
+      const rawLuck =
+        context && context.effectiveLuck !== undefined ? context.effectiveLuck : context && context.dailyLuck;
+      const effectiveLuck = clampWheelLuck(rawLuck);
       const activeCounts =
         context && context.activeCounts && typeof context.activeCounts === 'object'
           ? context.activeCounts
@@ -499,7 +593,40 @@
           : {};
       const bombAllowed = !context || context.bombAllowed !== false;
 
-      const intervals = buildActionWheelIntervals(action, dailyLuck, this._dropTable);
+      if (action === 'idle_action') {
+        const idleIntervals = buildIdleRareWheelIntervals(effectiveLuck, this._dropTable, {
+          activeCounts,
+          availableAssets,
+        });
+        if (idleIntervals.length === 0) {
+          return {
+            drop: null,
+            rolledKind: null,
+            reason: 'all_caps_reached',
+            blockedReason: 'all_caps_reached',
+            suppressNormalCoin: true,
+            roll: -1,
+          };
+        }
+        const r = this._rand01();
+        let rolledKind = idleIntervals[idleIntervals.length - 1].kind;
+        for (let i = 0; i < idleIntervals.length; i += 1) {
+          if (r >= idleIntervals[i].start && r < idleIntervals[i].end) {
+            rolledKind = idleIntervals[i].kind;
+            break;
+          }
+        }
+        return {
+          drop: rolledKind,
+          rolledKind,
+          reason: null,
+          blockedReason: null,
+          suppressNormalCoin: true,
+          roll: r,
+        };
+      }
+
+      const intervals = buildActionWheelIntervals(action, effectiveLuck, this._dropTable);
       const r = this._rand01();
 
       let rolledKind = null;
@@ -583,14 +710,18 @@
   }
 
   return {
+    MAX_WHEEL_LUCK,
     MAX_DAILY_LUCK,
     LUCK_MULTIPLIER_PER_POINT,
     GOLDEN_PENNY_DISAPPEAR_RATE,
     GOLDEN_PENNY_OFFLINE_MAX_COINS,
+    GOLDEN_PENNY_STREAK_REACT_THRESHOLD,
     CHEST_NORMAL_RATE,
     CHEST_GOLDEN_RATE,
     CHEST_TOTAL_SHARE,
     CHEST_LOOT_TABLES,
+    IDLE_RARE_BASE_WEIGHTS,
+    IDLE_HIGH_RARE_KINDS,
     SKILL_ACTIONS,
     IDLE_DROP_ACTIONS,
     HAPPY_DROP_ACTIONS,
@@ -601,9 +732,11 @@
     HAPPY_WHEEL_SLOTS,
     DEFAULT_DROP_TABLE,
     clampDailyLuck,
+    clampWheelLuck,
     computeLuckMultiplier,
     normalizeDropTable,
     computeDropRate,
+    buildIdleRareWheelIntervals,
     buildActionWheelIntervals,
     computeWheelDistribution,
     calcChestLoot,

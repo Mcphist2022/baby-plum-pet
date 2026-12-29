@@ -119,6 +119,7 @@
 
   const MAX_STORED_LUCK = 10;
   const MAX_DAILY_LUCK = 10;
+  const MAX_WHEEL_LUCK = 11;
   const MAX_EFFECTIVE_LUCK = 25;
   const STAT_HIGH_THRESHOLD = 80;
   const STAT_LOW_THRESHOLD = 30;
@@ -438,6 +439,16 @@
     const today = getLocalDateKey(nowMs);
     if (cur.daily_luck_date !== today) return 0;
     return clampStat(cur.daily_luck, 0, MAX_DAILY_LUCK);
+  }
+
+  /**
+   * 获取掉落轮盘有效幸运值（0 ~ 11）：当日拾取幸运硬币（0..10）+ 心情 >= 80 时额外 +1。
+   */
+  function getEffectiveWheelLuck(economy, nowMs = Date.now()) {
+    const cur = sanitizeEconomyState(economy);
+    const dailyLuck = getEffectiveDailyLuck(cur, nowMs);
+    const moodBonus = cur.mood >= STAT_HIGH_THRESHOLD ? 1 : 0;
+    return clampStat(dailyLuck + moodBonus, 0, MAX_WHEEL_LUCK);
   }
 
   /**
@@ -1108,6 +1119,7 @@
     DEEP_POCKETS_ITEM_ID,
     DEFAULT_CHECKIN_KEYS,
     MAX_DAILY_LUCK,
+    MAX_WHEEL_LUCK,
     STAT_HIGH_THRESHOLD,
     STAT_LOW_THRESHOLD,
     ONLINE_DECAY_INTERVAL_MS,
@@ -1126,6 +1138,7 @@
     getYesterdayDateKey,
     resetDailyLuckIfNeeded,
     getEffectiveDailyLuck,
+    getEffectiveWheelLuck,
     computeLevelProgress,
     computeEffectiveLuck,
     getCareStatusTiers,

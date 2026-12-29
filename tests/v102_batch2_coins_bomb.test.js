@@ -222,10 +222,11 @@ test('Batch2-3: 金硬币 8% 消失 / 92% 闪现工作区安全内框、12s 超�
 });
 
 test('Batch2-4: 统一掉落判定引擎（Batch 3 升级为全局单掉落互斥轮盘：拖拽移除、喂食 50:50、幸运倍率不加成炸弹、系统态跳过）', () => {
-  // 倍率公式核验
+  // 倍率公式核验（v1.0.3 轮盘有效幸运上限 11 -> 1.55x）
   assert.equal(v102Drops.computeLuckMultiplier(0), 1);
   assert.equal(v102Drops.computeLuckMultiplier(10), 1.5);
-  assert.equal(v102Drops.computeLuckMultiplier(99), 1.5);
+  assert.equal(v102Drops.computeLuckMultiplier(11), 1.55);
+  assert.equal(v102Drops.computeLuckMultiplier(99), 1.55);
 
   // 金硬币 3%、幸运硬币 5% 受幸运加成保持原值；Batch 6B 卡牌/药丸/普通箱子/金箱子均调至 10%，红笑脸炸弹固定 10%
   assert.ok(Math.abs(v102Drops.computeDropRate('golden_penny', 0) - 0.03) < 1e-9);
@@ -255,8 +256,8 @@ test('Batch2-4: 统一掉落判定引擎（Batch 3 升级为全局单掉落互�
   // 喂食开心（happy）100% 进 50:50 卡牌/药丸专属池（绝不掉硬币/炸弹）
   assert.deepEqual(engineGold.rollForAction('happy', { availableAssets: fullAssets }), ['card']);
 
-  // 待机自主动作（idle_action）走同套正面互斥区间（不含炸弹）
-  assert.deepEqual(engineGold.rollForAction('idle_action', { availableAssets: fullAssets }), ['golden_penny']);
+  // 待机自主动作（idle_action）v1.0.3 升级为 6 项 100% 稀有池（不含炸弹、首段为 card）
+  assert.deepEqual(engineGold.rollForAction('idle_action', { availableAssets: fullAssets }), ['card']);
 
   // 系统态与被炸弹飞绝不掉落
   for (const sysAction of ['intro', 'spare', 'spared', 'summon', 'defeated', 'hidden']) {

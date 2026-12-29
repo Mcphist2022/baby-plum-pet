@@ -399,6 +399,7 @@ body {
 .skin-grid.has-hover .skin-item.selected:not(.hovered):not(:hover) .mini-cursor,
 .skin-grid:has(.skin-item:hover) .skin-item.selected:not(:hover) .mini-cursor,
 .scale-row:has(.scale-btn:hover) .scale-btn.selected:not(:hover) .mini-cursor,
+.panel-size-row:has(.panel-size-btn:hover) .panel-size-btn.selected:not(:hover) .mini-cursor,
 .timer-preset-row:has(.timer-preset-btn:hover) .timer-preset-btn.selected:not(:hover) .mini-cursor {
   visibility: hidden;
 }
@@ -912,6 +913,35 @@ html.no-paper-sprites .stage-sheet {
 
 .setting-volume-row {
   min-height: 25px;
+}
+
+.setting-panel-size-row {
+  min-height: 25px;
+}
+
+.panel-size-row {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.panel-size-btn {
+  flex-direction: row;
+  align-items: center;
+  gap: 1px;
+  padding: 1px 2px 3px 1px;
+}
+
+.panel-size-btn.selected::after {
+  content: "";
+  position: absolute;
+  left: 10px;
+  right: 2px;
+  bottom: 0;
+  height: 2px;
+  background: rgba(43, 36, 32, 0.68);
+  transform: rotate(-0.6deg);
 }
 
 .settings-toggle-grid {

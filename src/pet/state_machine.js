@@ -1147,7 +1147,6 @@
       const fromCard = Boolean(overrides && overrides.fromCard);
       const fromPill = Boolean(overrides && overrides.fromPill);
       const fromChest = Boolean(overrides && overrides.fromChest);
-      const suppressSfx = Boolean(overrides && overrides.suppressSfx);
       const isReminder = Boolean(overrides && overrides.isReminder);
 
       this._introDescendActive = false;
@@ -1271,7 +1270,6 @@
       const fromCard = Boolean(overrides && overrides.fromCard);
       const fromPill = Boolean(overrides && overrides.fromPill);
       const fromChest = Boolean(overrides && overrides.fromChest);
-      const suppressSfx = Boolean(overrides && overrides.suppressSfx);
       const isReminder = Boolean(overrides && overrides.isReminder);
 
       this._introDescendActive = false;
@@ -1366,7 +1364,6 @@
       const fromCard = Boolean(overrides && overrides.fromCard);
       const fromPill = Boolean(overrides && overrides.fromPill);
       const fromChest = Boolean(overrides && overrides.fromChest);
-      const suppressSfx = Boolean(overrides && overrides.suppressSfx);
       const isReminder = Boolean(overrides && overrides.isReminder);
 
       this._introDescendActive = false;
@@ -1568,6 +1565,27 @@
      */
     triggerPillExpression(actionId, durationMs = 2200) {
       return this.triggerCardExpression(actionId, durationMs);
+    }
+
+    /**
+     * 通用衍生微表情演出（如金硬币连弹彩蛋）：仅在糖梅可见、未收起且处于 idle 态时展示，
+     * 严禁发射 pet:idle_action、严禁触发任何额外掉落、严禁打断拖拽或正在执行的技能动作。
+     */
+    triggerDerivedExpression(actionId = 'happy_giggle', durationMs = 1800) {
+      if (this._quitting || !this._petVisible || !this.isPetInteractive() || this._state !== 'idle') {
+        return false;
+      }
+      const safeId =
+        typeof actionId === 'string' && MICRO_EXPRESSION_IDS.includes(actionId)
+          ? actionId
+          : 'happy_giggle';
+      this._microExpression = {
+        id: safeId,
+        elapsedMs: 0,
+        durationMs: Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 1800,
+        flipX: this._rand01() < 0.5,
+      };
+      return true;
     }
 
     _startPomodoroAlert(timestamp) {

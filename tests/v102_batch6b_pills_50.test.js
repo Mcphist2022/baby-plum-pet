@@ -103,18 +103,18 @@ test('Batch6B-1: 互斥轮盘新概率（招式 58%+42%、待机 48%+52%、高 d
     assert.ok(Math.abs(dist.noneRate - 0.42) < 1e-9);
   }
 
-  // 2. 待机轮盘（dailyLuck = 0）：3%/5%/10%/10%/10%/10% + 52% = 100%，不含炸弹
+  // 2. 待机轮盘（idle_action，effectiveLuck = 0）：v1.0.3 6 项 100% 稀有池（22/22/22/15/11/8，0% 轮空，不含炸弹）
   const idleDist = v102Drops.computeWheelDistribution('idle_action', 0);
   assert.equal(idleDist.totalRate, 1);
   const idleMap = new Map(idleDist.slots.map((s) => [s.kind, s.rate]));
   assert.equal(idleMap.has('mega_troll_bomb'), false);
-  assert.ok(Math.abs(idleMap.get('golden_penny') - 0.03) < 1e-9);
-  assert.ok(Math.abs(idleMap.get('lucky_penny') - 0.05) < 1e-9);
-  assert.ok(Math.abs(idleMap.get('card') - 0.1) < 1e-9);
-  assert.ok(Math.abs(idleMap.get('pill') - 0.1) < 1e-9);
-  assert.ok(Math.abs(idleMap.get('chest_normal') - 0.1) < 1e-9);
-  assert.ok(Math.abs(idleMap.get('chest_golden') - 0.1) < 1e-9);
-  assert.ok(Math.abs(idleDist.noneRate - 0.52) < 1e-9);
+  assert.ok(Math.abs(idleMap.get('card') - 0.22) < 1e-9);
+  assert.ok(Math.abs(idleMap.get('pill') - 0.22) < 1e-9);
+  assert.ok(Math.abs(idleMap.get('chest_normal') - 0.22) < 1e-9);
+  assert.ok(Math.abs(idleMap.get('chest_golden') - 0.15) < 1e-9);
+  assert.ok(Math.abs(idleMap.get('lucky_penny') - 0.11) < 1e-9);
+  assert.ok(Math.abs(idleMap.get('golden_penny') - 0.08) < 1e-9);
+  assert.equal(idleDist.noneRate, 0);
 
   // 3. 高 dailyLuck（10 及 99 钳制）：兜底 >= 0 且总概率严格 100%
   for (const luck of [5, 10, 99]) {

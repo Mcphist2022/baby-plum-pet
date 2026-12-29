@@ -29,6 +29,7 @@ test('DEFAULT_CONFIG 与 data/config.default.json 一致，且 schema_version �
   assert.deepEqual(fileConfig, {
     schema_version: 1,
     scale: 2,
+    panel_size: 'small',
     muted: false,
     sfx_volume: 3,
     tears_enabled: true,
@@ -69,6 +70,7 @@ test('save 强制写入 schema_version: 1、补齐默认值并丢弃未知字段
   assert.deepEqual(saved, {
     schema_version: 1,
     scale: 3,
+    panel_size: 'small',
     muted: true,
     sfx_volume: 3,
     tears_enabled: true,
@@ -108,6 +110,7 @@ test('读取部分配置时合并默认值，类型错误回退默认值，schem
   assert.deepEqual(storage.load(), {
     schema_version: 1,
     scale: 2,
+    panel_size: 'small',
     muted: false,
     sfx_volume: 3,
     tears_enabled: true,
@@ -131,6 +134,7 @@ test('读取部分配置时合并默认值，类型错误回退默认值，schem
   assert.deepEqual(partial.load(), {
     schema_version: 1,
     scale: 1,
+    panel_size: 'small',
     muted: false,
     sfx_volume: 3,
     tears_enabled: true,
@@ -155,6 +159,7 @@ test('读取部分配置时合并默认值，类型错误回退默认值，schem
   assert.deepEqual(legacyMuted.load(), {
     schema_version: 1,
     scale: 2,
+    panel_size: 'small',
     muted: true,
     sfx_volume: 3,
     tears_enabled: true,
@@ -193,6 +198,7 @@ test('update 保留未修改字段并持久化，非法补丁字段不破坏已�
   assert.deepEqual(updated, {
     schema_version: 1,
     scale: 3,
+    panel_size: 'small',
     muted: true,
     sfx_volume: 3,
     tears_enabled: true,
@@ -233,6 +239,7 @@ test('update 在损坏配置上可用、强制 schema_version: 1、支持 positi
   assert.deepEqual(created, {
     schema_version: 1,
     scale: 2,
+    panel_size: 'small',
     muted: false,
     sfx_volume: 3,
     tears_enabled: true,
@@ -272,6 +279,7 @@ test('update 与 normalizeConfig 对 Schema 外键及危险键做纵深防御', 
   assert.deepEqual(updated, {
     schema_version: 1,
     scale: 2,
+    panel_size: 'small',
     muted: true,
     sfx_volume: 3,
     tears_enabled: true,
@@ -406,6 +414,7 @@ test('localStorage 风格适配器按前缀读写并支持完整存取', () => {
   assert.deepEqual(storage.load(), {
     schema_version: 1,
     scale: 1,
+    panel_size: 'small',
     muted: true,
     sfx_volume: 3,
     tears_enabled: true,

@@ -169,6 +169,14 @@ const CHANNELS = Object.freeze({
 
 const PANEL_WIDTH = 496;
 const PANEL_HEIGHT = 332;
+const PANEL_SIZE_SCALES = Object.freeze({
+  small: 1.0,
+  medium: 1.3,
+  large: 1.5,
+});
+const VALID_PANEL_SIZES = Object.freeze(['small', 'medium', 'large']);
+const DEFAULT_PANEL_SIZE = 'small';
+const PANEL_WORKAREA_MAX_RATIO = 0.92;
 const PANEL_MARGIN_PX = 8;
 const PANEL_ANCHOR_GAP_PX = 56;
 const PANEL_BLUR_GUARD_MS = 220;
@@ -1014,8 +1022,13 @@ function handleMarkReleaseNoticeSeenInMain(payload = null, deps = null) {
   };
 }
 
+function normalizePanelSize(value) {
+  return typeof value === 'string' && VALID_PANEL_SIZES.includes(value) ? value : DEFAULT_PANEL_SIZE;
+}
+
 function sanitizeBusinessConfig(cfg) {
   const safeScale = cfg && VALID_SCALES.includes(cfg.scale) ? cfg.scale : 2;
+  const safePanelSize = normalizePanelSize(cfg && cfg.panel_size);
   const safeMuted = cfg && typeof cfg.muted === 'boolean' ? cfg.muted : false;
   const safeSfxVolume = normalizeSfxVolume(cfg && cfg.sfx_volume, DEFAULT_SFX_VOLUME);
   const safeTearsEnabled = cfg && typeof cfg.tears_enabled === 'boolean' ? cfg.tears_enabled : true;
@@ -1057,6 +1070,7 @@ function sanitizeBusinessConfig(cfg) {
   return {
     schema_version: 1,
     scale: safeScale,
+    panel_size: safePanelSize,
     muted: safeMuted,
     sfx_volume: safeSfxVolume,
     tears_enabled: safeTearsEnabled,
@@ -1151,6 +1165,9 @@ function saveUserConfigPatch(patch) {
     if (VALID_SCALES.includes(patch.scale)) {
       safePatch.scale = patch.scale;
     }
+    if (typeof patch.panel_size === 'string' && VALID_PANEL_SIZES.includes(patch.panel_size)) {
+      safePatch.panel_size = patch.panel_size;
+    }
     if (typeof patch.muted === 'boolean') {
       safePatch.muted = patch.muted;
     }
@@ -1217,6 +1234,8 @@ function saveUserConfigPatch(patch) {
       latestPanelState.hourlyChimeEnabled = saved.hourlyChimeEnabled;
       latestPanelState.sedentaryReminderEnabled = saved.sedentaryReminderEnabled;
       latestPanelState.scale = saved.scale;
+      latestPanelState.panelSize = saved.panel_size;
+      latestPanelState.panel_size = saved.panel_size;
       latestPanelState.skin = saved.skin;
       latestPanelState.lastSeenReleaseNoticeVersion = saved.lastSeenReleaseNoticeVersion;
       latestPanelState.releaseNotice = buildReleaseNoticeSnapshot(saved);
@@ -4722,6 +4741,8 @@ function buildDefaultPanelState() {
     skin: cfg.skin,
     effectiveSkin: cfg.skin,
     scale: cfg.scale,
+    panelSize: normalizePanelSize(cfg.panel_size),
+    panel_size: normalizePanelSize(cfg.panel_size),
     muted: cfg.muted,
     sfxVolume: cfg.sfx_volume,
     tearsEnabled: cfg.tears_enabled !== false,
@@ -4770,6 +4791,8 @@ function getPanelStateSnapshot() {
   const cfg = latestConfigCache || loadUserConfig();
   const nowMs = Date.now();
   return Object.assign({}, latestPanelState, {
+    panelSize: normalizePanelSize(cfg.panel_size),
+    panel_size: normalizePanelSize(cfg.panel_size),
     sfxVolume:
       typeof latestPanelState.sfxVolume === 'number' && Number.isFinite(latestPanelState.sfxVolume)
         ? normalizeSfxVolume(latestPanelState.sfxVolume, cfg.sfx_volume)
@@ -4809,21 +4832,128 @@ function pushPanelStateToWindow() {
   }
 }
 
+function getConfiguredPanelSize() {
+  const cfg = latestConfigCache || loadUserConfig();
+  return normalizePanelSize(cfg && cfg.panel_size);
+}
+
 /**
- * 计算独立控制面板弹出位置：就近宠物/溜溜笛锚点弹出，并严格夹紧在当前主显示器 workArea 内。
+ * 按档位与当前主屏 workArea 计算面板实际缩放倍率与目标宽高：
+ *   - small: 1.0 (496×332) / medium: 1.3 (645×432) / large: 1.5 (744×498)；
+ *   - 目标宽高不超过 workArea 的 92%，超界时等比下调 effectiveScale，保证窗口 bounds 与 zoomFactor 严格一致。
  */
-function computePanelWindowPosition(anchorInDisplay) {
-  const display = screen.getPrimaryDisplay();
+function computePanelMetricsForWorkArea(panelSize, workArea) {
+  const normalizedSize = normalizePanelSize(panelSize);
+  const requestedScale = PANEL_SIZE_SCALES[normalizedSize] || 1.0;
+  const workW =
+    workArea && Number.isFinite(workArea.width) && workArea.width > 0 ? workArea.width : 1920;
+  const workH =
+    workArea && Number.isFinite(workArea.height) && workArea.height > 0 ? workArea.height : 1080;
+  const maxAllowedW = Math.max(1, workW * PANEL_WORKAREA_MAX_RATIO);
+  const maxAllowedH = Math.max(1, workH * PANEL_WORKAREA_MAX_RATIO);
+  const maxFitScale = Math.min(maxAllowedW / PANEL_WIDTH, maxAllowedH / PANEL_HEIGHT);
+  const effectiveScale =
+    requestedScale <= maxFitScale
+      ? requestedScale
+      : Math.max(0.1, Number(maxFitScale.toFixed(4)));
+  const width = Math.round(PANEL_WIDTH * effectiveScale);
+  const height = Math.round(PANEL_HEIGHT * effectiveScale);
+  return {
+    panelSize: normalizedSize,
+    requestedScale,
+    effectiveScale,
+    width,
+    height,
+  };
+}
+
+function clampPanelBoundsToWorkArea(curBounds, targetWidth, targetHeight, workArea) {
+  const work =
+    workArea && typeof workArea === 'object'
+      ? workArea
+      : { x: 0, y: 0, width: 1920, height: 1080 };
+  const safeW = Math.max(1, Math.round(targetWidth));
+  const safeH = Math.max(1, Math.round(targetHeight));
+  const minX = work.x + PANEL_MARGIN_PX;
+  const maxX = Math.max(minX, work.x + work.width - safeW - PANEL_MARGIN_PX);
+  const minY = work.y + PANEL_MARGIN_PX;
+  const maxY = Math.max(minY, work.y + work.height - safeH - PANEL_MARGIN_PX);
+  const rawX =
+    curBounds && Number.isFinite(curBounds.x)
+      ? curBounds.x
+      : work.x + (work.width - safeW) / 2;
+  const rawY =
+    curBounds && Number.isFinite(curBounds.y)
+      ? curBounds.y
+      : work.y + (work.height - safeH) / 2;
+  return {
+    x: Math.min(maxX, Math.max(minX, Math.round(rawX))),
+    y: Math.min(maxY, Math.max(minY, Math.round(rawY))),
+    width: safeW,
+    height: safeH,
+  };
+}
+
+/**
+ * Windows 安全改尺寸模式（复用 syncWindowToPrimaryDisplay 已验证流程）：
+ * 临时 setResizable(true) -> setBounds -> finally { setResizable(false) }，并同步 setZoomFactor。
+ */
+function applyPanelWindowBoundsAndZoom(win, targetBounds, effectiveScale) {
+  if (!win || (typeof win.isDestroyed === 'function' && win.isDestroyed())) return false;
+  const nextBounds = {
+    x: Math.round(targetBounds.x),
+    y: Math.round(targetBounds.y),
+    width: Math.round(targetBounds.width),
+    height: Math.round(targetBounds.height),
+  };
+  try {
+    if (typeof win.setResizable === 'function') win.setResizable(true);
+    win.setBounds(nextBounds, false);
+  } finally {
+    if (
+      !(typeof win.isDestroyed === 'function' && win.isDestroyed()) &&
+      typeof win.setResizable === 'function'
+    ) {
+      win.setResizable(false);
+    }
+  }
+  if (
+    !(typeof win.isDestroyed === 'function' && win.isDestroyed()) &&
+    win.webContents &&
+    typeof win.webContents.setZoomFactor === 'function'
+  ) {
+    win.webContents.setZoomFactor(effectiveScale);
+  }
+  return true;
+}
+
+/**
+ * 计算独立控制面板弹出位置：按当前缩放后的 scaledWidth/scaledHeight 就近宠物/溜溜笛锚点弹出，
+ * 并严格夹紧在当前主显示器 workArea 内。
+ */
+function computePanelWindowPosition(anchorInDisplay, options = null) {
+  const opts = options && typeof options === 'object' ? options : null;
+  const display =
+    opts && opts.display
+      ? opts.display
+      : screen && typeof screen.getPrimaryDisplay === 'function'
+      ? screen.getPrimaryDisplay()
+      : { bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1080 } };
   const bounds = display.bounds;
   const work = display.workArea;
+  const panelSize =
+    opts && typeof opts.panelSize === 'string' ? normalizePanelSize(opts.panelSize) : getConfiguredPanelSize();
+  const panelMetrics = computePanelMetricsForWorkArea(panelSize, work);
+  const scaledWidth = panelMetrics.width;
+  const scaledHeight = panelMetrics.height;
 
   const minX = work.x + PANEL_MARGIN_PX;
-  const maxX = Math.max(minX, work.x + work.width - PANEL_WIDTH - PANEL_MARGIN_PX);
+  const maxX = Math.max(minX, work.x + work.width - scaledWidth - PANEL_MARGIN_PX);
   const minY = work.y + PANEL_MARGIN_PX;
-  const maxY = Math.max(minY, work.y + work.height - PANEL_HEIGHT - PANEL_MARGIN_PX);
+  const maxY = Math.max(minY, work.y + work.height - scaledHeight - PANEL_MARGIN_PX);
 
-  let desiredX = Math.round(work.x + (work.width - PANEL_WIDTH) / 2);
-  let desiredY = Math.round(work.y + (work.height - PANEL_HEIGHT) / 2);
+  let desiredX = Math.round(work.x + (work.width - scaledWidth) / 2);
+  let desiredY = Math.round(work.y + (work.height - scaledHeight) / 2);
 
   if (
     anchorInDisplay &&
@@ -4835,7 +4965,7 @@ function computePanelWindowPosition(anchorInDisplay) {
     const screenAnchorY = bounds.y + anchorInDisplay.y;
 
     const rightCandidate = Math.round(screenAnchorX + PANEL_ANCHOR_GAP_PX);
-    const leftCandidate = Math.round(screenAnchorX - PANEL_WIDTH - PANEL_ANCHOR_GAP_PX);
+    const leftCandidate = Math.round(screenAnchorX - scaledWidth - PANEL_ANCHOR_GAP_PX);
 
     if (rightCandidate <= maxX) {
       desiredX = rightCandidate;
@@ -4844,12 +4974,70 @@ function computePanelWindowPosition(anchorInDisplay) {
     } else {
       desiredX = rightCandidate;
     }
-    desiredY = Math.round(screenAnchorY - PANEL_HEIGHT / 2);
+    desiredY = Math.round(screenAnchorY - scaledHeight / 2);
   }
 
   return {
     x: Math.min(maxX, Math.max(minX, desiredX)),
     y: Math.min(maxY, Math.max(minY, desiredY)),
+    width: scaledWidth,
+    height: scaledHeight,
+    effectiveScale: panelMetrics.effectiveScale,
+    panelSize: panelMetrics.panelSize,
+  };
+}
+
+function handleSetPanelSizeInMain(sizeValue, deps = null) {
+  const opts = deps && typeof deps === 'object' ? deps : null;
+  const nextSize = normalizePanelSize(sizeValue);
+  if (opts && typeof opts.savePatch === 'function') {
+    opts.savePatch({ panel_size: nextSize });
+  } else {
+    saveUserConfigPatch({ panel_size: nextSize });
+  }
+
+  const win = opts && 'panelWindow' in opts ? opts.panelWindow : panelWindow;
+  const display =
+    opts && opts.display
+      ? opts.display
+      : screen && typeof screen.getPrimaryDisplay === 'function'
+      ? screen.getPrimaryDisplay()
+      : { bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1080 } };
+  const work = display.workArea;
+  const metrics = computePanelMetricsForWorkArea(nextSize, work);
+
+  if (win && !(typeof win.isDestroyed === 'function' && win.isDestroyed())) {
+    const openNow =
+      opts && typeof opts.isPanelOpen === 'boolean'
+        ? opts.isPanelOpen
+        : isPanelOpen && (typeof win.isVisible !== 'function' || win.isVisible());
+    let targetBounds;
+    if (openNow && typeof win.getBounds === 'function') {
+      targetBounds = clampPanelBoundsToWorkArea(win.getBounds(), metrics.width, metrics.height, work);
+    } else {
+      const anchor =
+        opts && 'anchor' in opts
+          ? opts.anchor
+          : latestPanelState && latestPanelState.anchor
+          ? latestPanelState.anchor
+          : null;
+      const pos = computePanelWindowPosition(anchor, { display, panelSize: nextSize });
+      targetBounds = { x: pos.x, y: pos.y, width: pos.width, height: pos.height };
+    }
+    applyPanelWindowBoundsAndZoom(win, targetBounds, metrics.effectiveScale);
+    return {
+      ok: true,
+      panelSize: nextSize,
+      metrics,
+      bounds: targetBounds,
+    };
+  }
+
+  return {
+    ok: true,
+    panelSize: nextSize,
+    metrics,
+    bounds: null,
   };
 }
 
@@ -4860,8 +5048,8 @@ function createPanelWindow() {
   const win = new BrowserWindow({
     x: pos.x,
     y: pos.y,
-    width: PANEL_WIDTH,
-    height: PANEL_HEIGHT,
+    width: pos.width,
+    height: pos.height,
     icon: getBabyPlumAppIconOnce(),
     frame: false,
     transparent: true,
@@ -4887,6 +5075,17 @@ function createPanelWindow() {
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (event) => {
     event.preventDefault();
+  });
+  win.webContents.on('did-finish-load', () => {
+    if (win.isDestroyed()) return;
+    const display =
+      screen && typeof screen.getPrimaryDisplay === 'function'
+        ? screen.getPrimaryDisplay()
+        : { workArea: { x: 0, y: 0, width: 1920, height: 1080 } };
+    const metrics = computePanelMetricsForWorkArea(getConfiguredPanelSize(), display.workArea);
+    if (win.webContents && typeof win.webContents.setZoomFactor === 'function') {
+      win.webContents.setZoomFactor(metrics.effectiveScale);
+    }
   });
 
   win.setAlwaysOnTop(true, 'screen-saver');
@@ -4952,7 +5151,7 @@ function showPanelWindow(anchorInDisplay = null) {
   pushPanelStateToWindow();
 
   try {
-    win.setPosition(pos.x, pos.y, false);
+    applyPanelWindowBoundsAndZoom(win, pos, pos.effectiveScale);
     win.setAlwaysOnTop(true, 'screen-saver');
     win.show();
     win.focus();
@@ -8506,6 +8705,7 @@ function registerIpcHandlers() {
       handleCareSupply: handleCareSupplyInMain,
       handleSetAutoStart: setAutoStartInMain,
       handleSetReminderToggle: handleSetReminderToggleInMain,
+      handleSetPanelSize: handleSetPanelSizeInMain,
       hidePanel: hidePanelWindow,
       sendContextAction,
     });
@@ -8573,8 +8773,14 @@ function handleDisplayMetricsChanged() {
   if (cachedAssetBundle) cachedAssetBundle.workArea = workArea;
   mainWindow.webContents.send(CHANNELS.DISPLAY_WORK_AREA, workArea);
   if (isPanelOpen && panelWindow && !panelWindow.isDestroyed()) {
-    const pos = computePanelWindowPosition(latestPanelState ? latestPanelState.anchor : null);
-    panelWindow.setPosition(pos.x, pos.y, false);
+    const display = screen.getPrimaryDisplay();
+    const metrics = computePanelMetricsForWorkArea(getConfiguredPanelSize(), display.workArea);
+    const curBounds =
+      typeof panelWindow.getBounds === 'function'
+        ? panelWindow.getBounds()
+        : computePanelWindowPosition(latestPanelState ? latestPanelState.anchor : null);
+    const clamped = clampPanelBoundsToWorkArea(curBounds, metrics.width, metrics.height, display.workArea);
+    applyPanelWindowBoundsAndZoom(panelWindow, clamped, metrics.effectiveScale);
   }
 }
 
@@ -8963,6 +9169,10 @@ function handlePanelCommandPayload(payload, deps) {
     if (typeof deps.handleCareSupply === 'function') deps.handleCareSupply(payload.value);
     return true;
   }
+  if (payload.action === 'panel-size:set') {
+    if (typeof deps.handleSetPanelSize === 'function') deps.handleSetPanelSize(payload.value);
+    return true;
+  }
   if (payload.action === 'autostart:set') {
     if (typeof deps.handleSetAutoStart === 'function') deps.handleSetAutoStart(Boolean(payload.value));
     return true;
@@ -9000,7 +9210,17 @@ module.exports = {
   CHANNELS,
   PANEL_WIDTH,
   PANEL_HEIGHT,
+  PANEL_SIZE_SCALES,
+  VALID_PANEL_SIZES,
+  DEFAULT_PANEL_SIZE,
+  PANEL_WORKAREA_MAX_RATIO,
   PANEL_BLUR_GUARD_MS,
+  normalizePanelSize,
+  computePanelMetricsForWorkArea,
+  clampPanelBoundsToWorkArea,
+  applyPanelWindowBoundsAndZoom,
+  computePanelWindowPosition,
+  handleSetPanelSizeInMain,
   CAPTURE_STALE_OUTSIDE_MS,
   CAPTURE_IDLE_RESYNC_MS,
   DRAG_FALLBACK_TIMEOUT_MS,

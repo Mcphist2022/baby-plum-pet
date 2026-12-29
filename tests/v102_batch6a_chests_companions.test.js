@@ -200,18 +200,18 @@ test('Batch6A-2: 互斥掉落轮盘 Batch 6B 调优（金/幸运/炸弹不变，
   assert.ok(Math.abs(byKind.get('chest_golden') - 0.1) < 1e-9);
   assert.ok(Math.abs(skillDist.noneRate - 0.42) < 1e-9, 'skill fallback must be 42%');
 
-  // 2. 待机轮盘（idle_action）：3%+5%+10%+10%+10%+10%=48%，兜底 52%，不含炸弹
+  // 2. 待机轮盘（idle_action）：v1.0.3 升级为 6 项 100% 稀有池（22/22/22/15/11/8，0% 轮空，不含炸弹）
   const idleDist = v102Drops.computeWheelDistribution('idle_action', 0);
   assert.equal(idleDist.totalRate, 1);
   const idleByKind = new Map(idleDist.slots.map((s) => [s.kind, s.rate]));
   assert.equal(idleByKind.has('mega_troll_bomb'), false);
-  assert.ok(Math.abs(idleByKind.get('golden_penny') - 0.03) < 1e-9);
-  assert.ok(Math.abs(idleByKind.get('lucky_penny') - 0.05) < 1e-9);
-  assert.ok(Math.abs(idleByKind.get('card') - 0.1) < 1e-9);
-  assert.ok(Math.abs(idleByKind.get('pill') - 0.1) < 1e-9);
-  assert.ok(Math.abs(idleByKind.get('chest_normal') - 0.1) < 1e-9);
-  assert.ok(Math.abs(idleByKind.get('chest_golden') - 0.1) < 1e-9);
-  assert.ok(Math.abs(idleDist.noneRate - 0.52) < 1e-9);
+  assert.ok(Math.abs(idleByKind.get('card') - 0.22) < 1e-9);
+  assert.ok(Math.abs(idleByKind.get('pill') - 0.22) < 1e-9);
+  assert.ok(Math.abs(idleByKind.get('chest_normal') - 0.22) < 1e-9);
+  assert.ok(Math.abs(idleByKind.get('chest_golden') - 0.15) < 1e-9);
+  assert.ok(Math.abs(idleByKind.get('lucky_penny') - 0.11) < 1e-9);
+  assert.ok(Math.abs(idleByKind.get('golden_penny') - 0.08) < 1e-9);
+  assert.equal(idleDist.noneRate, 0);
 
   // 3. 喂食轮盘（happy）：无兜底区间，严格保持原卡牌 50% / 药丸 50% 不变
   const happyDist = v102Drops.computeWheelDistribution('happy', 10);
