@@ -17,9 +17,15 @@
 (function (root, factory) {
   'use strict';
   if (typeof module === 'object' && module.exports) {
-    module.exports = factory();
+    let v102Drops = null;
+    try {
+      v102Drops = require('../core/v102_drops.js');
+    } catch (_err) {
+      v102Drops = null;
+    }
+    module.exports = factory(v102Drops);
   } else {
-    const api = factory();
+    const api = factory(root.BabyPlum ? root.BabyPlum.v102Drops : null);
     root.BabyPlum = root.BabyPlum || {};
     root.BabyPlum.CoinPool = api.CoinPool;
     root.BabyPlum.DEFAULT_COINS_CONFIG = api.DEFAULT_COINS_CONFIG;
@@ -27,7 +33,7 @@
     root.BabyPlum.rollBounceCoinKind = api.rollBounceCoinKind;
     root.BabyPlum.GOLDEN_PENNY_STREAK_REACT_THRESHOLD = api.GOLDEN_PENNY_STREAK_REACT_THRESHOLD;
   }
-})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (v102Drops) {
   'use strict';
 
   const MAX_STEP_DT_MS = 50;
@@ -48,6 +54,10 @@
   const GOLDEN_APPEAR_FLASH_MS = 340;
   const GOLDEN_TELEPORT_DROP_SOUND_DELAY_MS = 100;
   const MAX_COIN_FX = 16;
+  const POOL_STORAGE_CAPACITY = 36;
+  const VACUUM_SFX_MIN_INTERVAL_MS = 45;
+  const VACUUM_DEFAULT_STAGGER_MS = 52;
+  const VACUUM_DEFAULT_DURATION_MS = 380;
 
   const DEFAULT_COINS_CONFIG = Object.freeze({
     max_coins: 12,
@@ -207,6 +217,17 @@
       fromChest: false,
       goldenRespawnCount: 0,
       streakReacted: false,
+      autoVacuum: false,
+      muteDropSfx: false,
+      vacuumBatchId: 0,
+      vacuumStartX: 0,
+      vacuumStartY: 0,
+      vacuumTargetX: 0,
+      vacuumTargetY: 0,
+      vacuumDelayMs: 0,
+      vacuumElapsedMs: 0,
+      vacuumDurationMs: VACUUM_DEFAULT_DURATION_MS,
+      baseScale: DEFAULT_COINS_CONFIG.coin_scale,
     };
   }
 
@@ -242,6 +263,17 @@
     slot.fromChest = false;
     slot.goldenRespawnCount = 0;
     slot.streakReacted = false;
+    slot.autoVacuum = false;
+    slot.muteDropSfx = false;
+    slot.vacuumBatchId = 0;
+    slot.vacuumStartX = 0;
+    slot.vacuumStartY = 0;
+    slot.vacuumTargetX = 0;
+    slot.vacuumTargetY = 0;
+    slot.vacuumDelayMs = 0;
+    slot.vacuumElapsedMs = 0;
+    slot.vacuumDurationMs = VACUUM_DEFAULT_DURATION_MS;
+    slot.baseScale = DEFAULT_COINS_CONFIG.coin_scale;
   }
 
   function createFloatSlot() {
@@ -365,11 +397,12 @@
       this._random = typeof random === 'function' ? random : Math.random;
 
       this._maxCoins = this._config.max_coins;
+      this._poolCapacity = Math.max(POOL_STORAGE_CAPACITY, this._maxCoins);
       this._maxFloats = 16;
       this._maxCoinFx = MAX_COIN_FX;
 
-      this._coins = new Array(this._maxCoins);
-      for (let i = 0; i < this._maxCoins; i += 1) {
+      this._coins = new Array(this._poolCapacity);
+      for (let i = 0; i < this._poolCapacity; i += 1) {
         this._coins[i] = createCoinSlot();
       }
 
@@ -390,6 +423,9 @@
       this._floatSeq = 0;
       this._coinFxSeq = 0;
       this._recycledCount = 0;
+      this._vacuumBatchSeq = 0;
+      this._lastVacuumSfxMs = -Infinity;
+      this._vacuumBatches = new Map();
     }
 
     _rand01() {
@@ -406,15 +442,28 @@
       return this._maxCoins;
     }
 
+    getPoolCapacity() {
+      return this._poolCapacity;
+    }
+
     getActiveCoinCount() {
       return this._activeCoinCount;
     }
 
+    getAutoVacuumCoinCount() {
+      let count = 0;
+      for (let i = 0; i < this._poolCapacity; i += 1) {
+        const c = this._coins[i];
+        if (c.active && c.autoVacuum) count += 1;
+      }
+      return count;
+    }
+
     getActiveCountByKind(kind) {
       let count = 0;
-      for (let i = 0; i < this._maxCoins; i += 1) {
+      for (let i = 0; i < this._poolCapacity; i += 1) {
         const c = this._coins[i];
-        if (c.active && !c.collected && c.phase !== 'collect' && c.kind === kind) {
+        if (c.active && !c.collected && !c.autoVacuum && c.phase !== 'collect' && c.phase !== 'vacuum' && c.kind === kind) {
           count += 1;
         }
       }
@@ -566,31 +615,90 @@
         return null;
       }
 
-      const angle = this._rand01() * Math.PI * 2;
-      const dist =
-        this._config.scatter_min_px + this._rand01() * (this._config.scatter_max_px - this._config.scatter_min_px);
-
-      const rawTargetX = Number.isFinite(spec.targetX) ? spec.targetX : spec.originX + Math.cos(angle) * dist;
-      const rawTargetY = Number.isFinite(spec.targetY) ? spec.targetY : spec.originY + Math.sin(angle) * dist * 0.72;
+      const isAutoVacuum = Boolean(spec.autoVacuum);
       const margin = kind === 'golden' ? GOLDEN_TELEPORT_MARGIN_PX : this._config.hit_radius_px + 12;
-      const clampedTarget = clampToWorkArea(rawTargetX, rawTargetY, spec.workArea, spec.viewport, margin);
       const clampedStart = clampToWorkArea(spec.originX, spec.originY, spec.workArea, spec.viewport, margin);
+
+      let clampedTarget;
+      const useSideClear =
+        !isAutoVacuum &&
+        !spec.skipSideClearance &&
+        v102Drops &&
+        typeof v102Drops.computeSideClearLanding === 'function' &&
+        (!Number.isFinite(spec.targetX) || spec.enforceSideClearance === true);
+      if (useSideClear) {
+        const landing = v102Drops.computeSideClearLanding({
+          petX: Number.isFinite(spec.petX) ? spec.petX : spec.originX,
+          petY: Number.isFinite(spec.petY) ? spec.petY : spec.originY,
+          originX: spec.originX,
+          originY: spec.originY,
+          rawTargetX: Number.isFinite(spec.targetX) ? spec.targetX : undefined,
+          rawTargetY: Number.isFinite(spec.targetY) ? spec.targetY : undefined,
+          petHitRadius: spec.petHitRadius,
+          petTempScale: spec.petTempScale,
+          petClearHalfW: spec.petClearHalfW,
+          dropRadius: this._config.hit_radius_px,
+          margin,
+          extraScatterX: Math.max(24, this._config.scatter_max_px - this._config.scatter_min_px),
+          ySpread: 56,
+          fanIndex: spec.fanIndex,
+          fanTotal: spec.fanTotal,
+          preferredSide: spec.preferredSide,
+          workArea: spec.workArea,
+          viewport: spec.viewport,
+          random: () => this._rand01(),
+        });
+        clampedTarget = { x: landing.x, y: landing.y };
+      } else {
+        const angle = this._rand01() * Math.PI * 2;
+        const dist =
+          this._config.scatter_min_px + this._rand01() * (this._config.scatter_max_px - this._config.scatter_min_px);
+        const rawTargetX = Number.isFinite(spec.targetX) ? spec.targetX : spec.originX + Math.cos(angle) * dist;
+        const rawTargetY = Number.isFinite(spec.targetY) ? spec.targetY : spec.originY + Math.sin(angle) * dist * 0.72;
+        clampedTarget = clampToWorkArea(rawTargetX, rawTargetY, spec.workArea, spec.viewport, margin);
+      }
 
       let targetSlot = null;
       let oldestSlot = null;
-      for (let i = 0; i < this._maxCoins; i += 1) {
-        const slot = this._coins[i];
-        if (!slot.active) {
-          targetSlot = slot;
-          break;
+
+      if (isAutoVacuum) {
+        // 优先使用扩展槽位（12..35），再使用常规池中的空闲槽位，绝不挤占正常桌面硬币
+        for (let i = this._maxCoins; i < this._poolCapacity; i += 1) {
+          const slot = this._coins[i];
+          if (!slot.active) {
+            targetSlot = slot;
+            break;
+          }
+          if (slot.autoVacuum && (!oldestSlot || slot.seq < oldestSlot.seq)) {
+            oldestSlot = slot;
+          }
         }
-        if (!oldestSlot || slot.seq < oldestSlot.seq) {
-          oldestSlot = slot;
+        if (!targetSlot) {
+          for (let i = 0; i < this._maxCoins; i += 1) {
+            const slot = this._coins[i];
+            if (!slot.active) {
+              targetSlot = slot;
+              break;
+            }
+          }
+        }
+      } else {
+        // 常规掉落严格守 12 枚上限（仅在 0.._maxCoins-1 内分配与淘汰，不计 autoVacuum 槽位）
+        for (let i = 0; i < this._maxCoins; i += 1) {
+          const slot = this._coins[i];
+          if (!slot.active) {
+            targetSlot = slot;
+            break;
+          }
+          if (!slot.autoVacuum && (!oldestSlot || slot.seq < oldestSlot.seq)) {
+            oldestSlot = slot;
+          }
         }
       }
 
       let reusedOldest = false;
       if (!targetSlot) {
+        if (!oldestSlot) return null;
         targetSlot = oldestSlot;
         reusedOldest = true;
         this._recycledCount += 1;
@@ -613,10 +721,16 @@
       targetSlot.y = clampedStart.y;
       targetSlot.hitRadius = this._config.hit_radius_px;
       targetSlot.scale = this._config.coin_scale;
+      targetSlot.baseScale = this._config.coin_scale;
       targetSlot.animTick = 0;
       targetSlot.dropSoundPlayed = false;
+      targetSlot.muteDropSfx = Boolean(spec.muteDropSfx);
       targetSlot.landedAgeMs = 0;
-      targetSlot.lifetimeMs = kind === 'golden' ? GOLDEN_LIFETIME_MS : this._config.lifetime_ms;
+      targetSlot.lifetimeMs = isAutoVacuum
+        ? Math.max(20000, this._config.lifetime_ms)
+        : kind === 'golden'
+          ? GOLDEN_LIFETIME_MS
+          : this._config.lifetime_ms;
       targetSlot.blinkLastMs = kind === 'golden' ? GOLDEN_BLINK_LAST_MS : this._config.blink_last_ms;
       targetSlot.workArea = spec.workArea ? Object.assign({}, spec.workArea) : null;
       targetSlot.viewport = spec.viewport ? Object.assign({}, spec.viewport) : null;
@@ -624,8 +738,13 @@
       targetSlot.blinkHidden = false;
       targetSlot.collected = false;
       targetSlot.hovered = false;
-      targetSlot.fromCard = Boolean(spec.fromCard);
+      targetSlot.fromCard = Boolean(spec.fromCard || isAutoVacuum);
       targetSlot.fromChest = Boolean(spec.fromChest);
+      targetSlot.autoVacuum = isAutoVacuum;
+      targetSlot.vacuumBatchId =
+        Number.isSafeInteger(Number(spec.vacuumBatchId)) && Number(spec.vacuumBatchId) > 0
+          ? Number(spec.vacuumBatchId)
+          : 0;
 
       if (!reusedOldest) {
         this._activeCoinCount += 1;
@@ -649,17 +768,85 @@
 
     _isSlotCollectible(slot) {
       if (!slot || !slot.active || slot.collected) return false;
+      if (slot.autoVacuum || slot.phase === 'vacuum') return false;
       if (slot.phase === 'collect') return false;
       if (slot.phase === 'appear' && slot.animTick < CLICKABLE_APPEAR_TICK) return false;
       return true;
     }
 
     /**
-     * 返回全部当前可捕获点击的硬币目标圆（数量严格 <= max_coins）。
+     * 启动指定批次（或全部 autoVacuum 演出硬币）的错峰加速吸回阶段（phase = 'vacuum'）。
+     * @param {{ batchId?: number, targetX?: number, targetY?: number, staggerMs?: number, durationMs?: number, onComplete?: (summary: object) => void }} [options]
+     */
+    startVacuum(options = {}) {
+      const opts = options && typeof options === 'object' ? options : {};
+      const filterBatchId =
+        Number.isSafeInteger(Number(opts.batchId)) && Number(opts.batchId) > 0 ? Number(opts.batchId) : 0;
+      const staggerMs =
+        typeof opts.staggerMs === 'number' && Number.isFinite(opts.staggerMs) && opts.staggerMs >= 0
+          ? opts.staggerMs
+          : VACUUM_DEFAULT_STAGGER_MS;
+      const durationMs =
+        typeof opts.durationMs === 'number' && Number.isFinite(opts.durationMs) && opts.durationMs > 0
+          ? opts.durationMs
+          : VACUUM_DEFAULT_DURATION_MS;
+      const tx = Number.isFinite(opts.targetX) ? opts.targetX : 0;
+      const ty = Number.isFinite(opts.targetY) ? opts.targetY : 0;
+
+      const targets = [];
+      for (let i = 0; i < this._poolCapacity; i += 1) {
+        const slot = this._coins[i];
+        if (!slot || !slot.active || !slot.autoVacuum || slot.phase === 'collect' || slot.phase === 'vacuum') continue;
+        if (filterBatchId > 0 && slot.vacuumBatchId !== filterBatchId) continue;
+        targets.push(slot);
+      }
+
+      if (targets.length === 0) {
+        return { started: false, batchId: filterBatchId, count: 0, totalDurationMs: 0 };
+      }
+
+      const activeBatchId = filterBatchId > 0 ? filterBatchId : ++this._vacuumBatchSeq;
+      for (let i = 0; i < targets.length; i += 1) {
+        const c = targets[i];
+        c.phase = 'vacuum';
+        c.vacuumBatchId = activeBatchId;
+        c.vacuumStartX = c.x;
+        c.vacuumStartY = c.y;
+        c.vacuumTargetX = tx;
+        c.vacuumTargetY = ty;
+        c.vacuumDelayMs = Math.round(i * staggerMs);
+        c.vacuumElapsedMs = 0;
+        c.vacuumDurationMs = durationMs;
+        c.blinkHidden = false;
+        c.alpha = 1;
+      }
+
+      this._vacuumBatches.set(activeBatchId, {
+        batchId: activeBatchId,
+        totalCoins: targets.length,
+        absorbedCoins: 0,
+        totalValue: 0,
+        onComplete: typeof opts.onComplete === 'function' ? opts.onComplete : null,
+      });
+
+      const totalDurationMs = Math.round((targets.length - 1) * staggerMs + durationMs);
+      return { started: true, batchId: activeBatchId, count: targets.length, totalDurationMs };
+    }
+
+    /**
+     * 分配一个新的倒隐者演出批次 ID。
+     */
+    nextVacuumBatchId() {
+      this._vacuumBatchSeq += 1;
+      return this._vacuumBatchSeq;
+    }
+
+    /**
+     * 返回全部当前可捕获点击的硬币目标圆（数量严格 <= max_coins；autoVacuum 演出硬币绝不进入）。
      */
     getHitTargets() {
       const targets = [];
-      for (let i = 0; i < this._maxCoins; i += 1) {
+      for (let i = 0; i < this._poolCapacity; i += 1) {
         const slot = this._coins[i];
         if (!this._isSlotCollectible(slot)) continue;
         targets.push({
@@ -678,7 +865,7 @@
      */
     updateHover(mouse) {
       const hasMouse = Boolean(mouse && mouse.inside && Number.isFinite(mouse.x) && Number.isFinite(mouse.y));
-      for (let i = 0; i < this._maxCoins; i += 1) {
+      for (let i = 0; i < this._poolCapacity; i += 1) {
         const slot = this._coins[i];
         if (!this._isSlotCollectible(slot) || !hasMouse) {
           slot.hovered = false;
@@ -695,7 +882,7 @@
       if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
       let best = null;
       let bestDist = Infinity;
-      for (let i = 0; i < this._maxCoins; i += 1) {
+      for (let i = 0; i < this._poolCapacity; i += 1) {
         const slot = this._coins[i];
         if (!this._isSlotCollectible(slot)) continue;
         const dist = Math.hypot(x - slot.x, y - (slot.y - 4));
@@ -857,9 +1044,9 @@
     collectAllActiveCoins(timestamp = this._now()) {
       const ts = Number.isFinite(timestamp) ? timestamp : this._now();
       const collected = [];
-      for (let i = 0; i < this._maxCoins; i += 1) {
+      for (let i = 0; i < this._poolCapacity; i += 1) {
         const slot = this._coins[i];
-        if (!slot || !slot.active || slot.collected || slot.phase === 'collect') continue;
+        if (!slot || !slot.active || slot.collected || slot.autoVacuum || slot.phase === 'collect' || slot.phase === 'vacuum') continue;
         slot.collected = true;
         slot.hovered = false;
         slot.phase = 'collect';
@@ -880,15 +1067,19 @@
       return collected;
     }
 
-    update(dtMs, now = this._now()) {
+    update(dtMs, now = this._now(), extra = null) {
       if (!Number.isFinite(dtMs) || dtMs <= 0) return;
 
       const safeDtMs = Math.min(MAX_STEP_DT_MS, dtMs);
       const tickDelta = (safeDtMs / 1000) * COIN_FPS;
+      const vacuumTarget =
+        extra && extra.vacuumTarget && Number.isFinite(extra.vacuumTarget.x) && Number.isFinite(extra.vacuumTarget.y)
+          ? extra.vacuumTarget
+          : null;
 
-      // 1. 推进硬币动画与超时回收
+      // 1. 推进硬币动画、vacuum 吸回与超时回收
       if (this._activeCoinCount > 0) {
-        for (let i = 0; i < this._maxCoins; i += 1) {
+        for (let i = 0; i < this._poolCapacity; i += 1) {
           const c = this._coins[i];
           if (!c.active) continue;
 
@@ -904,13 +1095,13 @@
                 c.dropSoundElapsedMs += safeDtMs;
                 if (c.dropSoundElapsedMs >= c.dropSoundDelayMs) {
                   c.dropSoundPlayed = true;
-                  if (this._eventBus) {
+                  if (!c.muteDropSfx && this._eventBus) {
                     this._eventBus.emit('audio:play', { name: 'penny_drop', timestamp: now });
                   }
                 }
               } else if (c.animTick >= DROP_SOUND_TICK) {
                 c.dropSoundPlayed = true;
-                if (this._eventBus) {
+                if (!c.muteDropSfx && this._eventBus) {
                   this._eventBus.emit('audio:play', { name: 'penny_drop', timestamp: now });
                 }
               }
@@ -937,13 +1128,85 @@
             }
 
             const blinkWindowMs = Number.isFinite(c.blinkLastMs) ? c.blinkLastMs : this._config.blink_last_ms;
-            if (remainingMs <= blinkWindowMs) {
+            if (!c.autoVacuum && remainingMs <= blinkWindowMs) {
               const blinkIdx = Math.floor(remainingMs / this._config.blink_interval_ms);
               c.blinkHidden = blinkIdx % 2 === 1;
               c.alpha = Math.min(1, Math.max(0.25, remainingMs / Math.max(1, blinkWindowMs)));
             } else {
               c.blinkHidden = false;
               c.alpha = 1;
+            }
+          } else if (c.phase === 'vacuum') {
+            c.animTick = (c.animTick + tickDelta) % IDLE_TICKS;
+            c.vacuumElapsedMs += safeDtMs;
+            const tx = vacuumTarget ? vacuumTarget.x : c.vacuumTargetX;
+            const ty = vacuumTarget ? vacuumTarget.y : c.vacuumTargetY;
+            c.vacuumTargetX = tx;
+            c.vacuumTargetY = ty;
+
+            if (c.vacuumElapsedMs >= c.vacuumDelayMs) {
+              const localElapsed = c.vacuumElapsedMs - c.vacuumDelayMs;
+              const t = Math.min(1, Math.max(0, localElapsed / Math.max(1, c.vacuumDurationMs)));
+              const ease = t * t * t;
+              c.x = c.vacuumStartX + (tx - c.vacuumStartX) * ease;
+              c.y = c.vacuumStartY + (ty - c.vacuumStartY) * ease;
+              c.scale = (c.baseScale || this._config.coin_scale) * (1 - 0.35 * ease);
+              c.alpha = t > 0.85 ? Math.max(0.15, 1 - (t - 0.85) / 0.15) : 1;
+
+              if (t >= 1) {
+                const batchId = c.vacuumBatchId;
+                const coinKind = c.kind;
+                const coinValue = Number.isFinite(c.value) && c.value > 0 ? Math.floor(c.value) : 1;
+                resetCoinSlot(c);
+                this._activeCoinCount = Math.max(0, this._activeCoinCount - 1);
+
+                // 按 45–60ms 节拍密集触发 penny_pickup，并微调并发音量防爆音
+                if (this._eventBus && now - this._lastVacuumSfxMs >= VACUUM_SFX_MIN_INTERVAL_MS) {
+                  this._lastVacuumSfxMs = now;
+                  this._eventBus.emit('audio:play', {
+                    name: 'penny_pickup',
+                    volumeScale: 0.52,
+                    timestamp: now,
+                  });
+                }
+
+                const batch = batchId > 0 ? this._vacuumBatches.get(batchId) : null;
+                if (batch) {
+                  batch.absorbedCoins += 1;
+                  batch.totalValue += coinValue;
+                  const remaining = Math.max(0, batch.totalCoins - batch.absorbedCoins);
+                  if (this._eventBus) {
+                    this._eventBus.emit('coin:vacuum_absorbed', {
+                      batchId,
+                      kind: coinKind,
+                      value: coinValue,
+                      absorbedCoins: batch.absorbedCoins,
+                      totalCoins: batch.totalCoins,
+                      remaining,
+                      timestamp: now,
+                    });
+                  }
+                  if (batch.absorbedCoins >= batch.totalCoins) {
+                    this._vacuumBatches.delete(batchId);
+                    const summary = {
+                      batchId,
+                      totalCoins: batch.absorbedCoins,
+                      totalValue: batch.totalValue,
+                      timestamp: now,
+                    };
+                    if (this._eventBus) {
+                      this._eventBus.emit('coin:vacuum_complete', summary);
+                    }
+                    if (typeof batch.onComplete === 'function') {
+                      try {
+                        batch.onComplete(summary);
+                      } catch (_err) {
+                        /* 隔离回调异常 */
+                      }
+                    }
+                  }
+                }
+              }
             }
           } else if (c.phase === 'collect') {
             c.animTick += tickDelta;
@@ -1005,9 +1268,9 @@
       let goldenBurstCoins = 0;
       const byKind = { penny: 0, nickel: 0, dime: 0 };
 
-      for (let i = 0; i < this._maxCoins; i += 1) {
+      for (let i = 0; i < this._poolCapacity; i += 1) {
         const slot = this._coins[i];
-        if (!slot.active || slot.collected || slot.phase === 'collect') continue;
+        if (!slot.active || slot.collected || slot.autoVacuum || slot.phase === 'collect' || slot.phase === 'vacuum') continue;
         count += 1;
         if (slot.kind === 'golden') {
           let burst = 0;
@@ -1035,7 +1298,7 @@
     }
 
     clear() {
-      for (let i = 0; i < this._maxCoins; i += 1) {
+      for (let i = 0; i < this._poolCapacity; i += 1) {
         resetCoinSlot(this._coins[i]);
       }
       for (let i = 0; i < this._maxFloats; i += 1) {
@@ -1045,6 +1308,7 @@
       for (let i = 0; i < this._maxCoinFx; i += 1) {
         resetCoinFxSlot(this._coinFx[i]);
       }
+      this._vacuumBatches.clear();
       this._activeCoinCount = 0;
       this._activeFloatCount = 0;
       this._activeCoinFxCount = 0;
@@ -1069,5 +1333,9 @@
     GOLDEN_COLLECT_FX_MS,
     GOLDEN_APPEAR_FLASH_MS,
     GOLDEN_TELEPORT_DROP_SOUND_DELAY_MS,
+    POOL_STORAGE_CAPACITY,
+    VACUUM_SFX_MIN_INTERVAL_MS,
+    VACUUM_DEFAULT_STAGGER_MS,
+    VACUUM_DEFAULT_DURATION_MS,
   };
 });

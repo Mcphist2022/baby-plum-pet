@@ -106,6 +106,14 @@
         tiltDeg: 4,
         allowFlip: true,
       }),
+      hurt_cry: Object.freeze({
+        frames: Object.freeze([
+          Object.freeze({ xCrop: 384, yCrop: 256, width: 64, height: 64 }),
+        ]),
+        breathAmp: 0.025,
+        tiltDeg: 3,
+        allowFlip: false,
+      }),
     }),
     familiar: Object.freeze({
       happy_giggle: Object.freeze({
@@ -161,6 +169,15 @@
         breathAmp: 0.06,
         tiltDeg: 7,
         allowFlip: true,
+      }),
+      hurt_cry: Object.freeze({
+        frames: Object.freeze([
+          Object.freeze({ xCrop: 64, yCrop: 0, width: 32, height: 32 }),
+          Object.freeze({ xCrop: 96, yCrop: 0, width: 32, height: 32 }),
+        ]),
+        breathAmp: 0.05,
+        tiltDeg: 5,
+        allowFlip: false,
       }),
     }),
   });
@@ -716,6 +733,17 @@
         sourceMode: 'boss',
         nativeAnim: animName,
       };
+      const hurtFace =
+        context &&
+        context.faceOverride &&
+        typeof context.faceOverride.id === 'string' &&
+        animName !== 'Death' &&
+        animName !== 'Leave'
+          ? context.faceOverride
+          : null;
+      if (hurtFace) {
+        return applyMicroExpressionToFrame(baseFrame, 'boss', hurtFace, safeTick);
+      }
       if (animName === 'Idle' && context && context.microExpression) {
         return applyMicroExpressionToFrame(baseFrame, 'boss', context.microExpression, safeTick);
       }
@@ -782,6 +810,17 @@
         sourceMode: 'familiar_native',
         nativeAnim,
       };
+      const hurtFace =
+        context &&
+        context.faceOverride &&
+        typeof context.faceOverride.id === 'string' &&
+        animName !== 'Death' &&
+        animName !== 'Leave'
+          ? context.faceOverride
+          : null;
+      if (hurtFace) {
+        return applyMicroExpressionToFrame(famFrame, 'familiar', hurtFace, safeTick);
+      }
       if (animName === 'Idle' && context && context.microExpression) {
         return applyMicroExpressionToFrame(famFrame, 'familiar', context.microExpression, safeTick);
       }
@@ -840,7 +879,7 @@
     const bossCenterX = bf.xPosition + (bf.width / 2 - bf.xPivot) * (bf.xScale / 100);
     const bossCenterY = bf.yPosition + (bf.height / 2 - bf.yPivot) * (bf.yScale / 100);
 
-    return {
+    const borrowedFrame = {
       xPosition: bossCenterX,
       yPosition: bossCenterY,
       xPivot: cf.xPivot,
@@ -864,6 +903,16 @@
       borrowedFrom: animName,
       cropFrom: cropAnim,
     };
+    if (
+      context &&
+      context.faceOverride &&
+      typeof context.faceOverride.id === 'string' &&
+      animName !== 'Death' &&
+      animName !== 'Leave'
+    ) {
+      return applyMicroExpressionToFrame(borrowedFrame, 'familiar', context.faceOverride, safeTick);
+    }
+    return borrowedFrame;
   }
 
   /**
@@ -1172,6 +1221,11 @@
         spiderSheet: null,
         attackFlySheet: null,
         starFlash: null,
+        giantbookBookOfBeast: null,
+        giantbookWhatANight: null,
+        giantbookMorningSun: null,
+        effectBloodstains: null,
+        effectCrackTheSky: null,
         uiHearts: null,
         hudPickups: null,
         uiEmptyScreen: null,
@@ -1297,6 +1351,11 @@
         'spiderSheet',
         'attackFlySheet',
         'starFlash',
+        'giantbookBookOfBeast',
+        'giantbookWhatANight',
+        'giantbookMorningSun',
+        'effectBloodstains',
+        'effectCrackTheSky',
         'uiHearts',
         'hudPickups',
         'uiEmptyScreen',
@@ -1609,6 +1668,13 @@
         },
         companionAnm2: this.companionAnm2,
         starFlashImage: this.images.starFlash,
+        giantbookImages: {
+          book_of_beast: this.images.giantbookBookOfBeast,
+          what_a_night: this.images.giantbookWhatANight,
+          morning_sun: this.images.giantbookMorningSun,
+        },
+        bloodstainsImage: this.images.effectBloodstains,
+        crackTheSkyImage: this.images.effectCrackTheSky,
         uiHeartsImage: this.images.uiHearts,
         hudPickupsImage: this.images.hudPickups,
         itemsAtlasImage: this.images.itemsAtlas,

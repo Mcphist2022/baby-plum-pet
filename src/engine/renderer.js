@@ -27,10 +27,19 @@
     const api = factory(root.BabyPlum || null);
     root.BabyPlum = root.BabyPlum || {};
     root.BabyPlum.Renderer = api.Renderer;
+    root.BabyPlum.computePetVisualBounds = api.computePetVisualBounds;
+    root.BabyPlum.computeOverlayBadgeTopClearance = api.computeOverlayBadgeTopClearance;
+    root.BabyPlum.resolveCompanionRenderLayer = api.resolveCompanionRenderLayer;
+    root.BabyPlum.resolveGiantbookDualLayerCrops = api.resolveGiantbookDualLayerCrops;
+    root.BabyPlum.bakeTintedBeamTile = api.bakeTintedBeamTile;
+    root.BabyPlum.computeStarFlashFrameCrop = api.computeStarFlashFrameCrop;
     root.BabyPlum.computeParchmentRect = api.computeParchmentRect;
     root.BabyPlum.computeReminderHintRect = api.computeReminderHintRect;
     root.BabyPlum.computeItemUnlockBannerLayout = api.computeItemUnlockBannerLayout;
     root.BabyPlum.computeSpecialDropRenderMetrics = api.computeSpecialDropRenderMetrics;
+    root.BabyPlum.TELEPORT_BEAM_THEMES = api.TELEPORT_BEAM_THEMES;
+    root.BabyPlum.TELEPORT_BEAM_METRICS = api.TELEPORT_BEAM_METRICS;
+    root.BabyPlum.PILL_PUDDLE_TINT_SPECS = api.PILL_PUDDLE_TINT_SPECS;
   }
 })(typeof globalThis !== 'undefined' ? globalThis : this, function (bmfontLib) {
   'use strict';
@@ -87,6 +96,196 @@
       fontStack: ISAAC_GAME_FONT_STACK,
     };
   }
+
+  /**
+   * 垂直传送「咻」光柱主题配色（按《以撒》目的地房间语义 8 类高饱和高对比度分色，
+   * 供离屏 source-atop / 像素级染色着色 crackthesky.png 与 effect_023_starflash.png 及降级光柱使用，
+   * 在浅色桌面壁纸上同样具备极高辨识度，绝不发白泛灰）。
+   */
+  const TELEPORT_BEAM_BASE_THEMES = {
+    // #1 愚者（初始房）：纯净圣白配微蓝灰外晕（浅色壁纸亦有清晰轮廓）
+    holy_white: Object.freeze({
+      id: 'holy_white',
+      roomSemantic: 'starting_room',
+      main: '#FFFFFF',
+      halo: '#C8DCFF',
+      core: '#FFFFFF',
+      outer: 'rgba(255, 255, 255, 0.94)',
+      glow: 'rgba(168, 198, 245, 0.74)',
+      filter: 'brightness(1.25) saturate(0.12)',
+      isHolyWhite: true,
+    }),
+    // #18 星星（宝箱房）：高饱和亮黄
+    treasure_gold: Object.freeze({
+      id: 'treasure_gold',
+      roomSemantic: 'treasure_room',
+      main: '#FFD800',
+      halo: '#D9A300',
+      core: '#FFF380',
+      outer: 'rgba(255, 216, 0, 0.92)',
+      glow: 'rgba(217, 163, 0, 0.74)',
+      filter: 'sepia(1) saturate(6.5) hue-rotate(8deg) brightness(1.06)',
+      isHolyWhite: false,
+    }),
+    // #10 隐者（商店）：高饱和深黄 / 琥珀金
+    shop_amber: Object.freeze({
+      id: 'shop_amber',
+      roomSemantic: 'shop_room',
+      main: '#E67E00',
+      halo: '#B85C00',
+      core: '#FFB84D',
+      outer: 'rgba(230, 126, 0, 0.92)',
+      glow: 'rgba(184, 92, 0, 0.76)',
+      filter: 'sepia(1) saturate(6.5) hue-rotate(-14deg) brightness(0.92)',
+      isHolyWhite: false,
+    }),
+    // #19 月亮（隐藏房）：极纯正蓝色
+    moon_blue: Object.freeze({
+      id: 'moon_blue',
+      roomSemantic: 'secret_room',
+      main: '#0055FF',
+      halo: '#0033CC',
+      core: '#66A3FF',
+      outer: 'rgba(0, 85, 255, 0.92)',
+      glow: 'rgba(0, 51, 204, 0.76)',
+      filter: 'sepia(1) saturate(7.0) hue-rotate(196deg) brightness(0.86)',
+      isHolyWhite: false,
+    }),
+    // #74 月亮？（红隐藏房）：高饱和鲜红
+    red_secret: Object.freeze({
+      id: 'red_secret',
+      roomSemantic: 'ultra_secret_room',
+      main: '#FF1428',
+      halo: '#B30016',
+      core: '#FF6B78',
+      outer: 'rgba(255, 20, 40, 0.92)',
+      glow: 'rgba(179, 0, 22, 0.76)',
+      filter: 'sepia(1) saturate(7.5) hue-rotate(-46deg) brightness(0.92)',
+      isHolyWhite: false,
+    }),
+    // #5 皇帝 / #60 皇帝？（Boss 房）：纯正血红色（严禁偏米白或浅粉）
+    boss_crimson: Object.freeze({
+      id: 'boss_crimson',
+      roomSemantic: 'boss_room',
+      main: '#DC0018',
+      halo: '#8F0010',
+      core: '#FF4D5E',
+      outer: 'rgba(220, 0, 24, 0.94)',
+      glow: 'rgba(143, 0, 16, 0.78)',
+      filter: 'sepia(1) saturate(8.0) hue-rotate(-52deg) brightness(0.76) contrast(1.2)',
+      isHolyWhite: false,
+    }),
+    // #66 命运之轮？（随机异变传送）：高饱和纯紫
+    glitch_violet: Object.freeze({
+      id: 'glitch_violet',
+      roomSemantic: 'glitch_warp',
+      main: '#9D1CFF',
+      halo: '#5E00B8',
+      core: '#D199FF',
+      outer: 'rgba(157, 28, 255, 0.92)',
+      glow: 'rgba(94, 0, 184, 0.76)',
+      filter: 'sepia(1) saturate(6.5) hue-rotate(248deg) brightness(0.88)',
+      isHolyWhite: false,
+    }),
+    // #19 传送胶囊 / #31 ???（含 #49 继承）：高饱和纯青冰蓝
+    ice_blue: Object.freeze({
+      id: 'ice_blue',
+      roomSemantic: 'telepills_warp',
+      main: '#00C8FF',
+      halo: '#0082B8',
+      core: '#8AE8FF',
+      outer: 'rgba(0, 200, 255, 0.92)',
+      glow: 'rgba(0, 130, 184, 0.76)',
+      filter: 'sepia(1) saturate(5.5) hue-rotate(155deg) brightness(0.98)',
+      isHolyWhite: false,
+    }),
+  };
+
+  const STAR_FLASH_SHEET_COLS = 4;
+  const STAR_FLASH_SHEET_ROWS = 3;
+  const STAR_FLASH_FRAME_W = 32;
+  const STAR_FLASH_FRAME_H = 32;
+  const STAR_FLASH_FRAME_COUNT = STAR_FLASH_SHEET_COLS * STAR_FLASH_SHEET_ROWS;
+
+  const TELEPORT_BEAM_THEMES = Object.freeze(
+    Object.assign({}, TELEPORT_BEAM_BASE_THEMES, {
+      // 向后兼容旧别名
+      gold: TELEPORT_BEAM_BASE_THEMES.treasure_gold,
+      crimson: TELEPORT_BEAM_BASE_THEMES.boss_crimson,
+    })
+  );
+
+  // Batch 2C：精炼收窄传送垂直光柱尺寸，使其宽度与糖梅体型协调、不再过大抢戏
+  const TELEPORT_BEAM_METRICS = Object.freeze({
+    fullWidthPx: 46,
+    shortWidthPx: 34,
+    fallbackFullWidthPx: 32,
+    fallbackShortWidthPx: 22,
+    fullGlowRadiusPx: 28,
+    shortGlowRadiusPx: 20,
+    fullStarScale: 1.55,
+    shortStarScale: 1.15,
+  });
+
+  // Batch 2C：女皇 / 倒女皇双层精灵图（上半区黑蓝底框 + 下半区白色像素字幕，默认 256×256 上下平分，实机支持 alpha 像素边界自动精校）
+  const GIANTBOOK_DUAL_LAYER_KEYS = Object.freeze(['what_a_night', 'morning_sun']);
+  const GIANTBOOK_DUAL_LAYER_KEY_SET = new Set(GIANTBOOK_DUAL_LAYER_KEYS);
+  const GIANTBOOK_DUAL_LAYER_DEFAULT_CROPS = Object.freeze({
+    what_a_night: Object.freeze({
+      frame: Object.freeze({ sx: 0, sy: 0, sw: 256, sh: 128 }),
+      text: Object.freeze({ sx: 0, sy: 128, sw: 256, sh: 128 }),
+    }),
+    morning_sun: Object.freeze({
+      frame: Object.freeze({ sx: 0, sy: 0, sw: 256, sh: 128 }),
+      text: Object.freeze({ sx: 0, sy: 128, sw: 256, sh: 128 }),
+    }),
+  });
+
+  // Batch 2C：全部液渍类药丸复用原版 Effect_016_BloodPool.png（BiggestBlood01..06 96×96）异色染色配置
+  const PILL_PUDDLE_TINT_SPECS = Object.freeze({
+    lemon: Object.freeze({
+      kind: 'lemon',
+      main: '#facc15',
+      highlight: '#fef08a',
+      edge: '#ca8a04',
+      fallbackMain: '#facc15',
+      fallbackHighlight: '#fef08a',
+      spreadScale: 1.32,
+      defaultAnim: 'BiggestBlood01',
+      defaultCrop: Object.freeze({ xCrop: 160, yCrop: 0, width: 96, height: 96 }),
+    }),
+    brown_slip: Object.freeze({
+      kind: 'brown_slip',
+      main: '#78350f',
+      highlight: '#a15821',
+      edge: '#451a03',
+      fallbackMain: '#78350f',
+      fallbackHighlight: '#b45309',
+      spreadScale: 1.28,
+      defaultAnim: 'BiggestBlood02',
+      defaultCrop: Object.freeze({ xCrop: 256, yCrop: 0, width: 96, height: 96 }),
+    }),
+    black_tar: Object.freeze({
+      kind: 'black_tar',
+      main: '#18181b',
+      highlight: '#334155',
+      edge: '#020617',
+      fallbackMain: '#0f172a',
+      fallbackHighlight: '#334155',
+      spreadScale: 1.36,
+      defaultAnim: 'BiggestBlood03',
+      defaultCrop: Object.freeze({ xCrop: 160, yCrop: 96, width: 96, height: 96 }),
+    }),
+  });
+
+  const BIGGEST_BLOOD_CROPS = Object.freeze([
+    Object.freeze({ anim: 'BiggestBlood01', xCrop: 160, yCrop: 0, width: 96, height: 96 }),
+    Object.freeze({ anim: 'BiggestBlood02', xCrop: 256, yCrop: 0, width: 96, height: 96 }),
+    Object.freeze({ anim: 'BiggestBlood03', xCrop: 160, yCrop: 96, width: 96, height: 96 }),
+    Object.freeze({ anim: 'BiggestBlood04', xCrop: 256, yCrop: 96, width: 96, height: 96 }),
+    Object.freeze({ anim: 'BiggestBlood05', xCrop: 352, yCrop: 0, width: 96, height: 96 }),
+    Object.freeze({ anim: 'BiggestBlood06', xCrop: 352, yCrop: 96, width: 96, height: 96 }),
+  ]);
 
   // 糖梅临时视觉滤镜映射（供 44 张塔罗牌与 50 种药丸复用，到期 100% 复原）
   const PET_TEMP_FILTER_MAP = Object.freeze({
@@ -280,7 +479,471 @@
   }
 
   /**
-   * 纯几何定位：把双击小羊皮纸定位在糖梅宝宝身旁，自动避开屏幕四边与任务栏（workArea）。
+   * 离屏对原版 Effect_016_BloodPool.png（BiggestBlood01..06）像素块进行精准异色染色：
+   * 完整保留原版血泊不规则像素边缘轮廓、透明通道与内部明暗高光质感。
+   */
+  function bakeTintedBloodPoolTile(sourceSheet, crop, tintSpec, createCanvasFn) {
+    if (!sourceSheet || !crop || crop.width <= 0 || crop.height <= 0 || !tintSpec) return null;
+    const mainRgb = parseHexRgb(tintSpec.main);
+    const highRgb = parseHexRgb(tintSpec.highlight) || mainRgb;
+    const edgeRgb = parseHexRgb(tintSpec.edge) || mainRgb;
+    if (!mainRgb) return null;
+
+    let offscreen = null;
+    if (typeof createCanvasFn === 'function') {
+      offscreen = createCanvasFn(crop.width, crop.height);
+    } else if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+      offscreen = document.createElement('canvas');
+      offscreen.width = crop.width;
+      offscreen.height = crop.height;
+    }
+    if (!offscreen || typeof offscreen.getContext !== 'function') return null;
+
+    const octx = offscreen.getContext('2d');
+    if (!octx || typeof octx.drawImage !== 'function') return null;
+
+    try {
+      octx.imageSmoothingEnabled = false;
+      octx.clearRect(0, 0, crop.width, crop.height);
+      octx.drawImage(sourceSheet, crop.xCrop, crop.yCrop, crop.width, crop.height, 0, 0, crop.width, crop.height);
+
+      if (typeof octx.getImageData === 'function' && typeof octx.putImageData === 'function') {
+        const imgData = octx.getImageData(0, 0, crop.width, crop.height);
+        const data = imgData && imgData.data;
+        if (!data) return offscreen;
+
+        for (let i = 0; i < data.length; i += 4) {
+          const a = data[i + 3];
+          if (a === 0) continue;
+          const r = data[i];
+          const g = data[i + 1];
+          const b = data[i + 2];
+          // 原版血泊以红通道与亮度区分外缘深暗、主体饱和与中心反光
+          const intensity = Math.min(1, Math.max(0, (r * 0.62 + g * 0.25 + b * 0.13) / 215));
+          let outR;
+          let outG;
+          let outB;
+          if (intensity < 0.42) {
+            const t = intensity / 0.42;
+            outR = edgeRgb.r + (mainRgb.r - edgeRgb.r) * t;
+            outG = edgeRgb.g + (mainRgb.g - edgeRgb.g) * t;
+            outB = edgeRgb.b + (mainRgb.b - edgeRgb.b) * t;
+          } else if (intensity > 0.78) {
+            const t = (intensity - 0.78) / 0.22;
+            outR = mainRgb.r + (highRgb.r - mainRgb.r) * t;
+            outG = mainRgb.g + (highRgb.g - mainRgb.g) * t;
+            outB = mainRgb.b + (highRgb.b - mainRgb.b) * t;
+          } else {
+            const shade = 0.92 + ((intensity - 0.42) / 0.36) * 0.14;
+            outR = mainRgb.r * shade;
+            outG = mainRgb.g * shade;
+            outB = mainRgb.b * shade;
+          }
+          data[i] = clampByte(outR);
+          data[i + 1] = clampByte(outG);
+          data[i + 2] = clampByte(outB);
+        }
+        octx.putImageData(imgData, 0, 0);
+      } else {
+        octx.globalCompositeOperation = 'source-atop';
+        octx.fillStyle = tintSpec.main;
+        octx.fillRect(0, 0, crop.width, crop.height);
+        octx.globalCompositeOperation = 'source-over';
+      }
+      return offscreen;
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  /**
+   * 离屏对传送光柱（crackthesky.png）与底端星闪（effect_023_starflash.png 单帧 32×32）做高饱和高对比度着色：
+   *   - 彻底淘汰易被浅色桌面/白光洗白的弱滤镜与 lighter 叠加；
+   *   - 有 getImageData 时按原图亮度梯度映射到 [halo -> main -> 微量同色 core]，保留完整纹理与像素边缘；
+   *   - 无 getImageData 时使用 source-atop 强饱和纯色填充，确保主体色纯正饱满。
+   */
+  function bakeTintedBeamTile(sourceSheet, sx, sy, sw, sh, theme, createCanvasFn) {
+    if (!sourceSheet || !theme || sw <= 0 || sh <= 0) return null;
+    const mainRgb = parseHexRgb(theme.main);
+    const haloRgb = parseHexRgb(theme.halo) || mainRgb;
+    const coreRgb = parseHexRgb(theme.core) || mainRgb;
+    if (!mainRgb) return null;
+
+    const tw = Math.max(1, Math.round(sw));
+    const th = Math.max(1, Math.round(sh));
+    let offscreen = null;
+    if (typeof createCanvasFn === 'function') {
+      offscreen = createCanvasFn(tw, th);
+    } else if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+      offscreen = document.createElement('canvas');
+      offscreen.width = tw;
+      offscreen.height = th;
+    }
+    if (!offscreen || typeof offscreen.getContext !== 'function') return null;
+
+    const octx = offscreen.getContext('2d');
+    if (!octx || typeof octx.drawImage !== 'function') return null;
+
+    try {
+      octx.imageSmoothingEnabled = false;
+      octx.clearRect(0, 0, tw, th);
+      octx.drawImage(sourceSheet, sx, sy, sw, sh, 0, 0, tw, th);
+
+      if (typeof octx.getImageData === 'function' && typeof octx.putImageData === 'function') {
+        const imgData = octx.getImageData(0, 0, tw, th);
+        const data = imgData && imgData.data;
+        if (!data) return offscreen;
+
+        const isHolyWhite = Boolean(theme.isHolyWhite);
+        for (let i = 0; i < data.length; i += 4) {
+          const a = data[i + 3];
+          if (a === 0) continue;
+          const lum = (data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114) / 255;
+          let outR;
+          let outG;
+          let outB;
+
+          if (isHolyWhite) {
+            if (lum < 0.72) {
+              const t = lum / 0.72;
+              outR = haloRgb.r + (mainRgb.r - haloRgb.r) * t;
+              outG = haloRgb.g + (mainRgb.g - haloRgb.g) * t;
+              outB = haloRgb.b + (mainRgb.b - haloRgb.b) * t;
+            } else {
+              outR = mainRgb.r;
+              outG = mainRgb.g;
+              outB = mainRgb.b;
+            }
+          } else if (lum < 0.55) {
+            const t = lum / 0.55;
+            outR = haloRgb.r + (mainRgb.r - haloRgb.r) * t;
+            outG = haloRgb.g + (mainRgb.g - haloRgb.g) * t;
+            outB = haloRgb.b + (mainRgb.b - haloRgb.b) * t;
+          } else if (lum > 0.88) {
+            // 仅最中心极亮像素混入少量同色高光，绝不洗白主色
+            const t = ((lum - 0.88) / 0.12) * 0.42;
+            outR = mainRgb.r + (coreRgb.r - mainRgb.r) * t;
+            outG = mainRgb.g + (coreRgb.g - mainRgb.g) * t;
+            outB = mainRgb.b + (coreRgb.b - mainRgb.b) * t;
+          } else {
+            outR = mainRgb.r;
+            outG = mainRgb.g;
+            outB = mainRgb.b;
+          }
+
+          data[i] = clampByte(outR);
+          data[i + 1] = clampByte(outG);
+          data[i + 2] = clampByte(outB);
+          data[i + 3] = clampByte(Math.min(255, a * 1.16));
+        }
+        octx.putImageData(imgData, 0, 0);
+      } else {
+        octx.globalCompositeOperation = 'source-atop';
+        octx.fillStyle = theme.main;
+        octx.fillRect(0, 0, tw, th);
+        octx.globalCompositeOperation = 'source-over';
+      }
+      return offscreen;
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  /**
+   * 计算 effect_023_starflash.png（128×96 = 4 列 × 3 行，共 12 帧 32×32）按动画进度裁切的单帧坐标，
+   * 杜绝将整张 4×3 图集铺绘在传送光柱底端。
+   */
+  function computeStarFlashFrameCrop(starFlashImg, progress = 0) {
+    const natW =
+      starFlashImg && (starFlashImg.naturalWidth || starFlashImg.width)
+        ? Math.max(1, Math.round(starFlashImg.naturalWidth || starFlashImg.width))
+        : STAR_FLASH_SHEET_COLS * STAR_FLASH_FRAME_W;
+    const natH =
+      starFlashImg && (starFlashImg.naturalHeight || starFlashImg.height)
+        ? Math.max(1, Math.round(starFlashImg.naturalHeight || starFlashImg.height))
+        : STAR_FLASH_SHEET_ROWS * STAR_FLASH_FRAME_H;
+
+    const frameW = natW >= STAR_FLASH_FRAME_W ? STAR_FLASH_FRAME_W : natW;
+    const frameH = natH >= STAR_FLASH_FRAME_H ? STAR_FLASH_FRAME_H : natH;
+    const cols = Math.max(1, Math.min(STAR_FLASH_SHEET_COLS, Math.floor(natW / frameW)));
+    const rows = Math.max(1, Math.min(STAR_FLASH_SHEET_ROWS, Math.floor(natH / frameH)));
+    const totalFrames = Math.max(1, Math.min(STAR_FLASH_FRAME_COUNT, cols * rows));
+    const p = Number.isFinite(progress) ? Math.min(0.999999, Math.max(0, progress)) : 0;
+    const frameIdx = Math.min(totalFrames - 1, Math.floor(p * totalFrames));
+
+    return {
+      sx: (frameIdx % cols) * frameW,
+      sy: Math.floor(frameIdx / cols) * frameH,
+      sw: frameW,
+      sh: frameH,
+      frameIdx,
+      cols,
+      rows,
+      totalFrames,
+    };
+  }
+
+  /**
+   * 计算女皇（what_a_night）/ 倒女皇（morning_sun）256×256 上下双层精灵图的精确裁切框：
+   *   - 默认按原版 giantbook.anm2 精确上下平分（上半区黑蓝边框底框 [0,0,natW,halfH]，下半区白色像素字幕 [0,halfH,natW,natH-halfH]）；
+   *   - 若运行环境提供离屏 getImageData，则自动扫描上下半区真实非透明像素紧致外接框，确保白色字幕 100% 居中落在黑蓝底框内部。
+   */
+  function resolveGiantbookDualLayerCrops(key, img, createCanvasFn) {
+    if (!GIANTBOOK_DUAL_LAYER_KEY_SET.has(key)) return null;
+    const natW = img && (img.naturalWidth || img.width) ? Math.max(2, Math.round(img.naturalWidth || img.width)) : 256;
+    const natH = img && (img.naturalHeight || img.height) ? Math.max(2, Math.round(img.naturalHeight || img.height)) : 256;
+    const halfH = Math.floor(natH / 2);
+    const defaultResult = {
+      frame: { sx: 0, sy: 0, sw: natW, sh: halfH },
+      text: { sx: 0, sy: halfH, sw: natW, sh: natH - halfH },
+      tightDetected: false,
+    };
+
+    if (!img) return defaultResult;
+
+    let off = null;
+    if (typeof createCanvasFn === 'function') {
+      off = createCanvasFn(natW, natH);
+    } else if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+      off = document.createElement('canvas');
+      off.width = natW;
+      off.height = natH;
+    }
+    if (!off || typeof off.getContext !== 'function') return defaultResult;
+
+    try {
+      const octx = off.getContext('2d');
+      if (!octx || typeof octx.drawImage !== 'function' || typeof octx.getImageData !== 'function') {
+        return defaultResult;
+      }
+      octx.imageSmoothingEnabled = false;
+      octx.clearRect(0, 0, natW, natH);
+      octx.drawImage(img, 0, 0, natW, natH);
+      const imgData = octx.getImageData(0, 0, natW, natH);
+      const data = imgData && imgData.data;
+      if (!data || data.length < natW * natH * 4) return defaultResult;
+
+      const scanBand = (yStart, yEnd) => {
+        let minX = natW;
+        let minY = yEnd;
+        let maxX = -1;
+        let maxY = -1;
+        for (let y = yStart; y < yEnd; y += 1) {
+          const rowOff = y * natW * 4;
+          for (let x = 0; x < natW; x += 1) {
+            if (data[rowOff + x * 4 + 3] > 8) {
+              if (x < minX) minX = x;
+              if (x > maxX) maxX = x;
+              if (y < minY) minY = y;
+              if (y > maxY) maxY = y;
+            }
+          }
+        }
+        if (maxX < minX || maxY < minY) return null;
+        return {
+          sx: minX,
+          sy: minY,
+          sw: maxX - minX + 1,
+          sh: maxY - minY + 1,
+        };
+      };
+
+      const frameBox = scanBand(0, halfH);
+      const textBox = scanBand(halfH, natH);
+      if (frameBox && textBox) {
+        return {
+          frame: frameBox,
+          text: textBox,
+          tightDetected: true,
+        };
+      }
+    } catch (_err) {
+      /* 离屏不可用时回退标准上下半区裁切 */
+    }
+    return defaultResult;
+  }
+
+  /**
+   * 统一实时视觉几何辅助函数：精确计算糖梅当前帧的实时视觉顶边 visualTopY、中心 visualCenterY 与有效半径，
+   * 完整纳入 pet.y、extraLiftPx、anm2Frame.yPosition * scale、anm2Frame.yPivot * effSy、
+   * tempScaleMultiplier、tempScaleYMultiplier 及 tempFlipY 镜像翻转。
+   */
+  function computePetVisualBounds(pet) {
+    const baseScale = normalizeRenderScale(pet && pet.scale);
+    const tempScaleMult =
+      pet && Number.isFinite(pet.tempScaleMultiplier) && pet.tempScaleMultiplier > 0
+        ? pet.tempScaleMultiplier
+        : 1;
+    const tempScaleXMult =
+      pet && Number.isFinite(pet.tempScaleXMultiplier) && pet.tempScaleXMultiplier > 0
+        ? pet.tempScaleXMultiplier
+        : 1;
+    const tempScaleYMult =
+      pet && Number.isFinite(pet.tempScaleYMultiplier) && pet.tempScaleYMultiplier > 0
+        ? pet.tempScaleYMultiplier
+        : 1;
+    const pressScaleX =
+      pet && Number.isFinite(pet.pressScaleX) && pet.pressScaleX > 0 ? pet.pressScaleX : 1;
+    const pressScaleY =
+      pet && Number.isFinite(pet.pressScaleY) && pet.pressScaleY > 0 ? pet.pressScaleY : 1;
+    const extraLift =
+      pet && Number.isFinite(pet.extraLiftPx) && pet.extraLiftPx > 0 ? pet.extraLiftPx : 0;
+
+    const petX = pet && Number.isFinite(pet.x) ? pet.x : 0;
+    const petY = pet && Number.isFinite(pet.y) ? pet.y : 0;
+    const gx = pet && Number.isFinite(pet.groundX) ? pet.groundX : petX;
+    const groundY = pet && Number.isFinite(pet.groundY) ? pet.groundY : petY + 28 * baseScale;
+    const gy = groundY - extraLift;
+    const scale = baseScale * tempScaleMult;
+    const baseHitRadius = pet && Number.isFinite(pet.hitRadius) && pet.hitRadius > 0 ? pet.hitRadius : 40;
+    const tempFlipY = Boolean(pet && pet.tempFlipY);
+
+    let visualTopY;
+    let visualBottomY;
+    let visualCenterX = gx;
+    let visualCenterY;
+    let visualHalfW;
+    let visualHalfH;
+    let effSx;
+    let effSy;
+
+    if (pet && pet.anm2Frame && typeof pet.anm2Frame === 'object') {
+      const f = pet.anm2Frame;
+      const spriteScale = Number.isFinite(f.spriteScale) && f.spriteScale > 0 ? f.spriteScale : 1;
+      const fXScale = Number.isFinite(f.xScale) ? f.xScale / 100 : 1;
+      const fYScale = Number.isFinite(f.yScale) ? f.yScale / 100 : 1;
+      effSx = fXScale * scale * spriteScale * pressScaleX * tempScaleXMult;
+      effSy = fYScale * scale * spriteScale * pressScaleY * tempScaleYMult;
+      const fWidth = Number.isFinite(f.width) && f.width > 0 ? f.width : 64;
+      const fHeight = Number.isFinite(f.height) && f.height > 0 ? f.height : 64;
+      const xPos = Number.isFinite(f.xPosition) ? f.xPosition : 0;
+      const yPos = Number.isFinite(f.yPosition) ? f.yPosition : -28;
+      const xPivot = Number.isFinite(f.xPivot) ? f.xPivot : fWidth / 2;
+      const yPivot = Number.isFinite(f.yPivot) ? f.yPivot : fHeight / 2;
+
+      const padY = fHeight * 0.12;
+      const rawTop = gy + yPos * scale + (padY - yPivot) * effSy;
+      const rawBottom = gy + yPos * scale + (fHeight - padY - yPivot) * effSy;
+      const rawLeft = gx + xPos * scale - xPivot * effSx;
+      const rawRight = gx + xPos * scale + (fWidth - xPivot) * effSx;
+
+      if (tempFlipY) {
+        const flipPivotY = gy - 28 * scale;
+        const fTop = 2 * flipPivotY - rawBottom;
+        const fBottom = 2 * flipPivotY - rawTop;
+        visualTopY = Math.min(fTop, fBottom);
+        visualBottomY = Math.max(fTop, fBottom);
+      } else {
+        visualTopY = Math.min(rawTop, rawBottom);
+        visualBottomY = Math.max(rawTop, rawBottom);
+      }
+      visualCenterX = (rawLeft + rawRight) / 2;
+      visualCenterY = (visualTopY + visualBottomY) / 2;
+      visualHalfW = Math.max(12, Math.abs(rawRight - rawLeft) / 2);
+      visualHalfH = Math.max(12, Math.abs(visualBottomY - visualTopY) / 2);
+    } else {
+      effSx = scale * pressScaleX * tempScaleXMult;
+      effSy = scale * pressScaleY * tempScaleYMult;
+      const bodyBaseR =
+        pet && Number.isFinite(pet.bodyRadius) && pet.bodyRadius > 0
+          ? pet.bodyRadius
+          : baseHitRadius;
+      const hasScaledTransform = Boolean(
+        pet && (Number.isFinite(pet.groundY) || tempScaleMult !== 1 || tempScaleYMult !== 1 || tempFlipY)
+      );
+      const centerY = hasScaledTransform ? groundY - extraLift - 28 * scale : petY - extraLift;
+      visualHalfW = Math.max(12, bodyBaseR * tempScaleMult * pressScaleX * tempScaleXMult);
+      visualHalfH = Math.max(12, bodyBaseR * tempScaleMult * pressScaleY * tempScaleYMult);
+      const rawTop = centerY - visualHalfH;
+      const rawBottom = centerY + visualHalfH;
+      if (tempFlipY) {
+        const flipPivotY = gy - 28 * scale;
+        const fTop = 2 * flipPivotY - rawBottom;
+        const fBottom = 2 * flipPivotY - rawTop;
+        visualTopY = Math.min(fTop, fBottom);
+        visualBottomY = Math.max(fTop, fBottom);
+      } else {
+        visualTopY = rawTop;
+        visualBottomY = rawBottom;
+      }
+      visualCenterY = (visualTopY + visualBottomY) / 2;
+    }
+
+    const effectiveRadius = Math.max(visualHalfW, visualHalfH, baseHitRadius * tempScaleMult);
+    return {
+      visualCenterX,
+      visualCenterY,
+      visualTopY,
+      visualBottomY,
+      visualHalfW,
+      visualHalfH,
+      effectiveRadius,
+      baseScale,
+      tempScaleMultiplier: tempScaleMult,
+      tempScaleXMultiplier: tempScaleXMult,
+      tempScaleYMultiplier: tempScaleYMult,
+      scale,
+      effSx,
+      effSy,
+      extraLiftPx: extraLift,
+      groundY,
+    };
+  }
+
+  /**
+   * 计算活跃头顶挂件（呆毛/小乌云/眩晕星/???/Zzz）在糖梅视觉顶边上方额外占用的安全留白高度，
+   * 供羊皮纸横幅动态避让（面部贴纸不额外抬高横幅）。
+   */
+  function computeOverlayBadgeTopClearance(pet) {
+    if (!pet || typeof pet.tempOverlayBadge !== 'string' || !pet.tempOverlayBadge) return 0;
+    const badge = pet.tempOverlayBadge;
+    const overlayScale =
+      Number.isFinite(pet.tempOverlayScale) && pet.tempOverlayScale > 0
+        ? Math.min(1.45, Math.max(0.85, pet.tempOverlayScale))
+        : 1;
+    if (badge === 'amnesia_q' || badge === 'sleepy_zzz') {
+      return Math.round(36 * overlayScale);
+    }
+    if (badge === 'gray_cloud') {
+      return Math.round(28 * overlayScale);
+    }
+    if (badge === 'dizzy_stars') {
+      return Math.round(18 * overlayScale);
+    }
+    if (badge === 'puberty_ahoge') {
+      return Math.round(16 * overlayScale);
+    }
+    return 0;
+  }
+
+  /**
+   * 2.5D 伴随物前后双层判定（苍蝇按轨道 sin(angle) 前后轮换，蓝蜘蛛按脚底 Y 轴相对糖梅地面前后分层，其余实体统一归入后层）。
+   */
+  function resolveCompanionRenderLayer(companion, pet) {
+    if (!companion || typeof companion !== 'object') return 'back';
+    if (companion.kind === 'fly_orbital' || companion.kind === 'attack_fly') {
+      if (companion.depthLayer === 'back' || companion.depthLayer === 'front') {
+        return companion.depthLayer;
+      }
+      const angle = Number.isFinite(companion.orbitAngle) ? companion.orbitAngle : 0;
+      return Math.sin(angle) < 0 ? 'back' : 'front';
+    }
+    if (companion.kind === 'blue_spider') {
+      const petGroundY =
+        pet && Number.isFinite(pet.groundY)
+          ? pet.groundY
+          : pet && Number.isFinite(pet.y)
+            ? pet.y + 28 * normalizeRenderScale(pet.scale)
+            : Infinity;
+      const cy = Number.isFinite(companion.y) ? companion.y : 0;
+      return cy < petGroundY ? 'back' : 'front';
+    }
+    return 'back';
+  }
+
+  /**
+   * 纯几何定位：把双击小羊皮纸定位在糖梅宝宝身旁，自动避开屏幕四边与任务栏（workArea），
+   * 横向间距同步乘入 tempScaleMultiplier 避免临时变大时横向擦边。
    */
   function computeParchmentRect(pet, cardWidth, cardHeight, viewport, workArea) {
     const vw = viewport && Number.isFinite(viewport.width) && viewport.width > 0 ? viewport.width : 1280;
@@ -298,7 +961,17 @@
 
     const petX = pet && Number.isFinite(pet.x) ? pet.x : ax + aw / 2;
     const petY = pet && Number.isFinite(pet.y) ? pet.y : ay + ah / 2;
-    const gap = (pet && Number.isFinite(pet.hitRadius) ? pet.hitRadius : 40) + 18;
+    const tempScaleMult =
+      pet && Number.isFinite(pet.tempScaleMultiplier) && pet.tempScaleMultiplier > 0
+        ? pet.tempScaleMultiplier
+        : 1;
+    const tempScaleXMult =
+      pet && Number.isFinite(pet.tempScaleXMultiplier) && pet.tempScaleXMultiplier > 0
+        ? pet.tempScaleXMultiplier
+        : 1;
+    const baseHitR = pet && Number.isFinite(pet.hitRadius) ? pet.hitRadius : 40;
+    const scaledHitR = baseHitR * tempScaleMult * tempScaleXMult;
+    const gap = Math.round(scaledHitR + 18);
 
     const rightX = Math.round(petX + gap);
     const leftX = Math.round(petX - gap - cardWidth);
@@ -315,9 +988,12 @@
   }
 
   /**
-   * 纯几何定位：把整点/久坐轻提醒羊皮纸短提示置于糖梅宝宝头顶并严格夹紧在 workArea 内，绝不越界。
+   * 纯几何定位：把卡牌/药丸/道具/轻提醒羊皮纸横幅优先置于糖梅实时视觉顶边 visualTopY 之上，
+   * 动态纳入 tempScaleMultiplier、大坐腾空、头顶挂件高度留白与双横幅 extraLiftY；
+   * 若顶部空间不足（topDesiredY < workArea.top + margin，硬夹会压住糖梅眼睛/脸部），自动翻转至糖梅下方展示，
+   * 双横幅同显时 extraLiftY 向下叠加并仅在底部边界做安全夹紧。
    */
-  function computeReminderHintRect(pet, boxWidth, boxHeight, viewport, workArea) {
+  function computeReminderHintRect(pet, boxWidth, boxHeight, viewport, workArea, options = null) {
     const vw = viewport && Number.isFinite(viewport.width) && viewport.width > 0 ? viewport.width : 1280;
     const vh = viewport && Number.isFinite(viewport.height) && viewport.height > 0 ? viewport.height : 720;
     const ax = workArea && Number.isFinite(workArea.x) ? Math.max(0, workArea.x) : 0;
@@ -332,17 +1008,37 @@
     const maxY = Math.max(minY, Math.min(vh, ay + ah) - boxHeight - margin);
 
     const petX = pet && Number.isFinite(pet.x) ? pet.x : ax + aw / 2;
-    const petY = pet && Number.isFinite(pet.y) ? pet.y : ay + ah / 2;
-    const lift = (pet && Number.isFinite(pet.hitRadius) ? pet.hitRadius : 40) + 12;
+    const bounds = computePetVisualBounds(
+      pet || { x: petX, y: ay + ah / 2, hitRadius: 40, scale: 2 }
+    );
+    const badgeClearance = computeOverlayBadgeTopClearance(pet);
+    const gap = 12;
+    const extraLiftY =
+      options && Number.isFinite(options.extraLiftY) && options.extraLiftY > 0
+        ? Math.round(options.extraLiftY)
+        : 0;
 
     const desiredX = Math.round(petX - boxWidth / 2);
-    const desiredY = Math.round(petY - lift - boxHeight);
+    const topDesiredY = Math.round(bounds.visualTopY - gap - badgeClearance - extraLiftY - boxHeight);
+
+    let y;
+    let placement;
+    if (topDesiredY < minY) {
+      const anchorBottomY = Math.max(bounds.visualBottomY, bounds.groundY) + gap;
+      const bottomDesiredY = Math.round(anchorBottomY + extraLiftY);
+      y = Math.max(minY, Math.min(maxY, bottomDesiredY));
+      placement = 'bottom';
+    } else {
+      y = Math.min(maxY, topDesiredY);
+      placement = 'top';
+    }
 
     return {
       x: Math.min(maxX, Math.max(minX, desiredX)),
-      y: Math.min(maxY, Math.max(minY, desiredY)),
+      y,
       width: boxWidth,
       height: boxHeight,
+      placement,
     };
   }
 
@@ -854,14 +1550,20 @@
   }
 
   /**
-   * 计算「+ [道具图标] [道具官中]」桌面羊皮纸横幅布局（复用「幸运+1」同款紧凑羊皮纸标签样式）。
+   * 计算「+ / - [道具图标] [道具官中]」桌面羊皮纸横幅布局（复用「幸运+1」同款紧凑羊皮纸标签样式）。
    */
   function computeItemUnlockBannerLayout(hint, bmfont) {
     const iconMeta = hint && hint.itemIcon && typeof hint.itemIcon === 'object' ? hint.itemIcon : null;
-    const prefixStr = iconMeta && typeof iconMeta.prefix === 'string' && iconMeta.prefix ? iconMeta.prefix : '+';
+    const rawText = hint && typeof hint.text === 'string' ? hint.text.trim() : '';
+    const prefixStr =
+      iconMeta && typeof iconMeta.prefix === 'string' && iconMeta.prefix
+        ? iconMeta.prefix
+        : rawText.startsWith('-')
+          ? '-'
+          : '+';
     const nameStr =
       (iconMeta && typeof iconMeta.nameZh === 'string' && iconMeta.nameZh.trim()) ||
-      (hint && typeof hint.text === 'string' ? hint.text.replace(/^\+\s*/, '').trim() : '');
+      rawText.replace(/^[+-]\s*/, '').trim();
     const textScale = 0.78;
     const iconSize = 22;
     const gapPrefixIcon = 5;
@@ -1021,6 +1723,9 @@
       this._tearCache = new Map();
       this._tearCacheDpr = 0;
       this._tintedTearCache = new Map();
+      this._tintedPuddleCache = new Map();
+      this._tintedBeamCache = new Map();
+      this._giantbookCropCache = new WeakMap();
       this._colorTransformCache = new Map();
       this._sheetIds = new WeakMap();
       this._nextSheetId = 1;
@@ -1100,6 +1805,60 @@
       const baked = bakeTintedTearTile(sheet, tf, tintColor, this._createOffscreenCanvas);
       this._tintedTearCache.set(key, baked);
       return baked;
+    }
+
+    _getTintedPuddleTile(sheet, crop, tintSpec) {
+      if (!sheet || !crop || !tintSpec) return null;
+      let sheetId = this._sheetIds.get(sheet);
+      if (!sheetId) {
+        sheetId = this._nextSheetId;
+        this._nextSheetId += 1;
+        this._sheetIds.set(sheet, sheetId);
+      }
+      const key = `${sheetId}|${crop.xCrop},${crop.yCrop},${crop.width},${crop.height}|${tintSpec.kind}|${tintSpec.main}`;
+      if (this._tintedPuddleCache.has(key)) {
+        return this._tintedPuddleCache.get(key);
+      }
+      if (this._tintedPuddleCache.size >= 48) {
+        this._tintedPuddleCache.clear();
+      }
+      const baked = bakeTintedBloodPoolTile(sheet, crop, tintSpec, this._createOffscreenCanvas);
+      this._tintedPuddleCache.set(key, baked);
+      return baked;
+    }
+
+    _getTintedBeamTile(sheet, sx, sy, sw, sh, theme) {
+      if (!sheet || !theme || sw <= 0 || sh <= 0) return null;
+      let sheetId = this._sheetIds.get(sheet);
+      if (!sheetId) {
+        sheetId = this._nextSheetId;
+        this._nextSheetId += 1;
+        this._sheetIds.set(sheet, sheetId);
+      }
+      const key = `${sheetId}|${sx},${sy},${sw},${sh}|${theme.id}|${theme.main}`;
+      if (this._tintedBeamCache.has(key)) {
+        return this._tintedBeamCache.get(key);
+      }
+      if (this._tintedBeamCache.size >= 160) {
+        this._tintedBeamCache.clear();
+      }
+      const baked = bakeTintedBeamTile(sheet, sx, sy, sw, sh, theme, this._createOffscreenCanvas);
+      this._tintedBeamCache.set(key, baked);
+      return baked;
+    }
+
+    _getGiantbookDualLayerCrops(key, img) {
+      if (!GIANTBOOK_DUAL_LAYER_KEY_SET.has(key)) return null;
+      if (img && typeof img === 'object') {
+        const cached = this._giantbookCropCache.get(img);
+        if (cached) return cached;
+        const resolved = resolveGiantbookDualLayerCrops(key, img, this._createOffscreenCanvas);
+        if (resolved) {
+          this._giantbookCropCache.set(img, resolved);
+        }
+        return resolved;
+      }
+      return resolveGiantbookDualLayerCrops(key, img, this._createOffscreenCanvas);
     }
 
     _drawSnappedCell(originX, originY, col, row, cellW, cellH, color) {
@@ -2567,18 +3326,22 @@
     }
 
     /**
-     * 层 4C-2B：可复用临时伴随物与箱子实体（普通/金箱子、环绕苍蝇、蓝蜘蛛实时染蓝、便便、炸弹变钥匙）。
+     * 层 4C-2B：可复用临时伴随物与箱子实体（支持 2.5D 前后双层拆分渲染：back 在糖梅后、front 在糖梅前）。
      */
-    _drawCompanions(companions, assets) {
+    _drawCompanions(companions, assets, options = null) {
       if (!Array.isArray(companions) || companions.length === 0) return;
       const ctx = this.ctx;
       const compImgs = assets && assets.companionImages ? assets.companionImages : null;
       const shadowImg = assets && isDrawableImage(assets.shadowImage) ? assets.shadowImage : null;
+      const filterLayer =
+        options && (options.layer === 'back' || options.layer === 'front') ? options.layer : null;
+      const refPet = options && options.pet ? options.pet : null;
 
       for (let i = 0; i < companions.length; i += 1) {
         const c = companions[i];
         if (!c || !c.active) continue;
         if (c.blinkVisible === false) continue;
+        if (filterLayer && resolveCompanionRenderLayer(c, refPet) !== filterLayer) continue;
         const alpha = Number.isFinite(c.alpha) ? Math.min(1, Math.max(0, c.alpha)) : 1;
         if (alpha <= 0.01) continue;
 
@@ -2650,7 +3413,7 @@
           continue;
         }
 
-        // 2. 漂亮苍蝇（复用攻击苍蝇贴图染深炭黑，保留轮廓与翅膀辨识度）/ 友好蓝苍蝇
+        // 2. 漂亮苍蝇（复用攻击苍蝇贴图染深炭黑，保留轮廓与翅膀辨识度）/ 友好蓝苍蝇（2.5D 前后深度缩放：后层 ~0.90×，前层 ~1.08×）
         if (c.kind === 'fly_orbital' || c.kind === 'attack_fly') {
           const isAttack = c.kind === 'attack_fly';
           const isDarkOrbital = c.kind === 'fly_orbital' || Boolean(c.tintDark);
@@ -2659,8 +3422,16 @@
             compImgs && isDrawableImage(compImgs.flyOrbitalSheet) ? compImgs.flyOrbitalSheet : null;
           const sheet = attackSheet || (!isAttack ? legacyOrbitalSheet : null);
           const frameIdx = Math.floor(Number(c.animTick) || 0) % 2;
-          const dw = Math.round(32 * effScale);
-          const dh = Math.round(32 * effScale);
+          const sinA = Math.sin(Number.isFinite(c.orbitAngle) ? c.orbitAngle : 0);
+          const depthScale =
+            Number.isFinite(c.depthScale) && c.depthScale > 0
+              ? c.depthScale
+              : sinA < 0
+                ? 1 + 0.1 * sinA
+                : 1 + 0.08 * sinA;
+          const flyScale = effScale * depthScale;
+          const dw = Math.round(32 * flyScale);
+          const dh = Math.round(32 * flyScale);
           ctx.translate(drawX, drawY);
           if (sheet && typeof ctx.drawImage === 'function') {
             ctx.save();
@@ -2671,7 +3442,8 @@
             ctx.restore();
           } else {
             ctx.fillStyle = isAttack ? '#38bdf8' : '#27272a';
-            ctx.fillRect(-5, -5, 10, 10);
+            const box = Math.max(8, Math.round(10 * depthScale));
+            ctx.fillRect(-Math.round(box / 2), -Math.round(box / 2), box, box);
           }
           ctx.restore();
           continue;
@@ -3147,22 +3919,98 @@
     }
 
     /**
-     * 层 1B：药丸专属地面水渍/焦油滩（#26 柠檬派对亮黄水渍、#39 强效泻药褐色打滑渍、#40 黑色粘稠焦油滩冒黑泡）。
+     * 层 1B：药丸专属地面水渍/焦油滩（#26 柠檬派对鲜柠檬黄、#39 泻药深褐、#40 哪里不对…墨黑冒黑泡）：
+     * 优先复用原版 Effect_016_BloodPool.png（BiggestBlood01..06）经离屏异色染色保留像素质感与边缘纹理，
+     * 并扩大摊开铺地面积；无血泊贴图时（无头单测）安全回退多瓣/椭圆兜底。
      */
-    _drawPillPuddles(puddles) {
+    _drawPillPuddles(puddles, assets = null) {
       if (!Array.isArray(puddles) || puddles.length === 0) return;
       const ctx = this.ctx;
       const now = Date.now();
+      const bloodPoolImg =
+        assets && isDrawableImage(assets.creepImage) && typeof ctx.drawImage === 'function'
+          ? assets.creepImage
+          : null;
+      const creepAnm2 = assets && assets.creepAnm2 ? assets.creepAnm2 : null;
+
       for (let i = 0; i < puddles.length; i += 1) {
         const p = puddles[i];
         if (!p || !p.active) continue;
         const alpha = Number.isFinite(p.alpha) ? Math.min(1, Math.max(0, p.alpha)) : 1;
         if (alpha <= 0.01) continue;
+        const tintSpec = PILL_PUDDLE_TINT_SPECS[p.kind] || PILL_PUDDLE_TINT_SPECS.lemon;
         const px = Math.round(p.x);
         const py = Math.round(p.y);
-        const rx = Math.max(14, Math.round(p.radius || 46));
-        const ry = Math.max(8, Math.round(rx * 0.48));
+        const horseBoost = p.isHorse ? 1.12 : 1.0;
+        const baseRadius = Math.max(20, Number.isFinite(p.radius) ? p.radius : 52);
+        const expandedRx = Math.round(baseRadius * tintSpec.spreadScale * horseBoost);
+        const expandedRy = Math.max(12, Math.round(expandedRx * 0.56));
+
         ctx.save();
+        ctx.imageSmoothingEnabled = false;
+        ctx.globalAlpha = alpha * 0.92;
+
+        if (bloodPoolImg) {
+          const variantIdx =
+            Number.isSafeInteger(p.variant) && p.variant >= 0
+              ? p.variant % BIGGEST_BLOOD_CROPS.length
+              : i % BIGGEST_BLOOD_CROPS.length;
+          const fallbackCrop = BIGGEST_BLOOD_CROPS[variantIdx] || tintSpec.defaultCrop;
+          let crop = fallbackCrop;
+          if (creepAnm2) {
+            const cf = findFirstFrame(creepAnm2, fallbackCrop.anim || tintSpec.defaultAnim, ((p.ageMs || 0) / 1000) * 30);
+            if (cf && cf.visible && cf.width > 0 && cf.height > 0) {
+              crop = { xCrop: cf.xCrop, yCrop: cf.yCrop, width: cf.width, height: cf.height };
+            }
+          }
+
+          const drawW = Math.max(96, Math.round(expandedRx * 2.15));
+          const drawH = Math.max(58, Math.round(expandedRy * 2.15));
+          const drawX = Math.round(px - drawW / 2);
+          const drawY = Math.round(py - drawH / 2);
+          const tintedTile = this._getTintedPuddleTile(bloodPoolImg, crop, tintSpec);
+
+          if (tintedTile) {
+            ctx.drawImage(tintedTile, 0, 0, crop.width, crop.height, drawX, drawY, drawW, drawH);
+          } else {
+            // 离屏像素染色不可用时的原版血泊图块滤镜染色兜底（仍保留原版边缘像素纹理）
+            if (typeof ctx.filter === 'string') {
+              ctx.filter =
+                p.kind === 'lemon'
+                  ? 'sepia(1) saturate(5) hue-rotate(16deg) brightness(1.45)'
+                  : p.kind === 'brown_slip'
+                    ? 'sepia(0.95) saturate(1.9) hue-rotate(-8deg) brightness(0.62)'
+                    : 'grayscale(1) brightness(0.18) contrast(1.4)';
+            }
+            ctx.drawImage(bloodPoolImg, crop.xCrop, crop.yCrop, crop.width, crop.height, drawX, drawY, drawW, drawH);
+            if (typeof ctx.filter === 'string') {
+              ctx.filter = 'none';
+            }
+          }
+
+          // #40 哪里不对…：在墨黑焦油滩表面叠加像素冒黑泡动效
+          if (p.kind === 'black_tar') {
+            for (let b = 0; b < 4; b += 1) {
+              const phase = (now * 0.0022 + b * 0.25) % 1;
+              const bx = px + Math.round(Math.cos(b * 1.9 + 0.5) * expandedRx * 0.5);
+              const by = py + Math.round(Math.sin(b * 2.3) * expandedRy * 0.35) - Math.round(phase * 15);
+              const br = Math.max(2, Math.round(4.5 * (1 - phase * 0.45)));
+              ctx.fillStyle = '#0f172a';
+              ctx.beginPath();
+              ctx.arc(bx, by, br, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.strokeStyle = '#64748b';
+              ctx.lineWidth = 1;
+              ctx.stroke();
+            }
+          }
+          ctx.restore();
+          continue;
+        }
+
+        // 无原版血泊素材兜底（供无头渲染单测保持清晰表现）
+        const rx = Math.max(14, Math.round(expandedRx));
+        const ry = Math.max(8, Math.round(rx * 0.48));
         ctx.globalAlpha = alpha * 0.86;
         if (p.kind === 'lemon') {
           ctx.fillStyle = '#facc15';
@@ -3190,9 +4038,8 @@
           ctx.strokeStyle = '#334155';
           ctx.lineWidth = 2;
           ctx.stroke();
-          // 冒黑泡动画
           for (let b = 0; b < 3; b += 1) {
-            const phase = ((now * 0.002 + b * 0.33) % 1);
+            const phase = (now * 0.002 + b * 0.33) % 1;
             const bx = px + Math.round(Math.cos(b * 2.1) * rx * 0.45);
             const by = py - Math.round(phase * 14);
             const br = Math.max(2, Math.round(4 * (1 - phase * 0.5)));
@@ -3210,21 +4057,19 @@
     }
 
     /**
-     * 层 4B-2：药丸专属面部/头顶像素贴纸与状态标识（呆滞鬼脸/呆毛/小灰乌云/声呐眼/???/脸红/斗鸡眼/Zzz）。
+     * 层 4B-2：药丸专属面部/头顶像素贴纸与状态标识（严格锚定 computePetVisualBounds 的 visualTopY 与 visualCenterY，
+     * 渲染层压在糖梅本体与前层伴随物之上，根治大坐腾空/起跳/变大/倒立穿模）。
      */
     _drawPetOverlayBadge(pet, assets = null) {
       if (!pet || pet.visible === false || !pet.tempOverlayBadge) return;
       const badge = pet.tempOverlayBadge;
       const ctx = this.ctx;
-      const baseScale = normalizeRenderScale(pet.scale);
-      const tempScaleMult =
-        Number.isFinite(pet.tempScaleMultiplier) && pet.tempScaleMultiplier > 0 ? pet.tempScaleMultiplier : 1;
+      const bounds = computePetVisualBounds(pet);
       const overlayScale = Number.isFinite(pet.tempOverlayScale) && pet.tempOverlayScale > 0 ? pet.tempOverlayScale : 1;
-      const scale = baseScale * tempScaleMult * overlayScale;
-      const extraLift = Number.isFinite(pet.extraLiftPx) && pet.extraLiftPx > 0 ? pet.extraLiftPx : 0;
-      const cx = Math.round(pet.x);
-      const cy = Math.round(pet.y - extraLift);
-      const headY = Math.round(cy - 24 * baseScale * tempScaleMult);
+      const scale = bounds.scale * overlayScale;
+      const cx = Math.round(bounds.visualCenterX);
+      const cy = Math.round(bounds.visualCenterY);
+      const headY = Math.round(bounds.visualTopY);
       const now = Date.now();
       const bmfont = assets && assets.bmfont && typeof assets.bmfont.drawText === 'function' ? assets.bmfont : null;
       const paperImg = assets && assets.uiPromptRebirthImage ? assets.uiPromptRebirthImage : null;
@@ -3481,6 +4326,76 @@
               f.height
             );
           }
+
+          // 身上跟随血迹贴层 & 受击红闪：复用离屏 canvas 以 source-atop 贴身裁切到糖梅不透明像素轮廓内（自然跟随位移/缩放/旋转/抖动，零悬空穿模）
+          const hurtStainAlpha =
+            Number.isFinite(pet.hurtStainAlpha) && pet.hurtStainAlpha > 0.01
+              ? Math.min(1, Math.max(0, pet.hurtStainAlpha))
+              : 0;
+          const hurtFlashAlpha =
+            Number.isFinite(pet.hurtFlashAlpha) && pet.hurtFlashAlpha > 0.01
+              ? Math.min(1, Math.max(0, pet.hurtFlashAlpha))
+              : 0;
+          const bloodstainsImg =
+            assets && isDrawableImage(assets.bloodstainsImage) ? assets.bloodstainsImage : null;
+          if (
+            (hurtStainAlpha > 0.01 && bloodstainsImg) ||
+            hurtFlashAlpha > 0.01
+          ) {
+            if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+              if (!this._hurtStainCanvas) {
+                this._hurtStainCanvas = document.createElement('canvas');
+              }
+              const cw = Math.max(1, Math.round(f.width));
+              const ch = Math.max(1, Math.round(f.height));
+              if (this._hurtStainCanvas.width !== cw) this._hurtStainCanvas.width = cw;
+              if (this._hurtStainCanvas.height !== ch) this._hurtStainCanvas.height = ch;
+              const sctx = this._hurtStainCanvas.getContext('2d');
+              if (sctx && typeof sctx.drawImage === 'function') {
+                sctx.save();
+                sctx.imageSmoothingEnabled = false;
+                sctx.globalCompositeOperation = 'source-over';
+                sctx.globalAlpha = 1;
+                sctx.clearRect(0, 0, cw, ch);
+                // 1. 先绘制糖梅当前帧轮廓作为 source-atop 裁剪蒙版
+                sctx.drawImage(petImage, f.xCrop, f.yCrop, f.width, f.height, 0, 0, cw, ch);
+                // 2. source-atop 仅在糖梅不透明像素上绘制跟随血迹与受击闪红
+                sctx.globalCompositeOperation = 'source-atop';
+                if (hurtStainAlpha > 0.01 && bloodstainsImg) {
+                  const bw = bloodstainsImg.naturalWidth || bloodstainsImg.width || 128;
+                  const bh = bloodstainsImg.naturalHeight || bloodstainsImg.height || 192;
+                  // effect_032_bloodstains.png 为 128×192（2×3 格 64×64 原版血迹图块）
+                  const tileSize = bw >= 64 && bh >= 64 ? 64 : Math.min(bw, bh);
+                  const cols = Math.max(1, Math.floor(bw / tileSize));
+                  const rows = Math.max(1, Math.floor(bh / tileSize));
+                  const tileW = Math.max(16, Math.floor(bw / cols));
+                  const tileH = Math.max(16, Math.floor(bh / rows));
+                  const variant = Number.isFinite(pet.hurtStainVariant) ? Math.abs(Math.floor(pet.hurtStainVariant)) : 0;
+                  const col = variant % cols;
+                  const row = Math.floor(variant / cols) % rows;
+                  sctx.globalAlpha = hurtStainAlpha * 0.88;
+                  sctx.drawImage(
+                    bloodstainsImg,
+                    col * tileW,
+                    row * tileH,
+                    tileW,
+                    tileH,
+                    Math.round(cw * 0.14),
+                    Math.round(ch * 0.18),
+                    Math.round(cw * 0.72),
+                    Math.round(ch * 0.68)
+                  );
+                }
+                if (hurtFlashAlpha > 0.01) {
+                  sctx.globalAlpha = hurtFlashAlpha * 0.44;
+                  sctx.fillStyle = '#ef4444';
+                  sctx.fillRect(0, 0, cw, ch);
+                }
+                sctx.restore();
+                ctx.drawImage(this._hurtStainCanvas, 0, 0, cw, ch, -f.xPivot, -f.yPivot, f.width, f.height);
+              }
+            }
+          }
           ctx.restore();
         }
       } else {
@@ -3545,9 +4460,318 @@
         ctx.restore();
         ctx.globalAlpha = prevAlpha;
       }
+    }
 
-      // 药丸专属头顶/面部贴纸与状态标识
-      this._drawPetOverlayBadge(pet, assets);
+    /**
+     * 阴影层：垂直传送光柱底端地面光晕（严格锚定 groundX / groundY，置于宠物本体之下避免穿模）。
+     */
+    _drawTeleportBeamGlows(beams, assets) {
+      if (!Array.isArray(beams) || beams.length === 0) return;
+      const ctx = this.ctx;
+      for (let i = 0; i < beams.length; i += 1) {
+        const b = beams[i];
+        if (!b || !Number.isFinite(b.groundX) || !Number.isFinite(b.groundY)) continue;
+        const p = Math.min(1, Math.max(0, (b.ageMs || 0) / Math.max(1, b.durationMs || 420)));
+        const fade = p < 0.2 ? p / 0.2 : Math.max(0, 1 - (p - 0.2) / 0.8);
+        if (fade <= 0.01) continue;
+        const theme = TELEPORT_BEAM_THEMES[b.theme] || TELEPORT_BEAM_THEMES.holy_white;
+        const baseGlowR = b.shortBeam ? TELEPORT_BEAM_METRICS.shortGlowRadiusPx : TELEPORT_BEAM_METRICS.fullGlowRadiusPx;
+        const rx = baseGlowR * (0.72 + 0.44 * Math.sin(p * Math.PI));
+        const ry = rx * 0.38;
+        ctx.save();
+        ctx.globalCompositeOperation = 'source-over';
+        // 外层深色/高饱和晕圈，确保浅色壁纸亦有强对比度
+        ctx.globalAlpha = fade * 0.52;
+        ctx.fillStyle = theme.halo || theme.glow;
+        ctx.beginPath();
+        if (typeof ctx.ellipse === 'function') {
+          ctx.ellipse(Math.round(b.groundX), Math.round(b.groundY), rx * 1.18, ry * 1.18, 0, 0, Math.PI * 2);
+        } else {
+          ctx.arc(Math.round(b.groundX), Math.round(b.groundY), rx * 1.18, 0, Math.PI * 2);
+        }
+        ctx.fill();
+        ctx.globalAlpha = fade * 0.84;
+        ctx.fillStyle = theme.main || theme.glow;
+        ctx.beginPath();
+        if (typeof ctx.ellipse === 'function') {
+          ctx.ellipse(Math.round(b.groundX), Math.round(b.groundY), rx, ry, 0, 0, Math.PI * 2);
+        } else {
+          ctx.arc(Math.round(b.groundX), Math.round(b.groundY), rx, 0, Math.PI * 2);
+        }
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    /**
+     * 紧邻 _drawPet 之后层：基于 crackthesky.png（8 帧天降光柱）+ effect_023_starflash.png（128×96 = 4×3 单帧 32×32）
+     * 绘制高饱和高对比度垂直「咻」传送光柱；采用离屏像素/source-atop 着色并以 source-over 高不透明度绘制，
+     * 避免被浅色壁纸或过强白光洗白，底端严格锚定 groundX / groundY。
+     */
+    _drawTeleportBeams(beams, viewport, assets) {
+      if (!Array.isArray(beams) || beams.length === 0) return;
+      const ctx = this.ctx;
+      const canDraw = typeof ctx.drawImage === 'function';
+      const beamImg = assets && isDrawableImage(assets.crackTheSkyImage) ? assets.crackTheSkyImage : null;
+      const starFlashImg = assets && isDrawableImage(assets.starFlashImage) ? assets.starFlashImage : null;
+      const vh = viewport && Number.isFinite(viewport.height) && viewport.height > 0 ? viewport.height : 720;
+
+      for (let i = 0; i < beams.length; i += 1) {
+        const b = beams[i];
+        if (!b || !Number.isFinite(b.groundX) || !Number.isFinite(b.groundY)) continue;
+        const duration = Math.max(120, b.durationMs || 420);
+        const p = Math.min(1, Math.max(0, (b.ageMs || 0) / duration));
+        const alpha = p < 0.16 ? p / 0.16 : p > 0.68 ? Math.max(0, 1 - (p - 0.68) / 0.32) : 1;
+        if (alpha <= 0.01) continue;
+
+        const theme = TELEPORT_BEAM_THEMES[b.theme] || TELEPORT_BEAM_THEMES.holy_white;
+        const gx = Math.round(b.groundX);
+        const gy = Math.round(b.groundY);
+        const beamH = b.shortBeam
+          ? Math.min(gy + 32, Math.max(180, Math.round(vh * 0.38)))
+          : Math.max(gy + 48, Math.round(vh * 0.85));
+        const widthPulse = p < 0.25 ? 0.62 + (p / 0.25) * 0.48 : Math.max(0.18, 1.1 - ((p - 0.25) / 0.75) * 0.92);
+
+        ctx.save();
+        ctx.imageSmoothingEnabled = false;
+        ctx.globalCompositeOperation = 'source-over';
+
+        if (canDraw && beamImg) {
+          const bw = beamImg.naturalWidth || beamImg.width || 256;
+          const bh = beamImg.naturalHeight || beamImg.height || 256;
+          // crackthesky.png 8 帧精灵表自适应切片（支持 8×1 横排或 4×2 网格）
+          const cols = bw >= bh * 3 ? 8 : 4;
+          const rows = cols === 8 ? 1 : 2;
+          const frameW = Math.max(1, Math.floor(bw / cols));
+          const frameH = Math.max(1, Math.floor(bh / rows));
+          const frameIdx = Math.min(7, Math.floor(p * 8));
+          const col = frameIdx % cols;
+          const row = Math.floor(frameIdx / cols) % rows;
+          const sx = col * frameW;
+          const sy = row * frameH;
+          const baseW = b.shortBeam ? TELEPORT_BEAM_METRICS.shortWidthPx : TELEPORT_BEAM_METRICS.fullWidthPx;
+          const drawW = Math.max(8, Math.round(baseW * widthPulse));
+          const drawH = beamH;
+          const drawX = Math.round(gx - drawW / 2);
+          const drawY = Math.round(gy - drawH);
+
+          // 1. 克制的深色/同色高饱和外光晕（保证浅色壁纸高对比轮廓）
+          const haloW = drawW + 10;
+          ctx.globalAlpha = alpha * (theme.isHolyWhite ? 0.44 : 0.38);
+          ctx.fillStyle = theme.halo || theme.outer;
+          ctx.fillRect(Math.round(gx - haloW / 2), drawY, haloW, drawH);
+
+          // 2. 离屏高饱和染色主体光柱（source-over 高不透明度，不洗白）
+          const tintedBeam = this._getTintedBeamTile(beamImg, sx, sy, frameW, frameH, theme);
+          ctx.globalAlpha = alpha * 0.96;
+          if (tintedBeam) {
+            ctx.drawImage(tintedBeam, 0, 0, frameW, frameH, drawX, drawY, drawW, drawH);
+          } else {
+            if (typeof ctx.filter === 'string' && theme.filter) {
+              ctx.filter = theme.filter;
+            }
+            ctx.drawImage(beamImg, sx, sy, frameW, frameH, drawX, drawY, drawW, drawH);
+            if (typeof ctx.filter === 'string') {
+              ctx.filter = 'none';
+            }
+          }
+
+          // 3. 极细同色核心高光（不压白主体色）
+          const thinCoreW = Math.max(2, Math.round(drawW * 0.16));
+          ctx.globalAlpha = alpha * (theme.isHolyWhite ? 0.55 : 0.34);
+          ctx.fillStyle = theme.core || theme.main;
+          ctx.fillRect(Math.round(gx - thinCoreW / 2), drawY, thinCoreW, drawH);
+        } else {
+          // 老用户未补全 crackthesky.png 时的三层高对比像素光柱回退
+          const baseOuterW = b.shortBeam
+            ? TELEPORT_BEAM_METRICS.fallbackShortWidthPx
+            : TELEPORT_BEAM_METRICS.fallbackFullWidthPx;
+          const outerW = Math.max(6, Math.round(baseOuterW * widthPulse));
+          const haloW = outerW + 8;
+          const innerW = Math.max(2, Math.round(outerW * 0.22));
+          ctx.globalAlpha = alpha * 0.44;
+          ctx.fillStyle = theme.halo || theme.outer;
+          ctx.fillRect(Math.round(gx - haloW / 2), Math.round(gy - beamH), haloW, beamH);
+          ctx.globalAlpha = alpha * 0.96;
+          ctx.fillStyle = theme.main || theme.outer;
+          ctx.fillRect(Math.round(gx - outerW / 2), Math.round(gy - beamH), outerW, beamH);
+          ctx.globalAlpha = alpha * 0.5;
+          ctx.fillStyle = theme.core || theme.main;
+          ctx.fillRect(Math.round(gx - innerW / 2), Math.round(gy - beamH), innerW, beamH);
+        }
+
+        // 底端星闪：effect_023_starflash.png（128×96 = 4×3 共 12 帧）按进度精确裁切单个 32×32 帧，并同步染成同主题高饱和色
+        if (canDraw && starFlashImg) {
+          const starCrop = computeStarFlashFrameCrop(starFlashImg, p);
+          const baseStar = b.shortBeam ? TELEPORT_BEAM_METRICS.shortStarScale : TELEPORT_BEAM_METRICS.fullStarScale;
+          const starScale = baseStar * (0.65 + 0.5 * Math.sin(p * Math.PI));
+          const dw = Math.max(8, Math.round(starCrop.sw * starScale));
+          const dh = Math.max(8, Math.round(starCrop.sh * starScale));
+          const starDrawX = Math.round(gx - dw / 2);
+          const starDrawY = Math.round(gy - dh * 0.65);
+
+          const tintedStar = this._getTintedBeamTile(
+            starFlashImg,
+            starCrop.sx,
+            starCrop.sy,
+            starCrop.sw,
+            starCrop.sh,
+            theme
+          );
+          ctx.globalAlpha = alpha * 0.96;
+          if (tintedStar) {
+            ctx.drawImage(tintedStar, 0, 0, starCrop.sw, starCrop.sh, starDrawX, starDrawY, dw, dh);
+          } else {
+            if (typeof ctx.filter === 'string') {
+              ctx.filter = theme.filter || 'none';
+            }
+            ctx.drawImage(
+              starFlashImg,
+              starCrop.sx,
+              starCrop.sy,
+              starCrop.sw,
+              starCrop.sh,
+              starDrawX,
+              starDrawY,
+              dw,
+              dh
+            );
+            if (typeof ctx.filter === 'string') {
+              ctx.filter = 'none';
+            }
+          }
+        }
+        ctx.restore();
+      }
+    }
+
+    /**
+     * 居中 Giantbook 演出层（#16/#71 恶魔双角羊头整图；#4 女皇与 #59 倒女皇拆为上下双层同位叠绘：
+     * 先居中绘上半区黑蓝边框底框，再将下半区白色像素字幕精确居中叠绘到底框内部）：
+     * 短暂缩放弹入 + 轻微屏幕压暗闪光 + 平滑淡出（~1100–1300ms），100% 鼠标穿透，缺图静默跳过。
+     */
+    _drawGiantbookOverlay(giantbook, viewport, workArea, assets) {
+      if (!giantbook || !giantbook.active || !giantbook.key) return;
+      const images = assets && assets.giantbookImages ? assets.giantbookImages : null;
+      const img = images ? images[giantbook.key] : null;
+      if (!isDrawableImage(img)) return;
+      const ctx = this.ctx;
+      if (typeof ctx.drawImage !== 'function') return;
+
+      const duration = Math.max(400, Number.isFinite(giantbook.durationMs) ? giantbook.durationMs : 1200);
+      const elapsed = Math.max(0, Number.isFinite(giantbook.elapsedMs) ? giantbook.elapsedMs : 0);
+      if (elapsed >= duration) return;
+      const p = Math.min(1, elapsed / duration);
+
+      // 弹入缩放曲线（0..0.18 快速放大弹入并微回弹 -> 0.18..0.72 稳态微扩张 -> 0.72..1.0 放大淡出）
+      let zoom = 1;
+      let alpha = 1;
+      let backdropAlpha = 0;
+      if (p < 0.18) {
+        const t = p / 0.18;
+        const easeOut = 1 - (1 - t) * (1 - t);
+        zoom = 0.55 + easeOut * 0.57;
+        alpha = Math.min(1, t * 1.4);
+        backdropAlpha = Math.sin(t * Math.PI * 0.5) * 0.24;
+      } else if (p < 0.26) {
+        const t = (p - 0.18) / 0.08;
+        zoom = 1.12 - t * 0.12;
+        alpha = 1;
+        backdropAlpha = 0.24 - t * 0.08;
+      } else if (p < 0.72) {
+        const t = (p - 0.26) / 0.46;
+        zoom = 1.0 + t * 0.04;
+        alpha = 1;
+        backdropAlpha = 0.16 * (1 - t * 0.4);
+      } else {
+        const t = (p - 0.72) / 0.28;
+        zoom = 1.04 + t * 0.1;
+        alpha = Math.max(0, 1 - t);
+        backdropAlpha = 0.1 * (1 - t);
+      }
+
+      const vw = viewport && Number.isFinite(viewport.width) && viewport.width > 0 ? viewport.width : 1280;
+      const vh = viewport && Number.isFinite(viewport.height) && viewport.height > 0 ? viewport.height : 720;
+      const cx =
+        workArea && Number.isFinite(workArea.x) && Number.isFinite(workArea.width) && workArea.width > 0
+          ? workArea.x + workArea.width / 2
+          : vw / 2;
+      const cy =
+        workArea && Number.isFinite(workArea.y) && Number.isFinite(workArea.height) && workArea.height > 0
+          ? workArea.y + workArea.height / 2
+          : vh / 2;
+
+      const natW = img.naturalWidth || img.width || 256;
+      const natH = img.naturalHeight || img.height || 256;
+      const baseScale = Math.min(1.75, Math.max(1.0, Math.min(vw, vh) / 480));
+      const effScale = baseScale * zoom;
+
+      ctx.save();
+      ctx.imageSmoothingEnabled = false;
+      if (backdropAlpha > 0.005) {
+        ctx.fillStyle = `rgba(10, 6, 16, ${backdropAlpha.toFixed(3)})`;
+        ctx.fillRect(0, 0, vw, vh);
+      }
+      ctx.globalAlpha = Math.min(1, Math.max(0, alpha));
+
+      if (GIANTBOOK_DUAL_LAYER_KEY_SET.has(giantbook.key)) {
+        const crops = this._getGiantbookDualLayerCrops(giantbook.key, img);
+        const frameCrop = crops && crops.frame ? crops.frame : { sx: 0, sy: 0, sw: natW, sh: Math.floor(natH / 2) };
+        const textCrop =
+          crops && crops.text
+            ? crops.text
+            : { sx: 0, sy: Math.floor(natH / 2), sw: natW, sh: natH - Math.floor(natH / 2) };
+
+        // 第一遍：居中绘制上半区黑蓝边框底框
+        const frameDrawW = Math.max(2, Math.round(frameCrop.sw * effScale));
+        const frameDrawH = Math.max(2, Math.round(frameCrop.sh * effScale));
+        ctx.drawImage(
+          img,
+          frameCrop.sx,
+          frameCrop.sy,
+          frameCrop.sw,
+          frameCrop.sh,
+          Math.round(cx - frameDrawW / 2),
+          Math.round(cy - frameDrawH / 2),
+          frameDrawW,
+          frameDrawH
+        );
+
+        // 第二遍：将下半区白色像素字幕精确居中叠绘到黑蓝底框内部（保持清晰像素采样，绝不越出底框）
+        const maxTextW = Math.max(2, frameDrawW * 0.92);
+        const maxTextH = Math.max(2, frameDrawH * 0.86);
+        const rawTextW = textCrop.sw * effScale;
+        const rawTextH = textCrop.sh * effScale;
+        const fitRatio = Math.min(1, maxTextW / Math.max(1, rawTextW), maxTextH / Math.max(1, rawTextH));
+        const textDrawW = Math.max(2, Math.round(rawTextW * fitRatio));
+        const textDrawH = Math.max(2, Math.round(rawTextH * fitRatio));
+        ctx.drawImage(
+          img,
+          textCrop.sx,
+          textCrop.sy,
+          textCrop.sw,
+          textCrop.sh,
+          Math.round(cx - textDrawW / 2),
+          Math.round(cy - textDrawH / 2),
+          textDrawW,
+          textDrawH
+        );
+      } else {
+        const drawW = Math.round(natW * effScale);
+        const drawH = Math.round(natH * effScale);
+        ctx.drawImage(
+          img,
+          0,
+          0,
+          natW,
+          natH,
+          Math.round(cx - drawW / 2),
+          Math.round(cy - drawH / 2),
+          drawW,
+          drawH
+        );
+      }
+      ctx.restore();
     }
 
     /**
@@ -3811,20 +5035,11 @@
 
       if (hasItemIcon) {
         const layout = computeItemUnlockBannerLayout(reminderHint, bmfont);
-        const rect = computeReminderHintRect(pet, layout.boxW, layout.boxH, viewport, workArea);
-        const minY = workArea && Number.isFinite(workArea.y) ? workArea.y + 8 : 8;
-        const maxY =
-          workArea && Number.isFinite(workArea.y) && Number.isFinite(workArea.height)
-            ? workArea.y + workArea.height - layout.boxH - 8
-            : (viewport && Number.isFinite(viewport.height) ? viewport.height : 720) - layout.boxH - 8;
+        const rect = computeReminderHintRect(pet, layout.boxW, layout.boxH, viewport, workArea, {
+          extraLiftY,
+        });
         const x = rect.x;
-        let y = Math.round(rect.y - extraLiftY);
-        // 若糖梅在屏幕最顶边导致向上抬升触顶，与主翻牌横幅错开至其正下方，杜绝重叠
-        if (extraLiftY > 0 && y < minY) {
-          y = Math.min(maxY, Math.round(rect.y + 52 + 6));
-        } else {
-          y = Math.max(minY, y);
-        }
+        const y = rect.y;
         const iconMeta = reminderHint.itemIcon;
         const atlasImg = assets && isDrawableImage(assets.itemsAtlasImage) ? assets.itemsAtlasImage : null;
         const canDrawAtlas = Boolean(
@@ -3838,12 +5053,12 @@
             iconMeta.height > 0
         );
 
-        const drawPart = (str, tx, ty, seed) => {
+        const drawPart = (str, tx, ty, seed, color = INK_PRIMARY) => {
           if (!str) return;
           if (bmfont) {
             bmfont.drawText(ctx, str, tx, ty, {
               scale: layout.textScale,
-              color: INK_PRIMARY,
+              color,
               align: 'left',
               jitter: 'handwritten',
               seed,
@@ -3851,7 +5066,7 @@
             return;
           }
           ctx.font = '700 13px "IsaacPixelCJK", "Microsoft YaHei UI", sans-serif';
-          ctx.fillStyle = INK_PRIMARY;
+          ctx.fillStyle = color;
           ctx.textAlign = 'left';
           ctx.textBaseline = 'top';
           ctx.fillText(str, Math.round(tx), Math.round(ty) + 1);
@@ -3875,19 +5090,28 @@
 
           if (extraLiftY <= 0) {
             const tipX = Math.round(x + layout.boxW / 2);
-            ctx.fillStyle = INK_PRIMARY;
-            ctx.fillRect(tipX - 3, y + layout.boxH, 6, 2);
-            ctx.fillRect(tipX - 1, y + layout.boxH + 2, 2, 2);
-            ctx.fillStyle = '#e8dccb';
-            ctx.fillRect(tipX - 2, y + layout.boxH - 1, 4, 2);
+            if (rect.placement === 'bottom') {
+              ctx.fillStyle = INK_PRIMARY;
+              ctx.fillRect(tipX - 3, y - 2, 6, 2);
+              ctx.fillRect(tipX - 1, y - 4, 2, 2);
+              ctx.fillStyle = '#e8dccb';
+              ctx.fillRect(tipX - 2, y - 1, 4, 2);
+            } else {
+              ctx.fillStyle = INK_PRIMARY;
+              ctx.fillRect(tipX - 3, y + layout.boxH, 6, 2);
+              ctx.fillRect(tipX - 1, y + layout.boxH + 2, 2, 2);
+              ctx.fillStyle = '#e8dccb';
+              ctx.fillRect(tipX - 2, y + layout.boxH - 1, 4, 2);
+            }
           }
 
           let cursorX = Math.round(x + (layout.boxW - layout.contentW) / 2);
           const itemId = Number.isSafeInteger(Number(iconMeta.id)) ? Number(iconMeta.id) : 0;
 
-          // 1. 前缀 "+"
+          // 1. 前缀 "+" 或 "-"（移除道具用暗红突出）
           const prefixY = Math.round(y + (layout.boxH - layout.prefixH) / 2);
-          drawPart(layout.prefixStr, cursorX, prefixY, `item-bn-p:${itemId}`);
+          const prefixColor = layout.prefixStr === '-' ? '#991b1b' : INK_PRIMARY;
+          drawPart(layout.prefixStr, cursorX, prefixY, `item-bn-p:${itemId}`, prefixColor);
           cursorX += layout.prefixW + layout.gapPrefixIcon;
 
           // 2. 道具图标（优先 items_atlas.png 锐利裁切，缺图时像素金星徽章兜底）
@@ -3958,13 +5182,21 @@
         ctx.lineWidth = 2;
         ctx.strokeRect(x + 1, y + 1, boxW - 2, boxH - 2);
 
-        // 底部小尖角像素指向糖梅宝宝
+        // 小尖角像素指向糖梅宝宝（顶部展示时向下指，翻转至底部展示时向上指）
         const tipX = Math.round(x + boxW / 2);
-        ctx.fillStyle = INK_PRIMARY;
-        ctx.fillRect(tipX - 3, y + boxH, 6, 2);
-        ctx.fillRect(tipX - 1, y + boxH + 2, 2, 2);
-        ctx.fillStyle = '#e8dccb';
-        ctx.fillRect(tipX - 2, y + boxH - 1, 4, 2);
+        if (rect.placement === 'bottom') {
+          ctx.fillStyle = INK_PRIMARY;
+          ctx.fillRect(tipX - 3, y - 2, 6, 2);
+          ctx.fillRect(tipX - 1, y - 4, 2, 2);
+          ctx.fillStyle = '#e8dccb';
+          ctx.fillRect(tipX - 2, y - 1, 4, 2);
+        } else {
+          ctx.fillStyle = INK_PRIMARY;
+          ctx.fillRect(tipX - 3, y + boxH, 6, 2);
+          ctx.fillRect(tipX - 1, y + boxH + 2, 2, 2);
+          ctx.fillStyle = '#e8dccb';
+          ctx.fillRect(tipX - 2, y + boxH - 1, 4, 2);
+        }
 
         const textY = Math.round(y + 6);
         if (bmfont) {
@@ -3998,12 +5230,12 @@
       const petScale = frame.pet && Number.isFinite(frame.pet.scale) ? frame.pet.scale : 2;
       const assets = frame.assets && typeof frame.assets === 'object' ? frame.assets : null;
 
-      // 1. 地面红血泊、药丸水渍/焦油滩与爆炸焦痕（最底）
+      // 1. 地面红血泊、药丸水渍/焦油滩（异色 Effect_016_BloodPool.png）与爆炸焦痕（最底）
       if (frame.fx && frame.fx.stains) {
         this._drawWaterStains(frame.fx.stains, petScale, assets);
       }
       if (frame.fx && frame.fx.pillPuddles) {
-        this._drawPillPuddles(frame.fx.pillPuddles);
+        this._drawPillPuddles(frame.fx.pillPuddles, assets);
       }
       if (frame.fx && frame.fx.bombCraters) {
         this._drawBombCraters(frame.fx.bombCraters, assets);
@@ -4015,6 +5247,9 @@
       }
       if (frame.pet) {
         this._drawPetShadow(frame.pet, assets);
+      }
+      if (frame.fx && frame.fx.teleportBeams) {
+        this._drawTeleportBeamGlows(frame.fx.teleportBeams, assets);
       }
       if (frame.fx && frame.fx.cardShockwaves) {
         this._drawCardShockwaves(frame.fx.cardShockwaves, petScale);
@@ -4037,7 +5272,7 @@
         Boolean(debugHud && typeof debugHud.isVisible === 'function' && debugHud.isVisible()) ||
         Boolean(frame.debugHudVisible);
 
-      // 4. 实体交互层（桌面硬币 → 硬币瞬态星芒特效 → 桌面塔罗牌 → 红笑脸炸弹 → 溜溜笛 → 糖梅宝宝 .anm2 本体 → 卡牌粒子与爆炸烟雾 → 头顶翻牌展示条 / 轻提醒提示 → 双击纯穿透小羊皮纸）
+      // 4. 实体交互层：拾取物 → 后层伴随物(back) → 红笑脸炸弹 → 溜溜笛 → 糖梅本体 → 前层伴随物(front) → 头顶徽章与面部贴纸 → 传送光柱/粒子/横幅
       if (frame.coins && Array.isArray(frame.coins)) {
         this._drawCoins(frame.coins, assets);
       }
@@ -4054,7 +5289,7 @@
         this._drawSpecialDrops(frame.specialDrops, assets);
       }
       if (frame.companions && Array.isArray(frame.companions)) {
-        this._drawCompanions(frame.companions, assets);
+        this._drawCompanions(frame.companions, assets, { layer: 'back', pet: frame.pet });
       }
       if (frame.fx && frame.fx.bombs) {
         this._drawBombs(frame.fx.bombs, assets);
@@ -4064,6 +5299,15 @@
       }
       if (frame.pet) {
         this._drawPet(frame.pet, assets, { debugHudVisible });
+      }
+      if (frame.companions && Array.isArray(frame.companions)) {
+        this._drawCompanions(frame.companions, assets, { layer: 'front', pet: frame.pet });
+      }
+      if (frame.pet) {
+        this._drawPetOverlayBadge(frame.pet, assets);
+      }
+      if (frame.fx && frame.fx.teleportBeams) {
+        this._drawTeleportBeams(frame.fx.teleportBeams, frame.viewport, assets);
       }
       if (frame.fx && frame.fx.cardParticles) {
         this._drawCardParticles(frame.fx.cardParticles);
@@ -4094,6 +5338,9 @@
       if (frame.parchment && frame.parchment.visible) {
         this._drawAgentParchment(frame.parchment, frame.pet, frame.viewport, frame.workArea, assets);
       }
+      if (frame.fx && frame.fx.giantbook && frame.fx.giantbook.active) {
+        this._drawGiantbookOverlay(frame.fx.giantbook, frame.viewport, frame.workArea, assets);
+      }
 
       // 5. F9 调试 HUD（最顶）
       if (
@@ -4121,6 +5368,13 @@
     BLUE_SPIDER_RENDER_SCALE,
     ISAAC_GAME_FONT_STACK,
     PET_TEMP_FILTER_MAP,
+    computePetVisualBounds,
+    computeOverlayBadgeTopClearance,
+    resolveCompanionRenderLayer,
+    resolveGiantbookDualLayerCrops,
+    bakeTintedBloodPoolTile,
+    bakeTintedBeamTile,
+    computeStarFlashFrameCrop,
     computeOverlayBadgeParchmentLayout,
     computeParchmentRect,
     computeReminderHintRect,
@@ -4130,5 +5384,11 @@
     computePillRenderMetrics,
     computeSpecialDropRenderMetrics,
     computeItemUnlockBannerLayout,
+    TELEPORT_BEAM_THEMES,
+    TELEPORT_BEAM_METRICS,
+    GIANTBOOK_DUAL_LAYER_KEYS,
+    GIANTBOOK_DUAL_LAYER_DEFAULT_CROPS,
+    PILL_PUDDLE_TINT_SPECS,
+    BIGGEST_BLOOD_CROPS,
   };
 });

@@ -263,10 +263,10 @@ function makeKeyPickupAnm2Xml() {
 }
 
 test('Batch5A-1: 两段式原版死亡音效（defeat_splat + defeat 双变体轮播 + RIFF校验 + 68核心回退）与 @0/@51 精确时间轴', async () => {
-  // 1. 清单数量与精确源路径校验（Batch 6A：68 核心 + 77 扩展 = 145 总活跃）
+  // 1. 清单数量与精确源路径校验（v1.0.3 Batch 2B：68 核心 + 95 扩展 = 163 总活跃）
   assert.equal(manifest.CORE_REQUIRED_FILES.length, 68);
-  assert.equal(manifest.V102_EXTENDED_FILES.length, 77);
-  assert.equal(manifest.ALL_ACTIVE_FILES.length, 145);
+  assert.equal(manifest.V102_EXTENDED_FILES.length, 95);
+  assert.equal(manifest.ALL_ACTIVE_FILES.length, 163);
 
   const bySlot = new Map(manifest.V102_SFX_ASSET_MAPPINGS.map((m) => [m.slot, m]));
   assert.deepEqual(bySlot.get('defeat_splat').sources, ['resources/sfx/death burst small.wav']);

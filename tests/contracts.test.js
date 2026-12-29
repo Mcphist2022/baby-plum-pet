@@ -128,9 +128,9 @@ test('data/skills.json 初始参数完整：180 硬上限、水迹 3 秒、三�
   assert.equal(bounce.stop_on_single_click, true);
   assert.ok(bounce.spray_count > 0 && bounce.spray_speed_px_s > 0 && bounce.spray_cone_deg > 0);
 
-  const { DEFAULT_IDLE_ACTIONS_CONFIG, MICRO_EXPRESSION_IDS } = require('../src/pet/state_machine.js');
+  const { DEFAULT_IDLE_ACTIONS_CONFIG, IDLE_ACTION_POOL_IDS } = require('../src/pet/state_machine.js');
   assert.ok(skills.idle_actions && typeof skills.idle_actions === 'object', 'idle_actions config missing');
-  assert.deepEqual(skills.idle_actions.pool, [...MICRO_EXPRESSION_IDS]);
+  assert.deepEqual(skills.idle_actions.pool, [...IDLE_ACTION_POOL_IDS]);
   assert.equal(skills.idle_actions.wait_min_ms, 270000);
   assert.equal(skills.idle_actions.wait_max_ms, 330000);
   assert.equal(skills.idle_actions.wait_min_ms, DEFAULT_IDLE_ACTIONS_CONFIG.wait_min_ms);

@@ -682,10 +682,10 @@ test('Batch7B-5: 7 连击彩蛋计数、数字框/无<select> 控件解析、红
   assert.match(panelSrc, /if\s*\(debugIntervalBtn\)\s*\{[\s\S]*?playUiSfx\('beep'\);/);
   assert.match(panelSrc, /if\s*\(debugPillHorseBtn\)\s*\{[\s\S]*?playUiSfx\('beep'\);/);
 
-  // 6. 零新增资产红线：isaac_asset_manifest.js 严格保持 68 核心 + 77 扩展 = 145 项不变
+  // 6. 资产清单精确校验（v1.0.3 Batch 2B：68 核心 + 95 扩展 = 163 项）
   assert.equal(manifest.CORE_REQUIRED_FILES.length, 68);
-  assert.equal(manifest.V102_EXTENDED_FILES.length, 77);
-  assert.equal(manifest.ALL_ACTIVE_FILES.length, 145);
+  assert.equal(manifest.V102_EXTENDED_FILES.length, 95);
+  assert.equal(manifest.ALL_ACTIVE_FILES.length, 163);
 });
 
 test('Batch7B-6: isPackaged=true 正式包模式下 19876 HTTP 严格 0 监听/403，而纯 IPC 调试台通道正常工作', async () => {

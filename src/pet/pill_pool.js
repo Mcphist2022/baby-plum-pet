@@ -16,15 +16,21 @@
   'use strict';
   if (typeof module === 'object' && module.exports) {
     const pillEffectsMod = require('../core/pill_effects.js');
-    module.exports = factory(pillEffectsMod);
+    let v102Drops = null;
+    try {
+      v102Drops = require('../core/v102_drops.js');
+    } catch (_err) {
+      v102Drops = null;
+    }
+    module.exports = factory(pillEffectsMod, v102Drops);
   } else {
     root.BabyPlum = root.BabyPlum || {};
-    const api = factory(root.BabyPlum.pillEffects || null);
+    const api = factory(root.BabyPlum.pillEffects || null, root.BabyPlum.v102Drops || null);
     root.BabyPlum.PillPool = api.PillPool;
     root.BabyPlum.PILL_POOL_DEFAULTS = api.PILL_POOL_DEFAULTS;
     root.BabyPlum.resolvePillAppearanceMeta = api.resolvePillAppearanceMeta;
   }
-})(typeof globalThis !== 'undefined' ? globalThis : this, function (pillEffectsDep) {
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (pillEffectsDep, v102Drops) {
   'use strict';
 
   const MAX_STEP_DT_MS = 50;
@@ -378,12 +384,44 @@
 
       const meta = resolvePillAppearanceMeta(chosenColorId, spec.catalog || null, spec.pillColor || null);
 
-      const angle = this._rand01() * Math.PI * 2;
-      const dist = PILL_SCATTER_MIN_PX + this._rand01() * (PILL_SCATTER_MAX_PX - PILL_SCATTER_MIN_PX);
-      const rawTargetX = Number.isFinite(spec.targetX) ? spec.targetX : spec.originX + Math.cos(angle) * dist;
-      const rawTargetY = Number.isFinite(spec.targetY) ? spec.targetY : spec.originY + Math.sin(angle) * dist * 0.72;
-      const clampedTarget = clampToWorkArea(rawTargetX, rawTargetY, spec.workArea, spec.viewport, PILL_WORK_AREA_MARGIN_PX);
+      const pillDropRadius = meta.isHorse ? HORSE_PILL_HIT_RADIUS_PX : PILL_HIT_RADIUS_PX;
       const clampedStart = clampToWorkArea(spec.originX, spec.originY, spec.workArea, spec.viewport, PILL_WORK_AREA_MARGIN_PX);
+      let clampedTarget;
+      const useSideClear =
+        !spec.skipSideClearance &&
+        v102Drops &&
+        typeof v102Drops.computeSideClearLanding === 'function' &&
+        (!Number.isFinite(spec.targetX) || spec.enforceSideClearance === true);
+      if (useSideClear) {
+        const landing = v102Drops.computeSideClearLanding({
+          petX: Number.isFinite(spec.petX) ? spec.petX : spec.originX,
+          petY: Number.isFinite(spec.petY) ? spec.petY : spec.originY,
+          originX: spec.originX,
+          originY: spec.originY,
+          rawTargetX: Number.isFinite(spec.targetX) ? spec.targetX : undefined,
+          rawTargetY: Number.isFinite(spec.targetY) ? spec.targetY : undefined,
+          petHitRadius: spec.petHitRadius,
+          petTempScale: spec.petTempScale,
+          petClearHalfW: spec.petClearHalfW,
+          dropRadius: pillDropRadius,
+          margin: PILL_WORK_AREA_MARGIN_PX,
+          extraScatterX: PILL_SCATTER_MAX_PX - PILL_SCATTER_MIN_PX,
+          ySpread: 56,
+          fanIndex: spec.fanIndex,
+          fanTotal: spec.fanTotal,
+          preferredSide: spec.preferredSide,
+          workArea: spec.workArea,
+          viewport: spec.viewport,
+          random: () => this._rand01(),
+        });
+        clampedTarget = { x: landing.x, y: landing.y };
+      } else {
+        const angle = this._rand01() * Math.PI * 2;
+        const dist = PILL_SCATTER_MIN_PX + this._rand01() * (PILL_SCATTER_MAX_PX - PILL_SCATTER_MIN_PX);
+        const rawTargetX = Number.isFinite(spec.targetX) ? spec.targetX : spec.originX + Math.cos(angle) * dist;
+        const rawTargetY = Number.isFinite(spec.targetY) ? spec.targetY : spec.originY + Math.sin(angle) * dist * 0.72;
+        clampedTarget = clampToWorkArea(rawTargetX, rawTargetY, spec.workArea, spec.viewport, PILL_WORK_AREA_MARGIN_PX);
+      }
 
       let fixedEffectId = null;
       const excludeEffectIds =

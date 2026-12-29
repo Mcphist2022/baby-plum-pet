@@ -270,10 +270,10 @@ test('Batch7C-3: 原版羊皮纸覆盖层结构、三段结构文案、设置复
 });
 
 test('Batch7C-4: 红线复核（manifest 145 项锁定、19876 正式包双保险零监听、调试台拖拽修复完好）', () => {
-  // 1. src/core/isaac_asset_manifest.js 严格 68 + 77 = 145 项零改动
+  // 1. src/core/isaac_asset_manifest.js 严格 68 + 95 = 163 项（v1.0.3 Batch 2B）
   assert.equal(manifest.CORE_REQUIRED_FILES.length, 68);
-  assert.equal(manifest.V102_EXTENDED_FILES.length, 77);
-  assert.equal(manifest.ALL_ACTIVE_FILES.length, 145);
+  assert.equal(manifest.V102_EXTENDED_FILES.length, 95);
+  assert.equal(manifest.ALL_ACTIVE_FILES.length, 163);
 
   // 2. 127.0.0.1:19876 正式包零监听双保险完好
   const packagedOpts = {

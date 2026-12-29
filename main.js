@@ -160,6 +160,7 @@ const CHANNELS = Object.freeze({
   POCKET_COLLECT_CARD: 'baby-plum:pocket-collect-card',
   POCKET_COLLECT_PILL: 'baby-plum:pocket-collect-pill',
   POCKET_UNLOCK_RANDOM_ITEM: 'baby-plum:pocket-unlock-random-item',
+  POCKET_REMOVE_RANDOM_ITEMS: 'baby-plum:pocket-remove-random-items',
   DEV_TRIGGER: 'baby-plum:dev-trigger',
   DEV_TRIGGER_RESULT: 'baby-plum:dev-trigger-result',
   DEBUG_CONSOLE_INVOKE: 'debug-console:invoke',
@@ -295,6 +296,19 @@ const V102_SFX_SLOTS = Object.freeze([
   'pill_battery_charge',
   'pill_powerup_spewer',
   'pill_powerup_spewer_amp',
+  'baby_hurt_1',
+  'baby_hurt_2',
+  'meat_impact',
+  'blood_bank_touched',
+  'card_superholy',
+  'card_choir',
+  'card_death_mix',
+  'black_heart_burst',
+  'mom_evil_laugh',
+  'red_lightning_burst',
+  'rock_crumble',
+  'bone_snap',
+  'eden_glitch',
 ]);
 
 const agentQuotaService = new AgentQuotaService();
@@ -659,6 +673,11 @@ function loadAssetBundleOnce() {
       uiCardfronts: rawImageUrlIfExists('v102/pocket/ui_cardfronts.png'),
       uiCardspills: rawImageUrlIfExists('v102/pocket/ui_cardspills.png'),
       starFlash: rawImageUrlIfExists('v102/pocket/effect_023_starflash.png'),
+      giantbookBookOfBeast: rawImageUrlIfExists('v103/giantbook/giantbook_006_bookofbeast.png'),
+      giantbookWhatANight: rawImageUrlIfExists('v103/giantbook/giantbook_003_whatanight.png'),
+      giantbookMorningSun: rawImageUrlIfExists('v103/giantbook/giantbook_001x_morningsun.png'),
+      effectBloodstains: rawImageUrlIfExists('v103/effects/effect_032_bloodstains.png'),
+      effectCrackTheSky: rawImageUrlIfExists('v103/effects/crackthesky.png'),
       pillPickup: rawImageUrlIfExists('v102/pocket/pickup_007_pill.png'),
       pickupHeart: rawImageUrlIfExists('v102/pickups/pickup_001_heart.png'),
       pickupKey: rawImageUrlIfExists('v102/pickups/pickup_003_key.png'),
@@ -1744,6 +1763,29 @@ function handleEconomyEarnInMain(payload) {
     return;
   }
 
+  if (payload.source === 'hermit_burst') {
+    const count = Number.isSafeInteger(payload.count) && payload.count > 0 ? Math.min(30, payload.count) : 0;
+    if (count > 0) {
+      const normalizedCfg = economyCore.normalizeEconomyConfig(ecoCfg);
+      const res = economyCore.addCoins(cfg.economy, count, {
+        xpGain: Math.min(30, count) * normalizedCfg.pickup_xp,
+        moodGain: Math.min(10, Math.ceil(count / 3)),
+        nowMs,
+        config: ecoCfg,
+      });
+      if (res.ok) {
+        persistEconomyLedger(res.economy);
+        broadcastEconomyAndPanel({
+          ok: true,
+          reason: 'hermit_burst',
+          kind: 'penny',
+          deltaCoins: res.added,
+        });
+      }
+    }
+    return;
+  }
+
   if (payload.source === 'flush') {
     const coinValues = getCoinValuesConfig();
     const pennyCount = Number.isSafeInteger(payload.penny) && payload.penny > 0 ? Math.min(24, payload.penny) : 0;
@@ -2209,6 +2251,88 @@ function handleUnlockRandomItemInMain(deps = null) {
     deepPocketsUnlocked: Boolean(res.deepPocketsUnlocked),
     collectedCount: res.collectedCount,
     totalCount: res.totalCount,
+    economy: economyCore.buildEconomyView(saved.economy, nowMs, ecoCfg),
+    basement: basementCore.buildBasementView(saved.basement, catalog, { nowMs }),
+  };
+}
+
+/**
+ * 逆位 IX - 隐者？专属 IPC：随机移除 1–2 件已收集道具（始终保护 #416 深口袋），
+ * 经 persistEconomyAndBasement + broadcastEconomyAndPanel 同步桌面泪弹模组与面板图鉴灰显。
+ */
+function handleRemoveRandomItemsInMain(payload = null, deps = null) {
+  const opts = deps && typeof deps === 'object' ? deps : {};
+  const p = payload && typeof payload === 'object' ? payload : {};
+  const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+  const ecoCfg = getEconomyConfig();
+  const cfg = opts.config ? sanitizeBusinessConfig(opts.config) : latestConfigCache || loadUserConfig();
+  const catalog = opts.catalog || loadItemCatalogOnce();
+
+  const minCount =
+    Number.isSafeInteger(Number(p.minCount)) && Number(p.minCount) >= 1 && Number(p.minCount) <= 2
+      ? Number(p.minCount)
+      : 1;
+  const maxCount =
+    Number.isSafeInteger(Number(p.maxCount)) && Number(p.maxCount) >= minCount && Number(p.maxCount) <= 2
+      ? Number(p.maxCount)
+      : Math.max(minCount, 2);
+  const excludeIds = Array.isArray(p.excludeIds)
+    ? Array.from(new Set([...p.excludeIds.map(Number).filter((n) => Number.isSafeInteger(n) && n > 0), basementCore.DEEP_POCKETS_ITEM_ID]))
+    : [basementCore.DEEP_POCKETS_ITEM_ID];
+
+  const res = basementCore.removeRandomCollectedItems(cfg.basement, {
+    minCount,
+    maxCount,
+    excludeIds,
+    catalog,
+    rng: opts.rng,
+  });
+
+  const atlasUrl = rawImageUrlIfExists('items/items_atlas.png');
+  const itemsOut = (res.removedItems || []).map((it) =>
+    Object.assign({}, it, {
+      iconPath: it.iconPath || atlasUrl || null,
+    })
+  );
+
+  if (res.removedCount === 0) {
+    return {
+      ok: true,
+      removedCount: 0,
+      removedIds: [],
+      removedItems: [],
+      remainingCount: res.remainingCount,
+      economy: economyCore.buildEconomyView(cfg.economy, nowMs, ecoCfg),
+      basement: basementCore.buildBasementView(res.basement, catalog, { nowMs }),
+    };
+  }
+
+  if (opts.dryRun) {
+    return {
+      ok: true,
+      removedCount: res.removedCount,
+      removedIds: res.removedIds.slice(),
+      removedItems: itemsOut,
+      remainingCount: res.remainingCount,
+      economy: economyCore.buildEconomyView(cfg.economy, nowMs, ecoCfg),
+      basement: basementCore.buildBasementView(res.basement, catalog, { nowMs }),
+    };
+  }
+
+  const saved = persistEconomyAndBasement(cfg.economy, res.basement);
+  broadcastEconomyAndPanel({
+    ok: true,
+    reason: 'pocket_remove_random_items',
+    removedIds: res.removedIds.slice(),
+    skipCareNotice: true,
+  });
+
+  return {
+    ok: true,
+    removedCount: res.removedCount,
+    removedIds: res.removedIds.slice(),
+    removedItems: itemsOut,
+    remainingCount: res.remainingCount,
     economy: economyCore.buildEconomyView(saved.economy, nowMs, ecoCfg),
     basement: basementCore.buildBasementView(saved.basement, catalog, { nowMs }),
   };
@@ -8478,6 +8602,9 @@ function registerIpcHandlers() {
   ipcMain.handle(CHANNELS.POCKET_UNLOCK_RANDOM_ITEM, () =>
     handleUnlockRandomItemInMain()
   );
+  ipcMain.handle(CHANNELS.POCKET_REMOVE_RANDOM_ITEMS, (_event, payload) =>
+    handleRemoveRandomItemsInMain(payload)
+  );
   ipcMain.handle(CHANNELS.BASEMENT_GRANT_KEY, (_event, payload) =>
     handleGrantBasementKeyInMain(payload)
   );
@@ -9289,6 +9416,7 @@ module.exports = {
   handleCollectPocketCardInMain,
   handleCollectPocketPillInMain,
   handleUnlockRandomItemInMain,
+  handleRemoveRandomItemsInMain,
   handleGrantBasementKeyInMain,
   handleSpendBasementKeyInMain,
   handleCareFeedDropInMain,

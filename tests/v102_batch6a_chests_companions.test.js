@@ -117,13 +117,13 @@ function httpGetJson(url) {
   });
 }
 
-test('Batch6A-1: 原版箱子与药丸资产清单核验（68 核心 + 77 扩展 = 145，含 10 伴随物贴图/骨架 + 3 箱子 + 9 音效，严禁 Rep+ 912）', () => {
+test('Batch6A-1: 原版箱子与药丸资产清单核验（68 核心 + 95 扩展 = 163，含 Batch 2B 18 项，严禁 Rep+ 912）', () => {
   assert.equal(manifest.CORE_REQUIRED_FILES.length, 68);
-  assert.equal(manifest.V102_DIRECT_ASSET_MAPPINGS.length, 41);
-  assert.equal(manifest.V102_SFX_ASSET_MAPPINGS.length, 35);
+  assert.equal(manifest.V102_DIRECT_ASSET_MAPPINGS.length, 46);
+  assert.equal(manifest.V102_SFX_ASSET_MAPPINGS.length, 48);
   assert.equal(manifest.V102_REBUILT_ASSET_TARGETS.length, 1);
-  assert.equal(manifest.V102_EXTENDED_FILES.length, 77);
-  assert.equal(manifest.ALL_ACTIVE_FILES.length, 145);
+  assert.equal(manifest.V102_EXTENDED_FILES.length, 95);
+  assert.equal(manifest.ALL_ACTIVE_FILES.length, 163);
 
   const directByTarget = new Map(manifest.V102_DIRECT_ASSET_MAPPINGS.map((m) => [m.targetRel, m]));
   assert.deepEqual(directByTarget.get('v102/chests/005.050_chest.anm2').sources, ['resources/gfx/005.050_chest.anm2']);

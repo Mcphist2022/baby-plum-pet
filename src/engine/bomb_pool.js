@@ -393,10 +393,10 @@
       let hitPet = false;
       const petPos = context && context.petPos;
       const petInteractive = !context || context.petInteractive !== false;
+      const petScale =
+        context && Number.isFinite(context.petScale) && context.petScale > 0 ? context.petScale : 2;
+      const blastRadius = this._blastBaseRadiusPx * petScale;
       if (petInteractive && petPos && Number.isFinite(petPos.x) && Number.isFinite(petPos.y)) {
-        const petScale =
-          context && Number.isFinite(context.petScale) && context.petScale > 0 ? context.petScale : 2;
-        const blastRadius = this._blastBaseRadiusPx * petScale;
         const dx = petPos.x - bx;
         const dy = petPos.y - by;
         const dist = Math.hypot(dx, dy);
@@ -424,6 +424,7 @@
         this._eventBus.emit('bomb:explode', {
           x: bx,
           y: by,
+          blastRadius,
           hitPet,
           timestamp: now,
         });

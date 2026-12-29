@@ -659,6 +659,19 @@ test('Batch2.5-2: 全部 15 个 v102/sfx 槽位（含原版炸弹爆炸音 0/1 �
     'pill_battery_charge',
     'pill_powerup_spewer',
     'pill_powerup_spewer_amp',
+    'baby_hurt_1',
+    'baby_hurt_2',
+    'meat_impact',
+    'blood_bank_touched',
+    'card_superholy',
+    'card_choir',
+    'card_death_mix',
+    'black_heart_burst',
+    'mom_evil_laugh',
+    'red_lightning_burst',
+    'rock_crumble',
+    'bone_snap',
+    'eden_glitch',
   ];
 
   // 1. 清单 + 主进程 V102_SFX_SLOTS + 默认增益表全部 35 项零遗漏

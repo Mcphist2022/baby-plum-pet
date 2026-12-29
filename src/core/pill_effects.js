@@ -190,8 +190,8 @@
       polarity: 'negative',
       sfx: 'thumbs_down',
       horseSfx: 'thumbs_down_amplified',
-      feedbackText: '惨叫哆嗦飙血泊！心情极低时触发反转彩蛋',
-      action: { type: 'bad_trip_scare', expressionId: 'shy_pout', durationMs: 2600 },
+      feedbackText: '痛哭哆嗦飙血泊！心情极低时触发反转彩蛋',
+      action: { type: 'bad_trip_scare', expressionId: 'hurt_cry', durationMs: 2600 },
       particlePreset: 'shadow_burst',
     }),
     2: defEffect({
@@ -260,8 +260,8 @@
       polarity: 'negative',
       sfx: 'thumbs_down',
       horseSfx: 'thumbs_down_amplified',
-      feedbackText: '灰暗垂头丧气 4 秒（无永久扣减）',
-      action: { type: 'filter_temp', filter: 'gloomy_gray', expressionId: 'sleepy_chill', durationMs: 4000 },
+      feedbackText: '痛哭委屈 + 轻度受击灰暗 4 秒（无永久扣减）',
+      action: { type: 'filter_temp', filter: 'gloomy_gray', expressionId: 'hurt_cry', durationMs: 4000 },
       particlePreset: 'scatter',
     }),
     7: defEffect({
@@ -591,9 +591,9 @@
       polarity: 'negative',
       sfx: 'thumbs_down',
       horseSfx: 'thumbs_down_amplified',
-      secondarySfx: 'pill_teleport_1',
-      horseSecondarySfx: 'pill_teleport_1',
-      feedbackText: '6 秒内每隔 2 秒随机短距闪现（共 3 次）',
+      secondarySfx: 'pill_teleport',
+      horseSecondarySfx: 'pill_teleport',
+      feedbackText: '6 秒内每隔 2 秒触发短距垂直光柱闪现（共 3 次）',
       action: { type: 'cursed_short_teleports', count: 3, intervalMs: 2000, durationMs: 6000 },
       particlePreset: 'scatter',
     }),
@@ -629,8 +629,8 @@
       polarity: 'positive',
       sfx: 'thumbs_up',
       horseSfx: 'thumbs_up_amplified',
-      feedbackText: '原地炸出 3 只原版蓝苍蝇绕糖梅欢快飞舞 8 秒！',
-      action: { type: 'spawn_companion', companionKind: 'attack_fly', count: 3, durationMs: 8000 },
+      feedbackText: '脚下生成 1–2 坨原版便便，随后爆出追随鼠标的蓝蜘蛛群！',
+      action: { type: 'infested_poop_spiders', poopMin: 1, poopMax: 2, spiderCount: 3, durationMs: 6000 },
       particlePreset: 'stars',
     }),
     35: defEffect({
@@ -1464,7 +1464,15 @@
         };
       }
       emitStandardSfx(resolved, ctx, sfxLog);
-      callIf(ctx, 'triggerExpression', 'shy_pout', h ? 3400 : 2400);
+      callIf(ctx, 'triggerExpression', 'hurt_cry', h ? 3400 : 2400);
+      callIf(ctx, 'triggerHurtFeedback', {
+        intensity: 'normal',
+        durationMs: h ? 5800 : 5000,
+        playSfx: true,
+        includeImpact: false,
+        spawnStain: true,
+        expressionMs: h ? 3400 : 2400,
+      });
       callIf(ctx, 'applyTempEffect', {
         shakeIntensity: h ? 6.5 : 4.0,
         shakeDurationMs: h ? 2800 : 2000,
@@ -1479,7 +1487,7 @@
         });
       }
       callIf(ctx, 'spawnParticles', 'shadow_burst', h ? 20 : 12);
-      return { ok: true, id: 1, handlerId: resolved.handlerId, reversedEasterEgg: false, fromPill: true, isHorse: h, sfxPlayed: sfxLog };
+      return { ok: true, id: 1, handlerId: resolved.handlerId, reversedEasterEgg: false, hurtFeedback: true, fromPill: true, isHorse: h, sfxPlayed: sfxLog };
     },
 
     // #2 钢铁双蛋 (Balls of Steel)：金属蓝冷光 + 掉出 2 颗原版地面魂心（大药丸 3 颗）
@@ -1523,12 +1531,14 @@
       return { ok: true, id: 3, handlerId: resolved.handlerId, spawnedCompanions: companions, fromPill: true, isHorse: h, sfxPlayed: sfxLog };
     },
 
-    // #4 爆炸性腹泻 (Explosive Diarrhea)：播 fart + thumbs_down，慌张逃窜，每隔 1 秒在身后拉出红笑脸炸弹（3 颗 / 大药丸 5 颗）
+    // #4 爆炸性腹泻 (Explosive Diarrhea)：播 fart + thumbs_down，痛哭慌张逃窜（帧级 hurt_cry 覆写，绝不大笑），每隔 1 秒在身后拉出红笑脸炸弹（3 颗 / 大药丸 5 颗）
     4(resolved, ctx, sfxLog) {
       const h = Boolean(resolved.isHorse);
       emitStandardSfx(resolved, ctx, sfxLog);
       const count = h ? 5 : 3;
-      callIf(ctx, 'triggerSkill', 'bounce', { durationMs: count * 1000 + 300, fromPill: true });
+      const runMs = count * 1000 + 300;
+      callIf(ctx, 'triggerSkill', 'bounce', { durationMs: runMs, fromPill: true, forceHurtFace: true });
+      callIf(ctx, 'triggerExpression', 'hurt_cry', runMs + 200);
       callIf(ctx, 'applyTempEffect', {
         speedMultiplier: h ? 1.65 : 1.4,
         speedDurationMs: count * 1000 + 400,
@@ -1539,7 +1549,7 @@
         });
       }
       callIf(ctx, 'spawnParticles', 'scatter', h ? 22 : 14);
-      return { ok: true, id: 4, handlerId: resolved.handlerId, bombCount: count, fromPill: true, isHorse: h, sfxPlayed: sfxLog };
+      return { ok: true, id: 4, handlerId: resolved.handlerId, bombCount: count, forceHurtFace: true, fromPill: true, isHorse: h, sfxPlayed: sfxLog };
     },
 
     // #5 生命全满 (Full Health)：播 thumbs_up + pill_powerup_spewer，暖红+金光治愈环，饱食度与心情拉满并开心蹦跶
@@ -1562,7 +1572,7 @@
       return { ok: true, id: 5, handlerId: resolved.handlerId, fromPill: true, isHorse: h, sfxPlayed: sfxLog };
     },
 
-    // #6 生命下降 (Health Down)：播 thumbs_down，灰暗垂头丧气滤镜 4 秒（无永久扣减）
+    // #6 生命下降 (Health Down)：播 thumbs_down，痛哭脸 + 轻度受击反馈 + 灰暗垂头丧气滤镜 4 秒（无永久扣减）
     6(resolved, ctx, sfxLog) {
       const h = Boolean(resolved.isHorse);
       emitStandardSfx(resolved, ctx, sfxLog);
@@ -1572,9 +1582,17 @@
         scaleYMultiplier: h ? 0.88 : 0.94,
         scaleXYDurationMs: h ? 6000 : 4000,
       });
-      callIf(ctx, 'triggerExpression', 'sleepy_chill', h ? 3800 : 2600);
+      callIf(ctx, 'triggerExpression', 'hurt_cry', h ? 3800 : 2600);
+      callIf(ctx, 'triggerHurtFeedback', {
+        intensity: 'light',
+        durationMs: 4500,
+        playSfx: true,
+        includeImpact: false,
+        spawnStain: false,
+        expressionMs: h ? 3800 : 2600,
+      });
       callIf(ctx, 'spawnParticles', 'scatter', 10);
-      return { ok: true, id: 6, handlerId: resolved.handlerId, fromPill: true, isHorse: h, sfxPlayed: sfxLog };
+      return { ok: true, id: 6, handlerId: resolved.handlerId, hurtFeedback: true, fromPill: true, isHorse: h, sfxPlayed: sfxLog };
     },
 
     // #7 生命上升 (Health Up)：播 thumbs_up + pill_powerup_spewer，暖红光环 + 桌面掉出 1 颗原版红心（大药丸 2 颗）
@@ -1784,7 +1802,7 @@
       };
     },
 
-    // #19 传送药丸 (Telepills)：播 pill_teleport（hell portal 1/2），白光闪现到屏幕随机落点，落地懵圈 1 秒（大药丸二连闪现）
+    // #19 传送药丸 (Telepills)：播 pill_teleport（hell portal 1/2），白/冰蓝垂直光柱闪现到屏幕随机落点，落地懵圈 1 秒（大药丸二连闪现）
     19(resolved, ctx, sfxLog) {
       const h = Boolean(resolved.isHorse);
       emitStandardSfx(resolved, ctx, sfxLog);
@@ -1796,7 +1814,7 @@
           durationMs: 380,
           fromPill: true,
         });
-        callIf(ctx, 'teleport', 'random');
+        callIf(ctx, 'teleport', 'random', { beamTheme: 'ice_blue', playTeleportSfx: false });
         callIf(ctx, 'spawnShockwave', {
           color: '#e0f2fe',
           fillColor: 'rgba(255, 255, 255, 0.38)',
@@ -1818,7 +1836,7 @@
         overlayDurationMs: h ? 2000 : 1200,
       });
       callIf(ctx, 'triggerExpression', 'peek_look', h ? 1600 : 1000);
-      return { ok: true, id: 19, handlerId: resolved.handlerId, warps: h ? 2 : 1, fromPill: true, isHorse: h, sfxPlayed: sfxLog };
+      return { ok: true, id: 19, handlerId: resolved.handlerId, warps: h ? 2 : 1, beamTheme: 'ice_blue', fromPill: true, isHorse: h, sfxPlayed: sfxLog };
     },
 
     // #20 48小时能量！ (48 Hour Energy!)：播 pill_battery_charge + thumbs_up，周身爆黄色电流火花 5 秒，触发开心招式
@@ -1835,10 +1853,19 @@
       return { ok: true, id: 20, handlerId: resolved.handlerId, fromPill: true, isHorse: h, sfxPlayed: sfxLog };
     },
 
-    // #21 呕血 (Hematemesis)：播 pill_vomit，喷出一滩血泊 + 掉出 1–2 颗原版红心（大药丸 3–4 颗）
+    // #21 呕血 (Hematemesis)：播 pill_vomit + 痛哭脸 + 身上血迹 + 受伤音效，喷出一滩血泊 + 掉出 1–2 颗原版红心（大药丸 3–4 颗）
     21(resolved, ctx, sfxLog) {
       const h = Boolean(resolved.isHorse);
       emitStandardSfx(resolved, ctx, sfxLog);
+      callIf(ctx, 'triggerExpression', 'hurt_cry', h ? 2600 : 1800);
+      callIf(ctx, 'triggerHurtFeedback', {
+        intensity: 'normal',
+        durationMs: 5200,
+        playSfx: true,
+        includeImpact: false,
+        spawnStain: true,
+        expressionMs: h ? 2600 : 1800,
+      });
       const stainCount = h ? 4 : 2;
       for (let i = 0; i < stainCount; i += 1) {
         callIf(ctx, 'spawnBloodStain', {
@@ -1857,14 +1884,15 @@
         drops.push('heart_red');
       }
       callIf(ctx, 'spawnParticles', 'hearts', h ? 22 : 14);
-      return { ok: true, id: 21, handlerId: resolved.handlerId, spawnedDrops: drops, fromPill: true, isHorse: h, sfxPlayed: sfxLog };
+      return { ok: true, id: 21, handlerId: resolved.handlerId, spawnedDrops: drops, hurtFeedback: true, fromPill: true, isHorse: h, sfxPlayed: sfxLog };
     },
 
-    // #22 麻痹 (Paralysis)：原地石化定身 3.5 秒（轻微僵硬抽搐），到期解冻（大药丸 5 秒）
+    // #22 麻痹 (Paralysis)：原地石化定身 3.5 秒（轻微僵硬抽搐 + 痛哭委屈脸），到期解冻（大药丸 5 秒）
     22(resolved, ctx, sfxLog) {
       const h = Boolean(resolved.isHorse);
       emitStandardSfx(resolved, ctx, sfxLog);
       const dur = h ? 5000 : 3500;
+      callIf(ctx, 'triggerExpression', 'hurt_cry', dur);
       callIf(ctx, 'applyTempEffect', {
         frozen: true,
         freezeDurationMs: dur,
@@ -1953,7 +1981,8 @@
       callIf(ctx, 'triggerExpression', 'shy_pout', 2200);
       callIf(ctx, 'spawnPuddle', {
         kind: 'lemon',
-        radius: h ? 78 : 52,
+        radius: h ? 112 : 78,
+        isHorse: h,
         durationMs: dur,
         fromPill: true,
       });
@@ -1997,11 +2026,12 @@
       return { ok: true, id: 28, handlerId: resolved.handlerId, fromPill: true, isHorse: h, sfxPlayed: sfxLog };
     },
 
-    // #29 成瘾！ (Addicted!)：微红焦虑滤镜 + 高频打颤 6 秒，点到会吓一跳弹开（大药丸 9 秒）
+    // #29 成瘾！ (Addicted!)：微红焦虑滤镜 + 痛哭委屈脸 + 高频打颤 6 秒，点到会吓一跳弹开（大药丸 9 秒）
     29(resolved, ctx, sfxLog) {
       const h = Boolean(resolved.isHorse);
       emitStandardSfx(resolved, ctx, sfxLog);
       const dur = h ? 9000 : 6000;
+      callIf(ctx, 'triggerExpression', 'hurt_cry', dur);
       callIf(ctx, 'applyTempEffect', {
         filter: 'anxious_red',
         filterDurationMs: dur,
@@ -2034,7 +2064,7 @@
       return { ok: true, id: 30, handlerId: resolved.handlerId, spawnedCompanions: companions, fromPill: true, isHorse: h, sfxPlayed: sfxLog };
     },
 
-    // #31 ???：6 秒内每隔 2 秒触发 1 次随机短距闪现（共 3 次，复用 pill_teleport_1；大药丸 4 次）
+    // #31 ???：6 秒内每隔 2 秒触发 1 次随机短距垂直光柱闪现（共 3 次，统一使用 pill_teleport；大药丸 4 次）
     31(resolved, ctx, sfxLog) {
       const h = Boolean(resolved.isHorse);
       emitStandardSfx(resolved, ctx, sfxLog);
@@ -2043,10 +2073,14 @@
       for (let i = 0; i < count; i += 1) {
         scheduleStep(ctx, i * intervalMs, () => {
           if (i > 0) {
-            sfxLog.push('pill_teleport_1');
-            callIf(ctx, 'playSfx', 'pill_teleport_1', { volumeScale: 0.9 });
+            sfxLog.push('pill_teleport');
+            callIf(ctx, 'playSfx', 'pill_teleport', { volumeScale: 0.9 });
           }
-          callIf(ctx, 'teleport', 'short_random');
+          callIf(ctx, 'teleport', 'short_random', {
+            beamTheme: 'ice_blue',
+            shortBeam: true,
+            playTeleportSfx: false,
+          });
           callIf(ctx, 'spawnParticles', 'scatter', 10);
         });
       }
@@ -2054,7 +2088,7 @@
         overlayBadge: 'amnesia_q',
         overlayDurationMs: count * intervalMs,
       });
-      return { ok: true, id: 31, handlerId: resolved.handlerId, teleports: count, fromPill: true, isHorse: h, sfxPlayed: sfxLog };
+      return { ok: true, id: 31, handlerId: resolved.handlerId, teleports: count, beamTheme: 'ice_blue', shortBeam: true, fromPill: true, isHorse: h, sfxPlayed: sfxLog };
     },
 
     // #32 变大 (One makes you larger)：体型膨胀至 1.45× 持续 10 秒（大药丸 1.75× 巨无霸），带重踏感
@@ -2104,24 +2138,52 @@
       return { ok: true, id: 33, handlerId: resolved.handlerId, scaleMultiplier: h ? 0.35 : 0.5, fromPill: true, isHorse: h, sfxPlayed: sfxLog };
     },
 
-    // #34 大量滋生！ (Infested!)：直接复用「好朋友一辈子」同款蓝苍蝇（attack_fly）绕糖梅欢快飞舞（大药丸 5 只 12 秒）
+    // #34 大量滋生！ (Infested!)：还原原版 Infested!——脚下生成 1–2 坨原版便便（grid_poop + smoke_01），随后爆出追随鼠标的蓝蜘蛛群
     34(resolved, ctx, sfxLog) {
       const h = Boolean(resolved.isHorse);
       emitStandardSfx(resolved, ctx, sfxLog);
-      const count = h ? 5 : 3;
-      const dur = h ? 12000 : 8000;
+      const poopCount = h ? 2 : safeRng(ctx) < 0.5 ? 1 : 2;
+      const spiderCount = h ? 5 : 3;
+      const poopDur = h ? 7500 : 6000;
+      const spiderDur = h ? 7500 : 5500;
       const companions = [];
-      for (let i = 0; i < count; i += 1) {
-        callIf(ctx, 'spawnCompanion', 'attack_fly', {
-          durationMs: dur,
-          orbitAngle: (Math.PI * 2 * i) / count,
-          orbitRadius: h ? 76 : 64,
+      for (let i = 0; i < poopCount; i += 1) {
+        callIf(ctx, 'spawnCompanion', 'poop', {
+          durationMs: poopDur,
+          scale: h ? 2.2 : 1.9,
+          offsetX: poopCount > 1 ? (i === 0 ? -18 : 18) : 0,
           fromPill: true,
         });
-        companions.push('attack_fly');
+        companions.push('poop');
       }
+      sfxLog.push('smoke_01');
+      callIf(ctx, 'playSfx', 'smoke_01', { volumeScale: 0.85 });
+      callIf(ctx, 'spawnSmoke', h ? 12 : 8, { fromPill: true });
+      for (let i = 0; i < spiderCount; i += 1) {
+        companions.push('blue_spider');
+      }
+      scheduleStep(ctx, 220, () => {
+        for (let i = 0; i < spiderCount; i += 1) {
+          callIf(ctx, 'spawnCompanion', 'blue_spider', {
+            behavior: 'follow_cursor',
+            durationMs: spiderDur,
+            orbitAngle: (Math.PI * 2 * i) / spiderCount,
+            fromPill: true,
+          });
+        }
+      });
       callIf(ctx, 'spawnParticles', 'stars', 14);
-      return { ok: true, id: 34, handlerId: resolved.handlerId, spawnedCompanions: companions, fromPill: true, isHorse: h, sfxPlayed: sfxLog };
+      return {
+        ok: true,
+        id: 34,
+        handlerId: resolved.handlerId,
+        poopCount,
+        spiderCount,
+        spawnedCompanions: companions,
+        fromPill: true,
+        isHorse: h,
+        sfxPlayed: sfxLog,
+      };
     },
 
     // #35 虫害？ (Infested?)：糖梅吓得原地蹦起，从身上抖出 3 只原版蓝蜘蛛朝鼠标光标小步追随并散落待命 5 秒（大药丸 5 只 7 秒）
@@ -2214,7 +2276,8 @@
       emitStandardSfx(resolved, ctx, sfxLog);
       callIf(ctx, 'spawnPuddle', {
         kind: 'brown_slip',
-        radius: h ? 64 : 44,
+        radius: h ? 94 : 66,
+        isHorse: h,
         durationMs: h ? 8500 : 6500,
         fromPill: true,
       });
@@ -2230,7 +2293,8 @@
       const dur = h ? 11000 : 8000;
       callIf(ctx, 'spawnPuddle', {
         kind: 'black_tar',
-        radius: h ? 76 : 54,
+        radius: h ? 110 : 80,
+        isHorse: h,
         durationMs: dur,
         slowZone: true,
         slowMultiplier: h ? 0.35 : 0.45,
@@ -2394,8 +2458,13 @@
       const posId = pickOne(EXPERIMENTAL_POSITIVE_POOL, ctx);
       const negId = pickOne(EXPERIMENTAL_NEGATIVE_POOL, ctx);
       const subCtx = Object.assign({}, ctx || {}, {
-        // 子效果不再重复播放主吞服音，避免叠音过响
-        playSfx() {},
+        // 子效果不再重复播放主吞服音，但放行传送/烟雾等关键动作音效（如继承 #31 ??? 短距闪现）
+        playSfx(name, opts) {
+          if (name === 'pill_teleport' || name === 'smoke_01') {
+            sfxLog.push(name);
+            callIf(ctx, 'playSfx', name, opts);
+          }
+        },
       });
       const colorId = h ? HORSE_PILL_COLOR_ID : 1;
       const posResolved = resolvePillConsumption({ colorId, effectId: posId });

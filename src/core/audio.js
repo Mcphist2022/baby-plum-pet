@@ -99,6 +99,20 @@
     pill_battery_charge: 0.95,
     pill_powerup_spewer: 0.95,
     pill_powerup_spewer_amp: 0.9,
+    baby_hurt_1: 0.95,
+    baby_hurt_2: 0.95,
+    baby_hurt: 0.95,
+    meat_impact: 0.92,
+    blood_bank_touched: 0.95,
+    card_superholy: 0.92,
+    card_choir: 0.92,
+    card_death_mix: 0.92,
+    black_heart_burst: 0.95,
+    mom_evil_laugh: 0.92,
+    red_lightning_burst: 0.92,
+    rock_crumble: 0.95,
+    bone_snap: 0.95,
+    eden_glitch: 0.92,
   });
 
   /**
@@ -117,6 +131,7 @@
     defeat: Object.freeze(['defeat_0', 'defeat_2']),
     pill_derp: Object.freeze(['pill_derp_0', 'pill_derp_1']),
     pill_teleport: Object.freeze(['pill_teleport_1', 'pill_teleport_2']),
+    baby_hurt: Object.freeze(['baby_hurt_1', 'baby_hurt_2']),
   });
 
   /**
@@ -154,6 +169,20 @@
     pill_battery_charge: Object.freeze(['powerup_1', 'thumbs_up']),
     pill_powerup_spewer: Object.freeze(['powerup_1', 'thumbs_up']),
     pill_powerup_spewer_amp: Object.freeze(['pill_powerup_spewer', 'powerup_1', 'thumbs_up_amplified']),
+    baby_hurt_1: Object.freeze(['baby_hurt_2', 'thumbs_down', 'defeat_splat']),
+    baby_hurt_2: Object.freeze(['baby_hurt_1', 'thumbs_down', 'defeat_splat']),
+    baby_hurt: Object.freeze(['baby_hurt_1', 'baby_hurt_2', 'thumbs_down', 'defeat_splat']),
+    meat_impact: Object.freeze(['defeat_splat', 'slam']),
+    blood_bank_touched: Object.freeze(['penny_drop', 'thumbs_down']),
+    card_superholy: Object.freeze(['card_holy', 'powerup_1']),
+    card_choir: Object.freeze(['card_holy', 'powerup_1']),
+    card_death_mix: Object.freeze(['card_unholy', 'devil_card']),
+    black_heart_burst: Object.freeze(['card_unholy', 'devil_card']),
+    mom_evil_laugh: Object.freeze(['card_unholy', 'devil_card']),
+    red_lightning_burst: Object.freeze(['card_unholy', 'devil_card']),
+    rock_crumble: Object.freeze(['explosion_strong1', 'slam']),
+    bone_snap: Object.freeze(['card_unholy', 'defeat_splat']),
+    eden_glitch: Object.freeze(['d6_roll', 'card_unholy']),
   });
 
   function normalizeSfxVolume(value, fallback = DEFAULT_SFX_VOLUME) {

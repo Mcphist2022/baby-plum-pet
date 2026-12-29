@@ -36,7 +36,7 @@
   const DEFAULT_FPS = 30;
   const BOUNCE_SFX_INTERVAL_MS = 180;
 
-  const MICRO_EXPRESSION_IDS = Object.freeze([
+  const IDLE_ACTION_POOL_IDS = Object.freeze([
     'happy_giggle',
     'squint_smile',
     'sleepy_chill',
@@ -44,13 +44,17 @@
     'peek_look',
     'happy_tilt',
   ]);
+  const MICRO_EXPRESSION_IDS = Object.freeze([
+    ...IDLE_ACTION_POOL_IDS,
+    'hurt_cry',
+  ]);
   const MICRO_WAIT_MIN_MS = 270000;
   const MICRO_WAIT_MAX_MS = 330000;
   const MICRO_DURATION_MIN_MS = 900;
   const MICRO_DURATION_MAX_MS = 1700;
 
   const DEFAULT_IDLE_ACTIONS_CONFIG = Object.freeze({
-    pool: MICRO_EXPRESSION_IDS,
+    pool: IDLE_ACTION_POOL_IDS,
     wait_min_ms: MICRO_WAIT_MIN_MS,
     wait_max_ms: MICRO_WAIT_MAX_MS,
     duration_min_ms: MICRO_DURATION_MIN_MS,
@@ -62,7 +66,7 @@
   // 喂食开心演出配置：从桌面静置/待机自带动作池中随机抽取动作展示，保留糖梅溜溜笛音效且无额外掉币/产泪副作用
   const HAPPY_ANIM_CONFIG = Object.freeze({
     animName: 'Idle',
-    pool: MICRO_EXPRESSION_IDS,
+    pool: IDLE_ACTION_POOL_IDS,
     durationMs: DEFAULT_IDLE_ACTIONS_CONFIG.feed_happy_duration_ms,
     sfxName: DEFAULT_IDLE_ACTIONS_CONFIG.feed_happy_sfx,
   });
@@ -447,7 +451,7 @@
       const valid = [];
       for (let i = 0; i < src.pool.length; i += 1) {
         const id = src.pool[i];
-        if (typeof id === 'string' && MICRO_EXPRESSION_IDS.includes(id) && !seen.has(id)) {
+        if (typeof id === 'string' && IDLE_ACTION_POOL_IDS.includes(id) && !seen.has(id)) {
           seen.add(id);
           valid.push(id);
         }
@@ -518,6 +522,7 @@
         onSpawnStain = null,
         onSpawnSmoke = null,
         onSpawnCoin = null,
+        onSlamImpact = null,
         onQuitReady = null,
         now = defaultNow,
         rng = null,
@@ -554,6 +559,7 @@
       this._onSpawnStain = typeof onSpawnStain === 'function' ? onSpawnStain : null;
       this._onSpawnSmoke = typeof onSpawnSmoke === 'function' ? onSpawnSmoke : null;
       this._onSpawnCoin = typeof onSpawnCoin === 'function' ? onSpawnCoin : null;
+      this._onSlamImpact = typeof onSlamImpact === 'function' ? onSlamImpact : null;
       this._onQuitReady = typeof onQuitReady === 'function' ? onQuitReady : null;
       this._now = typeof now === 'function' ? now : defaultNow;
       this._random = typeof rng === 'function' ? rng : typeof random === 'function' ? random : Math.random;
@@ -578,6 +584,7 @@
       // Batch 7：三维状态阶梯联动（默认中性 50 保持历史单测基线，实机经 setCareStatus 实时同步活力/饱腹/心情）
       this._careStatus = { vitality: 50, fullness: 50, mood: 50 };
       this._microExpression = null;
+      this._hurtFaceOverride = null;
       this._lastIdleActionId = null;
       this._lastFeedHappyActionId = null;
       this._dragExpression = null;
@@ -1361,6 +1368,7 @@
           : cfg.duration_ms;
 
       const isBombKnockback = Boolean(overrides && overrides.isBombKnockback);
+      const forceHurtFace = Boolean(overrides && overrides.forceHurtFace);
       const fromCard = Boolean(overrides && overrides.fromCard);
       const fromPill = Boolean(overrides && overrides.fromPill);
       const fromChest = Boolean(overrides && overrides.fromChest);
@@ -1382,6 +1390,7 @@
         durationMs,
         followUpSlam: Boolean(overrides && overrides.followUpSlam),
         isBombKnockback,
+        forceHurtFace,
         fromCard,
         fromPill,
         fromChest,
@@ -1490,9 +1499,35 @@
     }
 
     /**
+     * 痛哭脸帧级覆写（不因非 idle 态切招而清除，供全部受伤/自残/炸飞/#4 逃窜复用）。
+     */
+    triggerHurtExpression(durationMs = 1800) {
+      if (this._quitting || !this._petVisible || !this.isPetInteractive()) return false;
+      const safeDur = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 1800;
+      this._hurtFaceOverride = {
+        id: 'hurt_cry',
+        elapsedMs: 0,
+        durationMs: safeDur,
+        flipX: false,
+      };
+      if (this._state === 'idle') {
+        this._microExpression = {
+          id: 'hurt_cry',
+          elapsedMs: 0,
+          durationMs: safeDur,
+          flipX: false,
+        };
+      }
+      return true;
+    }
+
+    /**
      * 塔罗牌衍生微表情演出（仅改变视觉表现，不发射 pet:idle_action、绝不触发动作掉落）。
      */
     triggerCardExpression(actionId, durationMs = 2000) {
+      if (actionId === 'hurt_cry') {
+        return this.triggerHurtExpression(durationMs);
+      }
       if (this._quitting || !this.isPetInteractive() || this._state !== 'idle') return false;
       const safeId =
         typeof actionId === 'string' && MICRO_EXPRESSION_IDS.includes(actionId)
@@ -1518,6 +1553,7 @@
       }
       const ts = Number.isFinite(timestamp) ? timestamp : this._now();
       this._microExpression = null;
+      this._hurtFaceOverride = null;
       this._introDescendActive = false;
       this._petVisible = true;
       this._extraLiftPx = 0;
@@ -1554,6 +1590,7 @@
           durationMs: Number.isFinite(opts.durationMs) && opts.durationMs > 0 ? opts.durationMs : 1800,
           fastStart: true,
           fromPill: true,
+          forceHurtFace: Boolean(opts.forceHurtFace),
         });
         return true;
       }
@@ -1572,6 +1609,9 @@
      * 严禁发射 pet:idle_action、严禁触发任何额外掉落、严禁打断拖拽或正在执行的技能动作。
      */
     triggerDerivedExpression(actionId = 'happy_giggle', durationMs = 1800) {
+      if (actionId === 'hurt_cry') {
+        return this.triggerHurtExpression(durationMs);
+      }
       if (this._quitting || !this._petVisible || !this.isPetInteractive() || this._state !== 'idle') {
         return false;
       }
@@ -1729,6 +1769,12 @@
       const colorTheme = this._getTearTheme();
 
       this._emitAudio('slam', timestamp);
+      if (this._onSlamImpact) {
+        this._onSlamImpact({ x: ground.x, y: ground.y, timestamp });
+      }
+      if (this._eventBus && typeof this._eventBus.emit === 'function') {
+        this._eventBus.emit('pet:slam_impact', { x: ground.x, y: ground.y, timestamp });
+      }
 
       if (
         this._onSpawnCoin &&
@@ -1968,6 +2014,13 @@
 
       this._wingPhase = (this._wingPhase + dtSec * 22) % (Math.PI * 2);
       this._limbPhase = (this._limbPhase + dtSec * 7) % (Math.PI * 2);
+
+      if (this._hurtFaceOverride) {
+        this._hurtFaceOverride.elapsedMs += safeDtMs;
+        if (this._hurtFaceOverride.elapsedMs >= this._hurtFaceOverride.durationMs) {
+          this._hurtFaceOverride = null;
+        }
+      }
 
       if (!this._skillRuntime) {
         if (this._introDescendActive && this._state === 'idle') {
@@ -2495,6 +2548,7 @@
       if (this._quitting) return false;
       const hadSkill = this._skillRuntime !== null || this._introDescendActive;
       this._pendingPomodoroAlert = false;
+      this._hurtFaceOverride = null;
       this._clearSkillRuntime();
       const transitioned = this._transition('idle', now);
       return hadSkill || transitioned;
@@ -2596,9 +2650,32 @@
       };
     }
 
+    getHurtFaceOverride() {
+      if (
+        this._skillRuntime &&
+        this._skillRuntime.kind === 'bounce' &&
+        (this._skillRuntime.isBombKnockback || this._skillRuntime.forceHurtFace)
+      ) {
+        return {
+          id: 'hurt_cry',
+          elapsedMs: this._skillRuntime.flightElapsedMs || 0,
+          durationMs: this._skillRuntime.durationMs || 1400,
+          flipX: false,
+        };
+      }
+      if (!this._hurtFaceOverride) return null;
+      return {
+        id: this._hurtFaceOverride.id,
+        elapsedMs: this._hurtFaceOverride.elapsedMs,
+        durationMs: this._hurtFaceOverride.durationMs,
+        flipX: Boolean(this._hurtFaceOverride.flipX),
+      };
+    }
+
     getAnimationState() {
       // 拖拽喂食表情独立于 IDLE 静置微表情，仅在渲染态作为 microExpression 槽位驱动 Idle 裁切
       const dragExpression = this.getDragExpression();
+      const faceOverride = this.getHurtFaceOverride();
       return {
         name: this._animName,
         tick: this._animTick,
@@ -2609,6 +2686,7 @@
         wingPhase: this._wingPhase,
         limbPhase: this._limbPhase,
         microExpression: dragExpression || this.getMicroExpression(),
+        faceOverride,
       };
     }
 
@@ -2695,6 +2773,7 @@
     normalizeIdleActionsConfig,
     FALLBACK_ANIM_TICKS,
     MAX_STEP_DT_MS,
+    IDLE_ACTION_POOL_IDS,
     MICRO_EXPRESSION_IDS,
     MICRO_WAIT_MIN_MS,
     MICRO_WAIT_MAX_MS,

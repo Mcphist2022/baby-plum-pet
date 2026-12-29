@@ -450,9 +450,9 @@ test('Batch6B-4: 7 个药丸细分原版音效对接、双变体轮播、68 核�
   assert.equal(derpRun.names.includes('pill_gulp'), false, '#8 must NOT play pill_gulp');
   assert.equal(derpRun.names.includes('pill_derp'), true);
 
-  // #19 传送药丸 -> pill_teleport；#31 ??? -> pill_teleport_1
+  // #19 传送药丸 -> pill_teleport；#31 ??? -> 统一 pill_teleport
   assert.equal(runWithAudio(19, false).names.includes('pill_teleport'), true);
-  assert.equal(runWithAudio(31, false).names.includes('pill_teleport_1'), true);
+  assert.equal(runWithAudio(31, false).names.includes('pill_teleport'), true);
 
   // #20 48小时能量！ -> pill_battery_charge + thumbs_up
   const batRun = runWithAudio(20, false);

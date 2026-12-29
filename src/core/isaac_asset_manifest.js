@@ -670,6 +670,36 @@ const V102_DIRECT_ASSET_MAPPINGS = Object.freeze([
     category: 'v102_companions',
     sources: ['resources/gfx/familiar/familiar_other_06_attackflies.png'],
   },
+
+  // 8. v1.0.3 Batch 2B：恶魔/女皇 Giantbook 演出贴图（3）+ 身上跟随血迹 & 垂直传送光柱（2）
+  {
+    targetRel: 'v103/giantbook/giantbook_006_bookofbeast.png',
+    category: 'v103_giantbook',
+    sources: ['resources/gfx/ui/giantbook/giantbook_006_bookofbeast.png'],
+  },
+  {
+    targetRel: 'v103/giantbook/giantbook_003_whatanight.png',
+    category: 'v103_giantbook',
+    sources: ['resources/gfx/ui/giantbook/giantbook_003_whatanight.png'],
+  },
+  {
+    targetRel: 'v103/giantbook/giantbook_001x_morningsun.png',
+    category: 'v103_giantbook',
+    sources: [
+      'resources-dlc3/gfx/ui/giantbook/giantbook_001x_morningsun.png',
+      'resources/gfx/ui/giantbook/giantbook_001x_morningsun.png',
+    ],
+  },
+  {
+    targetRel: 'v103/effects/effect_032_bloodstains.png',
+    category: 'v103_effects',
+    sources: ['resources/gfx/effects/effect_032_bloodstains.png'],
+  },
+  {
+    targetRel: 'v103/effects/crackthesky.png',
+    category: 'v103_effects',
+    sources: ['resources/gfx/effects/crackthesky.png'],
+  },
 ]);
 
 /**
@@ -854,6 +884,77 @@ const V102_SFX_ASSET_MAPPINGS = Object.freeze([
     slot: 'pill_powerup_spewer_amp',
     targetRel: 'v102/sfx/pill_powerup_spewer_amp.wav',
     sources: ['resources/sfx/power up spewer amplified.wav'],
+  },
+  // v1.0.3 Batch 2B：受伤与献血原版音效（4）+ 卡牌细分原版音效（9），严格标准《忏悔》通用路径
+  {
+    slot: 'baby_hurt_1',
+    targetRel: 'v102/sfx/baby_hurt_1.wav',
+    sources: ['resources/sfx/Player/baby hurt 1.wav', 'resources/sfx/player/baby hurt 1.wav'],
+  },
+  {
+    slot: 'baby_hurt_2',
+    targetRel: 'v102/sfx/baby_hurt_2.wav',
+    sources: ['resources/sfx/Player/baby hurt 2.wav', 'resources/sfx/player/baby hurt 2.wav'],
+  },
+  {
+    slot: 'meat_impact',
+    targetRel: 'v102/sfx/meat_impact.wav',
+    sources: ['resources/sfx/V2/meat impact.wav', 'resources/sfx/v2/meat impact.wav'],
+  },
+  {
+    slot: 'blood_bank_touched',
+    targetRel: 'v102/sfx/blood_bank_touched.wav',
+    sources: ['resources/sfx/Feedback/blood bank touched.wav', 'resources/sfx/feedback/blood bank touched.wav'],
+  },
+  {
+    slot: 'card_superholy',
+    targetRel: 'v102/sfx/card_superholy.wav',
+    sources: ['resources/sfx/Feedback/superholy.wav', 'resources/sfx/feedback/superholy.wav'],
+  },
+  {
+    slot: 'card_choir',
+    targetRel: 'v102/sfx/card_choir.wav',
+    sources: ['resources/sfx/Feedback/choir.wav', 'resources/sfx/feedback/choir.wav'],
+  },
+  {
+    slot: 'card_death_mix',
+    targetRel: 'v102/sfx/card_death_mix.wav',
+    sources: ['resources/sfx/Feedback/death card mix.wav', 'resources/sfx/feedback/death card mix.wav'],
+  },
+  {
+    slot: 'black_heart_burst',
+    targetRel: 'v102/sfx/black_heart_burst.wav',
+    sources: ['resources/sfx/V2/black_heart_burst.wav', 'resources/sfx/v2/black_heart_burst.wav'],
+  },
+  {
+    slot: 'mom_evil_laugh',
+    targetRel: 'v102/sfx/mom_evil_laugh.wav',
+    sources: ['resources/sfx/Mom/evil laugh.wav', 'resources/sfx/mom/evil laugh.wav'],
+  },
+  {
+    slot: 'red_lightning_burst',
+    targetRel: 'v102/sfx/red_lightning_burst.wav',
+    sources: ['resources/sfx/V2/RedLightning_Burst01.wav', 'resources/sfx/v2/redlightning_burst01.wav'],
+  },
+  {
+    slot: 'rock_crumble',
+    targetRel: 'v102/sfx/rock_crumble.wav',
+    sources: ['resources/sfx/rock crumble 0.wav'],
+  },
+  {
+    slot: 'bone_snap',
+    targetRel: 'v102/sfx/bone_snap.wav',
+    sources: ['resources/sfx/Bone Snap.wav', 'resources/sfx/bone snap.wav'],
+  },
+  {
+    slot: 'eden_glitch',
+    targetRel: 'v102/sfx/eden_glitch.wav',
+    sources: [
+      'resources-dlc3/sfx/EdenGlitch1.wav',
+      'resources-dlc3/sfx/edenglitch1.wav',
+      'resources/sfx/EdenGlitch1.wav',
+      'resources/sfx/edenglitch1.wav',
+    ],
   },
 ]);
 

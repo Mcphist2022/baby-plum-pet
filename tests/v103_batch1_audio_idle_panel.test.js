@@ -716,10 +716,10 @@ test('v1.0.3 Batch1-M5: 金硬币第 10 次不触、第 11 次触 1 次、第 12
 
 // ======================== 红线复核 ========================
 
-test('v1.0.3 Batch1 红线守卫：145 项资产清单零改动、19876 正式包零监听与 v1.0.2 更新公告完好', () => {
+test('v1.0.3 Batch1 红线守卫：163 项资产清单精确校验、19876 正式包零监听与 v1.0.2 更新公告完好', () => {
   assert.equal(manifest.CORE_REQUIRED_FILES.length, 68);
-  assert.equal(manifest.V102_EXTENDED_FILES.length, 77);
-  assert.equal(manifest.ALL_ACTIVE_FILES.length, 145);
+  assert.equal(manifest.V102_EXTENDED_FILES.length, 95);
+  assert.equal(manifest.ALL_ACTIVE_FILES.length, 163);
   assert.equal(
     mainExports.isDevTriggersAllowed({ isPackaged: true, env: { BABY_PLUM_ENABLE_DEV_TRIGGERS: '1' } }),
     false

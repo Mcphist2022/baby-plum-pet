@@ -295,7 +295,7 @@
       handlerId: 'the_high_priestess',
       displayName: CARD_DISPLAY_NAMES[3],
       flipSfx: 'card_flip_light',
-      sfx: 'card_unholy',
+      sfx: 'mom_evil_laugh',
       feedbackText: '蓄力冲天 · 预警阴影后高速砸地',
       reward: null,
       aura: null,
@@ -316,6 +316,7 @@
       displayName: CARD_DISPLAY_NAMES[4],
       flipSfx: 'card_flip_light',
       sfx: 'devil_card',
+      giantbook: 'what_a_night',
       feedbackText: '暗红狂暴 6s · 1.15x 体型 2x 移速',
       reward: null,
       aura: null,
@@ -358,7 +359,7 @@
       handlerId: 'the_hierophant',
       displayName: CARD_DISPLAY_NAMES[6],
       flipSfx: 'card_flip_light',
-      sfx: 'card_holy',
+      sfx: 'card_choir',
       feedbackText: '掉落 2 颗魂心冰饮',
       reward: null,
       aura: null,
@@ -378,7 +379,7 @@
       handlerId: 'the_lovers',
       displayName: CARD_DISPLAY_NAMES[7],
       flipSfx: 'card_flip_light',
-      sfx: 'card_holy',
+      sfx: 'card_choir',
       feedbackText: '掉落 2 颗红心软糖',
       reward: null,
       aura: null,
@@ -520,7 +521,7 @@
       handlerId: 'death',
       displayName: CARD_DISPLAY_NAMES[14],
       flipSfx: 'card_flip_light',
-      sfx: 'card_unholy',
+      sfx: 'card_death_mix',
       feedbackText: '死神降临 · 原版两段式哭脸亡语',
       reward: null,
       aura: null,
@@ -538,8 +539,8 @@
       handlerId: 'temperance',
       displayName: CARD_DISPLAY_NAMES[15],
       flipSfx: 'card_flip_light',
-      sfx: null,
-      feedbackText: '献血换钱 · 血泊 + 蹦出 2 枚硬币',
+      sfx: 'blood_bank_touched',
+      feedbackText: '献血换钱 · 痛哭飙血 + 蹦出 2 枚硬币',
       reward: null,
       aura: null,
       filter: null,
@@ -557,7 +558,8 @@
       handlerId: 'the_devil',
       displayName: CARD_DISPLAY_NAMES[16],
       flipSfx: 'card_flip_light',
-      sfx: 'card_unholy',
+      sfx: 'devil_card',
+      giantbook: 'book_of_beast',
       feedbackText: '暗紫红邪气光环 · 螺旋红泪弹幕',
       reward: null,
       aura: 'devil_aura',
@@ -598,7 +600,7 @@
       handlerId: 'the_stars',
       displayName: CARD_DISPLAY_NAMES[18],
       flipSfx: 'card_flip_light',
-      sfx: 'card_holy',
+      sfx: 'card_superholy',
       feedbackText: '瞬移宝箱房 · 随机点亮未收集道具',
       reward: null, // 严禁全图鉴兜底奖励；未全图鉴走 POCKET_UNLOCK_RANDOM_ITEM IPC
       aura: null,
@@ -638,7 +640,7 @@
       handlerId: 'the_sun',
       displayName: CARD_DISPLAY_NAMES[20],
       flipSfx: 'card_flip_light',
-      sfx: 'card_holy',
+      sfx: 'card_superholy',
       feedbackText: '金色脉冲光晕 · 状态拉满开心起跳',
       reward: Object.freeze({ vitality: 100, fullness: 100, mood: 100 }),
       aura: 'sun_pulse',
@@ -658,7 +660,7 @@
       handlerId: 'judgement',
       displayName: CARD_DISPLAY_NAMES[21],
       flipSfx: 'card_flip_light',
-      sfx: 'card_holy',
+      sfx: 'card_choir',
       feedbackText: '乞丐转圈 · 吐硬币或补 1 点幸运',
       reward: null,
       aura: null,
@@ -739,7 +741,7 @@
       handlerId: 'the_high_priestess_rev',
       displayName: CARD_DISPLAY_NAMES[58],
       flipSfx: 'card_flip_dark',
-      sfx: 'card_unholy',
+      sfx: 'mom_evil_laugh',
       feedbackText: '咚！咚！——砰！！三连抛物追踩',
       reward: null,
       aura: null,
@@ -762,6 +764,7 @@
       displayName: CARD_DISPLAY_NAMES[59],
       flipSfx: 'card_flip_dark',
       sfx: 'card_holy',
+      giantbook: 'morning_sun',
       feedbackText: '温和粉红光环 6s · 漂浮小红泪泡',
       reward: Object.freeze({ vitality: 15, mood: 15 }),
       aura: 'pink_gentle',
@@ -802,7 +805,7 @@
       handlerId: 'the_hierophant_rev',
       displayName: CARD_DISPLAY_NAMES[61],
       flipSfx: 'card_flip_dark',
-      sfx: 'card_unholy',
+      sfx: 'bone_snap',
       feedbackText: '惨白骨心幽灵态 5s · 恢复少量状态',
       reward: Object.freeze({ vitality: 15, fullness: 10 }),
       aura: null,
@@ -824,8 +827,8 @@
       handlerId: 'the_lovers_rev',
       displayName: CARD_DISPLAY_NAMES[62],
       flipSfx: 'card_flip_dark',
-      sfx: 'card_unholy',
-      feedbackText: '消耗糖梅状态 · 随机点亮 1 件未收集道具',
+      sfx: 'black_heart_burst',
+      feedbackText: '消耗糖梅状态 · 痛哭飙血换随机未收集道具',
       reward: null,
       aura: null,
       filter: null,
@@ -888,14 +891,20 @@
       handlerId: 'the_hermit_rev',
       displayName: CARD_DISPLAY_NAMES[65],
       flipSfx: 'card_flip_dark',
-      sfx: null,
-      feedbackText: '收银机清场 · 吸干桌面硬币或掏 2 枚',
+      sfx: 'cash_register',
+      feedbackText: '典当 1–2 件已收集道具 · 爆散 15–30 枚硬币嘟嘴吸回',
       reward: null,
       aura: null,
       filter: null,
       action: Object.freeze({
         type: 'the_hermit_rev',
-        fallbackCoins: 2,
+        minRemoveItems: 1,
+        maxRemoveItems: 2,
+        excludeItemIds: Object.freeze([416]),
+        minCoins: 15,
+        maxCoins: 30,
+        fallbackMinCoins: 8,
+        fallbackMaxCoins: 10,
         fromCard: true,
       }),
       particlePreset: 'coin_shower',
@@ -907,7 +916,7 @@
       handlerId: 'wheel_of_fortune_rev',
       displayName: CARD_DISPLAY_NAMES[66],
       flipSfx: 'card_flip_dark',
-      sfx: 'd6_roll',
+      sfx: 'eden_glitch',
       feedbackText: '桌面大洗牌 6s · 随机叠加 2 项异变',
       reward: null,
       aura: null,
@@ -969,7 +978,7 @@
       handlerId: 'death_rev',
       displayName: CARD_DISPLAY_NAMES[69],
       flipSfx: 'card_flip_dark',
-      sfx: 'card_unholy',
+      sfx: 'card_death_mix',
       feedbackText: '暗灰雾气 5s · 4 团白烟召唤后大笑',
       reward: null,
       aura: null,
@@ -1010,7 +1019,8 @@
       handlerId: 'the_devil_rev',
       displayName: CARD_DISPLAY_NAMES[71],
       flipSfx: 'card_flip_dark',
-      sfx: 'card_unholy',
+      sfx: 'red_lightning_burst',
+      giantbook: 'book_of_beast',
       feedbackText: '暗紫红闪电环绕 · 滞空斜向台球弹射',
       reward: null,
       aura: 'dark_lightning',
@@ -1031,7 +1041,7 @@
       handlerId: 'the_tower_rev',
       displayName: CARD_DISPLAY_NAMES[72],
       flipSfx: 'card_flip_dark',
-      sfx: 'card_unholy',
+      sfx: 'rock_crumble',
       feedbackText: '三段式「塌方震宝」：重砸引发 5 处落石烟雾，震出魂心与硬币',
       reward: null,
       aura: null,
@@ -1052,7 +1062,7 @@
       handlerId: 'the_stars_rev',
       displayName: CARD_DISPLAY_NAMES[73],
       flipSfx: 'card_flip_dark',
-      sfx: 'card_holy',
+      sfx: 'card_superholy',
       feedbackText: '二段式「双星降临」：星尘双环绽放，解锁道具并降临金箱子（纯演出不扣状态）',
       reward: null,
       aura: null,
@@ -1114,7 +1124,7 @@
       handlerId: 'judgement_rev',
       displayName: CARD_DISPLAY_NAMES[76],
       flipSfx: 'card_flip_dark',
-      sfx: 'd6_roll',
+      sfx: 'eden_glitch',
       feedbackText: '高速自转 2s 重随 · 切表情吐硬币/星光',
       reward: null,
       aura: null,
@@ -1154,10 +1164,10 @@
   const CARD_HANDLERS = Object.freeze({
     // 1: 0 - 愚者
     1(ctx) {
-      callIf(ctx, 'teleport', 'center');
+      callIf(ctx, 'teleport', 'center', { beamTheme: 'holy_white', playTeleportSfx: true });
       callIf(ctx, 'spawnParticles', 'white_stars', 16);
       callIf(ctx, 'triggerExpression', 'sleepy_chill', 2200);
-      return { ok: true, cardId: 1, key: 'the_fool', fromCard: true, aura: null };
+      return { ok: true, cardId: 1, key: 'the_fool', fromCard: true, aura: null, beamTheme: 'holy_white' };
     },
 
     // 2: I - 魔术师（紫色光环 5 秒 + 朝鼠标连续发射 6 颗紫色追踪泪弹）
@@ -1276,8 +1286,9 @@
       };
     },
 
-    // 4: III - 女皇（暗红狂暴滤镜 + 1.15x 体型 + 2x 移速 + 红烟尾迹 6 秒）
+    // 4: III - 女皇（Giantbook What a Night + 暗红狂暴滤镜 + 1.15x 体型 + 2x 移速 + 红烟尾迹 6 秒）
     4(ctx) {
+      callIf(ctx, 'showGiantbook', 'what_a_night', { durationMs: 1200 });
       callIf(ctx, 'applyTempEffect', {
         filter: 'blood_rage',
         filterDurationMs: 6000,
@@ -1289,12 +1300,12 @@
         trailDurationMs: 6000,
       });
       callIf(ctx, 'spawnSmoke', 10);
-      return { ok: true, cardId: 4, key: 'the_empress', fromCard: true, aura: null };
+      return { ok: true, cardId: 4, key: 'the_empress', fromCard: true, aura: null, giantbook: 'what_a_night' };
     },
 
-    // 5: IV - 皇帝（瞬移到屏幕顶部中央，Boss 出场震慑姿势并触发大坐砸地）
+    // 5: IV - 皇帝（Boss 房暗红/深绯红垂直光柱瞬移到屏幕顶部中央，Boss 出场震慑姿势并触发大坐砸地）
     5(ctx) {
-      callIf(ctx, 'teleport', 'top_center');
+      callIf(ctx, 'teleport', 'top_center', { beamTheme: 'boss_crimson', playTeleportSfx: true });
       callIf(ctx, 'spawnParticles', 'stars', 16);
       callIf(ctx, 'applyTempEffect', {
         scaleMultiplier: 1.18,
@@ -1306,7 +1317,7 @@
       scheduleStep(ctx, 360, () => {
         callIf(ctx, 'triggerSkill', 'slam', { fromCard: true });
       });
-      return { ok: true, cardId: 5, key: 'the_emperor', fromCard: true, aura: null };
+      return { ok: true, cardId: 5, key: 'the_emperor', fromCard: true, aura: null, beamTheme: 'boss_crimson' };
     },
 
     // 6: V - 教皇（桌面掉出 2 颗可点击魂心冰饮，fromCard: true）
@@ -1335,15 +1346,15 @@
       return { ok: true, cardId: 8, key: 'the_chariot', fromCard: true, aura: 'chariot_rainbow' };
     },
 
-    // 9: VIII - 正义（1 把钥匙 + 1 枚随机硬币 + 1 颗随机心，按 0ms / 95ms / 190ms 错峰弹出防吞音）
+    // 9: VIII - 正义（1 把钥匙 + 1 枚随机硬币 + 1 颗随机心，按 0ms / 95ms / 190ms 错峰扇形弹出防吞音且身旁避让）
     9(ctx) {
       const heartKind = safeRng(ctx) < 0.5 ? 'heart_red' : 'heart_soul';
-      callIf(ctx, 'spawnSpecialDrop', 'key', { fromCard: true });
+      callIf(ctx, 'spawnSpecialDrop', 'key', { fromCard: true, fanIndex: 0, fanTotal: 3 });
       scheduleStep(ctx, JUSTICE_DROP_STAGGER_MS[1], () => {
-        callIf(ctx, 'spawnCoin', 'random', { fromCard: true, source: 'card_justice' });
+        callIf(ctx, 'spawnCoin', 'random', { fromCard: true, source: 'card_justice', fanIndex: 1, fanTotal: 3 });
       });
       scheduleStep(ctx, JUSTICE_DROP_STAGGER_MS[2], () => {
-        callIf(ctx, 'spawnSpecialDrop', heartKind, { fromCard: true });
+        callIf(ctx, 'spawnSpecialDrop', heartKind, { fromCard: true, fanIndex: 2, fanTotal: 3 });
       });
       return {
         ok: true,
@@ -1356,12 +1367,12 @@
       };
     },
 
-    // 10: IX - 隐者（瞬移屏幕右下角商店位 + 掉出 10¢ 银币）
+    // 10: IX - 隐者（商店深黄/琥珀垂直光柱瞬移屏幕右下角商店位 + 掉出 10¢ 银币）
     10(ctx) {
-      callIf(ctx, 'teleport', 'bottom_right');
+      callIf(ctx, 'teleport', 'bottom_right', { beamTheme: 'shop_amber', playTeleportSfx: true });
       callIf(ctx, 'spawnParticles', 'stars', 14);
       callIf(ctx, 'spawnCoin', 'dime', { fromCard: true, source: 'card_hermit' });
-      return { ok: true, cardId: 10, key: 'the_hermit', fromCard: true, aura: null };
+      return { ok: true, cardId: 10, key: 'the_hermit', fromCard: true, aura: null, beamTheme: 'shop_amber' };
     },
 
     // 11: X - 命运之轮（2 秒老虎机：3 次快速切表情 -> 50% 喷 2-3 硬币，50% 放屁冒黑烟）
@@ -1425,23 +1436,32 @@
       return { ok: true, cardId: 14, key: 'death', fromCard: true, aura: null };
     },
 
-    // 15: XIV - 节制（委屈抖一下掉脚下血泊 -> 蹦出 2 枚硬币）
+    // 15: XIV - 节制（痛哭脸 + 身上血迹 + 受伤音效 + 脚下血泊 -> 蹦出 2 枚硬币）
     15(ctx) {
-      callIf(ctx, 'triggerExpression', 'shy_pout', 1600);
+      callIf(ctx, 'triggerExpression', 'hurt_cry', 1800);
+      callIf(ctx, 'triggerHurtFeedback', {
+        intensity: 'normal',
+        durationMs: 5200,
+        playSfx: true,
+        includeImpact: false,
+        spawnStain: true,
+        expressionMs: 1800,
+      });
       callIf(ctx, 'applyTempEffect', { shakeIntensity: 5, shakeDurationMs: 360 });
       callIf(ctx, 'spawnBloodStain');
       scheduleStep(ctx, 380, () => {
         callIf(ctx, 'spawnCoin', 'penny', { fromCard: true, source: 'card_temperance' });
         callIf(ctx, 'spawnCoin', 'penny', { fromCard: true, source: 'card_temperance' });
       });
-      return { ok: true, cardId: 15, key: 'temperance', fromCard: true, aura: null };
+      return { ok: true, cardId: 15, key: 'temperance', fromCard: true, aura: null, hurtFeedback: true };
     },
 
-    // 16: XV - 恶魔（暗紫红邪气光环 + unholy! + 螺旋红泪弹幕）
+    // 16: XV - 恶魔（双角羊头 Giantbook + devil_card + 暗紫红邪气光环 + 螺旋红泪弹幕）
     16(ctx) {
+      callIf(ctx, 'showGiantbook', 'book_of_beast', { durationMs: 1200 });
       callIf(ctx, 'applyTempEffect', { aura: 'devil_aura', auraDurationMs: 6000 });
       callIf(ctx, 'triggerSkill', 'spin', { fromCard: true });
-      return { ok: true, cardId: 16, key: 'the_devil', fromCard: true, aura: 'devil_aura' };
+      return { ok: true, cardId: 16, key: 'the_devil', fromCard: true, aura: 'devil_aura', giantbook: 'book_of_beast' };
     },
 
     // 17: XVI - 高塔（整个桌面 workArea 内随机安全位置错峰生成 3 颗红笑脸炸弹：0ms / 90ms / 180ms）
@@ -1480,25 +1500,26 @@
       };
     },
 
-    // 18: XVII - 星星（瞬移左上角宝箱房 + 调用 POCKET_UNLOCK_RANDOM_ITEM：未全图鉴弹羊皮纸，已全图鉴仅播金色星光）
+    // 18: XVII - 星星（宝箱房亮黄/明金垂直光柱瞬移左上角宝箱房 + 调用 POCKET_UNLOCK_RANDOM_ITEM：未全图鉴弹羊皮纸，已全图鉴仅播金色星光）
     18(ctx) {
-      callIf(ctx, 'teleport', 'top_left');
+      callIf(ctx, 'teleport', 'top_left', { beamTheme: 'treasure_gold', playTeleportSfx: true });
       callIf(ctx, 'spawnParticles', 'star_shower', 20);
       callIf(ctx, 'unlockRandomItem');
-      return { ok: true, cardId: 18, key: 'the_stars', fromCard: true, aura: null };
+      return { ok: true, cardId: 18, key: 'the_stars', fromCard: true, aura: null, beamTheme: 'treasure_gold' };
     },
 
-    // 19: XVIII - 月亮（化作烟雾瞬移到屏幕边缘隐蔽角落，再从烟雾中探头）
+    // 19: XVIII - 月亮（冷月蓝白垂直光柱 + 烟雾瞬移到屏幕边缘隐蔽角落，再从光柱中探头）
     19(ctx) {
+      callIf(ctx, 'spawnTeleportBeam', { phase: 'depart', theme: 'moon_blue', playTeleportSfx: true });
       callIf(ctx, 'spawnSmoke', 12);
       callIf(ctx, 'applyTempEffect', { hidden: true, hiddenDurationMs: 350 });
       scheduleStep(ctx, 350, () => {
-        callIf(ctx, 'teleport', 'edge_corner');
+        callIf(ctx, 'teleport', 'edge_corner', { beamTheme: 'moon_blue', skipDepartBeam: true, playTeleportSfx: false });
         callIf(ctx, 'applyTempEffect', { hidden: false, hiddenDurationMs: 0 });
         callIf(ctx, 'spawnSmoke', 10);
         callIf(ctx, 'triggerExpression', 'peek_look', 2400);
       });
-      return { ok: true, cardId: 19, key: 'the_moon', fromCard: true, aura: null };
+      return { ok: true, cardId: 19, key: 'the_moon', fromCard: true, aura: null, beamTheme: 'moon_blue' };
     },
 
     // 20: XIX - 太阳（金色柔和脉冲光晕 + holy! + 满状态 + 原地开心起跳）
@@ -1737,8 +1758,9 @@
       return { ok: true, cardId: 58, key: 'the_high_priestess_rev', fromCard: true, aura: null };
     },
 
-    // 59: III - 女皇？（温和粉红光环 6 秒 + 开心连发慢速漂浮小红泪泡）
+    // 59: III - 女皇？（Giantbook Morning Sun + 温和粉红光环 6 秒 + 开心连发慢速漂浮小红泪泡）
     59(ctx) {
+      callIf(ctx, 'showGiantbook', 'morning_sun', { durationMs: 1200 });
       callIf(ctx, 'applyTempEffect', { aura: 'pink_gentle', auraDurationMs: 6000 });
       callIf(ctx, 'triggerExpression', 'happy_giggle', 2600);
       for (let i = 0; i < 6; i += 1) {
@@ -1752,15 +1774,16 @@
           });
         });
       }
-      return { ok: true, cardId: 59, key: 'the_empress_rev', fromCard: true, aura: 'pink_gentle' };
+      return { ok: true, cardId: 59, key: 'the_empress_rev', fromCard: true, aura: 'pink_gentle', giantbook: 'morning_sun' };
     },
 
-    // 60: IV - 皇帝？（原地炸烟雾消失 1.5 秒 -> 怒气/挑战姿态高速俯冲回桌面中央）
+    // 60: IV - 皇帝？（起/落点 Boss 房暗红/深绯红垂直光柱 + 烟雾消失 1.5 秒 -> 怒气/挑战姿态高速俯冲回桌面中央并大坐）
     60(ctx) {
+      callIf(ctx, 'spawnTeleportBeam', { phase: 'depart', theme: 'boss_crimson', playTeleportSfx: true });
       callIf(ctx, 'spawnSmoke', 14);
       callIf(ctx, 'applyTempEffect', { hidden: true, hiddenDurationMs: 1500 });
       scheduleStep(ctx, 1500, () => {
-        callIf(ctx, 'teleport', 'center');
+        callIf(ctx, 'teleport', 'center', { beamTheme: 'boss_crimson', skipDepartBeam: true, playTeleportSfx: false });
         callIf(ctx, 'applyTempEffect', {
           hidden: false,
           hiddenDurationMs: 0,
@@ -1771,7 +1794,7 @@
         callIf(ctx, 'triggerSkill', 'slam', { fromCard: true });
         callIf(ctx, 'spawnSmoke', 10);
       });
-      return { ok: true, cardId: 60, key: 'the_emperor_rev', fromCard: true, aura: null };
+      return { ok: true, cardId: 60, key: 'the_emperor_rev', fromCard: true, aura: null, beamTheme: 'boss_crimson' };
     },
 
     // 61: V - 教皇？（惨白冷光 + 咔哒骨裂质感 + 短暂变瘦/半透明幽灵态 5 秒 + 少量恢复）
@@ -1788,10 +1811,18 @@
       return { ok: true, cardId: 61, key: 'the_hierophant_rev', fromCard: true, aura: null };
     },
 
-    // 62: VI - 恋人？（消耗糖梅状态换取 1 件未收集道具；解锁播报统一对齐 XVII - 星星，全图鉴仅播金色星光）
+    // 62: VI - 恋人？（痛哭脸 + 身上血迹 + 受伤音效 + 消耗状态换取 1 件未收集道具；全图鉴仅播金色星光）
     62(ctx) {
       const statusCost = { vitality: 15, fullness: 15, mood: 10, reason: 'card_lovers_rev' };
-      callIf(ctx, 'triggerExpression', 'shy_pout', 1600);
+      callIf(ctx, 'triggerExpression', 'hurt_cry', 1800);
+      callIf(ctx, 'triggerHurtFeedback', {
+        intensity: 'normal',
+        durationMs: 5200,
+        playSfx: true,
+        includeImpact: false,
+        spawnStain: true,
+        expressionMs: 1800,
+      });
       callIf(ctx, 'spawnBloodStain');
       callIf(ctx, 'consumePetStatus', statusCost);
       scheduleStep(ctx, 420, () => {
@@ -1804,6 +1835,7 @@
         key: 'the_lovers_rev',
         fromCard: true,
         aura: null,
+        hurtFeedback: true,
         statusCost: { vitality: 15, fullness: 15, mood: 10 },
         unlocksItem: true,
       };
@@ -1855,22 +1887,27 @@
       };
     },
 
-    // 65: IX - 隐者？（收银机清场：有闲置硬币吸干入账，无硬币则掏出 2 枚硬币）
+    // 65: IX - 隐者？（完整重做：删除 1–2 件已收集道具（保护 #416）-> "-" 羊皮纸 -> 散落 15–30 枚普通硬币（0 道具兜底 8–10 枚）-> shy_pout 嘟嘴吸回入账）
     65(ctx) {
-      const collectedCount = Number(callIf(ctx, 'collectAllDesktopCoins')) || 0;
-      if (collectedCount > 0) {
-        callIf(ctx, 'spawnParticles', 'coin_shower', 16);
-      } else {
-        callIf(ctx, 'spawnCoin', 'penny', { fromCard: true, source: 'card_hermit_rev' });
-        callIf(ctx, 'spawnCoin', 'penny', { fromCard: true, source: 'card_hermit_rev' });
-      }
+      const hermitSpec = {
+        minRemove: 1,
+        maxRemove: 2,
+        excludeIds: [416],
+        minCoins: 15,
+        maxCoins: 30,
+        fallbackMinCoins: 8,
+        fallbackMaxCoins: 10,
+      };
+      const execRes = callIf(ctx, 'executeReverseHermit', hermitSpec);
+      callIf(ctx, 'spawnParticles', 'coin_shower', 18);
       return {
         ok: true,
         cardId: 65,
         key: 'the_hermit_rev',
         fromCard: true,
         aura: null,
-        collectedCount,
+        hermitSpec,
+        execRes: execRes || null,
       };
     },
 
@@ -1905,7 +1942,7 @@
           patch.filter = 'hue_shift';
           patch.filterDurationMs = 6000;
         } else if (mod === 'teleport') {
-          callIf(ctx, 'teleport', 'random');
+          callIf(ctx, 'teleport', 'random', { beamTheme: 'glitch_violet', playTeleportSfx: true });
         }
       }
       if (Object.keys(patch).length > 0) {
@@ -1983,8 +2020,9 @@
       return { ok: true, cardId: 70, key: 'temperance_rev', fromCard: true, aura: null };
     },
 
-    // 71: XV - 恶魔？（暗紫红闪电环绕 + unholy! + 滞空悬停后高速斜向台球弹射）
+    // 71: XV - 恶魔？（双角羊头 Giantbook + red_lightning_burst + 暗紫红闪电环绕 + 滞空悬停后高速斜向台球弹射）
     71(ctx) {
+      callIf(ctx, 'showGiantbook', 'book_of_beast', { durationMs: 1200 });
       callIf(ctx, 'applyTempEffect', {
         aura: 'dark_lightning',
         auraDurationMs: 4500,
@@ -1995,7 +2033,7 @@
       scheduleStep(ctx, 450, () => {
         callIf(ctx, 'triggerSkill', 'bounce', { durationMs: 2600, fromCard: true });
       });
-      return { ok: true, cardId: 71, key: 'the_devil_rev', fromCard: true, aura: 'dark_lightning' };
+      return { ok: true, cardId: 71, key: 'the_devil_rev', fromCard: true, aura: 'dark_lightning', giantbook: 'book_of_beast' };
     },
 
     // 72: XVI - 高塔？（三段式「塌方震宝」约 1.8s：重砸震屏 -> 5 处落石烟雾/裂痕 -> 震出 1 魂心 + 2 硬币高概率含金硬币）
@@ -2008,13 +2046,12 @@
               minDist: 140,
             });
 
-      // 阶段 1（0ms）：糖梅触发 slam（fromCard: true）并叠加轻微震屏与低沉闷响
+      // 阶段 1（0ms）：糖梅触发 slam（fromCard: true；第 19 帧招式原生播 slam，t=0 仅由 CARD_EFFECT_TABLE[72].sfx 播 rock_crumble，消除重复 slam）
       callIf(ctx, 'triggerSkill', 'slam', { fromCard: true });
       callIf(ctx, 'applyTempEffect', {
         shakeIntensity: 6,
         shakeDurationMs: 520,
       });
-      callIf(ctx, 'playSfx', 'slam', { volumeScale: 0.92 });
       callIf(ctx, 'spawnShockwave', { size: 'large', color: '#78716c', durationMs: 480, fromCard: true });
 
       // 阶段 2（280ms 起按 110ms 错峰）：桌面随机 5 处安全位置炸开深灰/岩土色落石烟雾与裂痕污渍
@@ -2127,13 +2164,12 @@
 
     // 73: XVII - 星星？（二段式「双星降临」约 2.2s，纯演出不扣状态：轻浮星光 -> 左右错峰 350ms 炸开慢速星尘环并兑现双份惊喜）
     73(ctx) {
-      // 阶段 1（0ms）：糖梅短暂轻浮 + 金色星光环绕闪烁 + 圣洁星光音（零状态扣除）
+      // 阶段 1（0ms）：糖梅短暂轻浮 + 金色星光环绕闪烁（card_superholy 仅由 CARD_EFFECT_TABLE[73].sfx 播 1 次，修复同帧双播）
       callIf(ctx, 'applyTempEffect', {
         hoverLiftPx: 26,
         hoverLiftDurationMs: 2150,
       });
       callIf(ctx, 'spawnParticles', 'star_shower', 18);
-      callIf(ctx, 'playSfx', 'card_holy', { volumeScale: 0.92 });
       scheduleStep(ctx, 320, () => {
         callIf(ctx, 'spawnParticles', 'stars', 14);
       });
@@ -2184,16 +2220,16 @@
       };
     },
 
-    // 74: XVIII - 月亮？（深红神秘闪光瞬移到最远角落 + 4 秒红雾滤镜）
+    // 74: XVIII - 月亮？（红隐藏房鲜红垂直光柱瞬移到最远角落 + 4 秒红雾滤镜）
     74(ctx) {
       callIf(ctx, 'spawnParticles', 'shadow_burst', 16);
-      callIf(ctx, 'teleport', 'farthest_corner');
+      callIf(ctx, 'teleport', 'farthest_corner', { beamTheme: 'red_secret', playTeleportSfx: true });
       callIf(ctx, 'applyTempEffect', {
         filter: 'crimson_mist',
         filterDurationMs: 4000,
       });
       callIf(ctx, 'spawnParticles', 'shadow_burst', 14);
-      return { ok: true, cardId: 74, key: 'the_moon_rev', fromCard: true, aura: null };
+      return { ok: true, cardId: 74, key: 'the_moon_rev', fromCard: true, aura: null, beamTheme: 'red_secret' };
     },
 
     // 75: XIX - 太阳？（半透明幽灵滤镜 alpha: 0.45 持续 6 秒悄无声息飘荡）
@@ -2239,7 +2275,8 @@
         callIf(ctx, 'applyTempEffect', { hidden: true, hiddenDurationMs: 1740 });
       });
       scheduleStep(ctx, 2000, () => {
-        callIf(ctx, 'teleport', 'opposite_half_random');
+        // #77 XXI - 世界？严格保留钻洞烟雾演出，不触发垂直传送光柱与 pill_teleport
+        callIf(ctx, 'teleport', 'opposite_half_random', { beam: false, playTeleportSfx: false });
         callIf(ctx, 'applyTempEffect', { hidden: false, hiddenDurationMs: 0 });
         callIf(ctx, 'spawnSmoke', 12);
         callIf(ctx, 'spawnCoin', 'penny', { fromCard: true, source: 'card_world_rev' });

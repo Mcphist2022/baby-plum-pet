@@ -78,6 +78,7 @@ const CHANNELS = Object.freeze({
   POCKET_COLLECT_CARD: 'baby-plum:pocket-collect-card',
   POCKET_COLLECT_PILL: 'baby-plum:pocket-collect-pill',
   POCKET_UNLOCK_RANDOM_ITEM: 'baby-plum:pocket-unlock-random-item',
+  POCKET_REMOVE_RANDOM_ITEMS: 'baby-plum:pocket-remove-random-items',
   DEV_TRIGGER: 'baby-plum:dev-trigger',
   DEV_TRIGGER_RESULT: 'baby-plum:dev-trigger-result',
   DEBUG_CONSOLE_INVOKE: 'debug-console:invoke',
@@ -296,6 +297,13 @@ const babyPlumApi = Object.freeze({
       const count = Number.isSafeInteger(payload.count) && payload.count > 0 ? Math.min(30, payload.count) : 0;
       if (count > 0) {
         ipcRenderer.send(CHANNELS.ECONOMY_EARN, { source: 'golden_burst', count });
+      }
+      return;
+    }
+    if (payload.source === 'hermit_burst') {
+      const count = Number.isSafeInteger(payload.count) && payload.count > 0 ? Math.min(30, payload.count) : 0;
+      if (count > 0) {
+        ipcRenderer.send(CHANNELS.ECONOMY_EARN, { source: 'hermit_burst', count });
       }
       return;
     }
@@ -673,6 +681,29 @@ const babyPlumApi = Object.freeze({
    */
   unlockRandomItem() {
     return ipcRenderer.invoke(CHANNELS.POCKET_UNLOCK_RANDOM_ITEM);
+  },
+
+  /**
+   * 逆位 IX - 隐者？专属：随机移除 1–2 件已收集道具（始终保护 #416 深口袋）并持久化广播。
+   */
+  removeRandomItems(options = null) {
+    const o = options && typeof options === 'object' ? options : {};
+    const minCount =
+      Number.isSafeInteger(Number(o.minCount)) && Number(o.minCount) >= 1 && Number(o.minCount) <= 2
+        ? Number(o.minCount)
+        : 1;
+    const maxCount =
+      Number.isSafeInteger(Number(o.maxCount)) && Number(o.maxCount) >= minCount && Number(o.maxCount) <= 2
+        ? Number(o.maxCount)
+        : Math.max(minCount, 2);
+    const excludeIds = Array.isArray(o.excludeIds)
+      ? Array.from(new Set([...o.excludeIds.map(Number).filter((n) => Number.isSafeInteger(n) && n > 0), 416]))
+      : [416];
+    return ipcRenderer.invoke(CHANNELS.POCKET_REMOVE_RANDOM_ITEMS, {
+      minCount,
+      maxCount,
+      excludeIds,
+    });
   },
 
   /**

@@ -498,31 +498,27 @@ test('Batch5B-3: PetTempEffectController 全通道自动复原 + reset() 清场 
   assert.equal(sm.getState(), 'idle');
   assert.equal(sm.isPetVisible(), true);
 
-  // 逆位 IX - 隐者？：桌面有硬币时一键吸干；无硬币时吐 2 枚 fromCard: true 硬币
+  // 逆位 IX - 隐者？（v1.0.3 Batch 2B 重做）：触发 executeReverseHermit（删 1–2 道具排除 #416 + 15–30 枚自动吸回硬币）
   const coinPool = new CoinPool({ eventBus: bus });
   coinPool.spawnCoin({ kind: 'penny', originX: 300, originY: 300, fromCard: true });
   coinPool.spawnCoin({ kind: 'nickel', originX: 340, originY: 300, fromCard: true });
   const collected = coinPool.collectAllActiveCoins(2000);
   assert.equal(collected.length, 2);
   assert.ok(collected.every((c) => c.fromCard === true));
-  const hermitWithCoins = cardEffects.executeCardEffect(65, {
-    collectAllDesktopCoins: () => 2,
-    spawnCoin: () => {
-      throw new Error('should not spawn fallback coins when desktop coins were swept');
+
+  let hermitCalledSpec = null;
+  const hermitRes = cardEffects.executeCardEffect(65, {
+    executeReverseHermit: (spec) => {
+      hermitCalledSpec = spec;
+      return { started: true };
     },
     spawnParticles: () => {},
   });
-  assert.equal(hermitWithCoins.collectedCount, 2);
-
-  let fallbackSpawned = 0;
-  cardEffects.executeCardEffect(65, {
-    collectAllDesktopCoins: () => 0,
-    spawnCoin: (_k, opts) => {
-      assert.equal(opts.fromCard, true);
-      fallbackSpawned += 1;
-    },
-  });
-  assert.equal(fallbackSpawned, 2);
+  assert.equal(hermitRes.ok, true);
+  assert.ok(hermitCalledSpec, 'card #65 must invoke executeReverseHermit');
+  assert.deepEqual(hermitCalledSpec.excludeIds, [416]);
+  assert.equal(hermitCalledSpec.minCoins, 15);
+  assert.equal(hermitCalledSpec.maxCoins, 30);
 });
 
 test('Batch5B-4: 桌面 6 类拾取物（卡牌/药丸/红心/魂心/钥匙/硬币）悬停无圆环、统一 -2px 微抬 + 1.06× 微放大且不改 hitTest', () => {

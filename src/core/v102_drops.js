@@ -709,6 +709,148 @@
     }
   }
 
+  /**
+   * 计算糖梅水平遮挡禁区半宽：currentPet.hitRadius * combinedTempScale + dropRadius + 14。
+   */
+  function computePetClearHalfW(options = {}) {
+    if (Number.isFinite(options.petClearHalfW) && options.petClearHalfW > 0) {
+      return Math.ceil(options.petClearHalfW);
+    }
+    const petHitRadius =
+      Number.isFinite(options.petHitRadius) && options.petHitRadius > 0 ? options.petHitRadius : 44;
+    const petTempScale =
+      Number.isFinite(options.petTempScale) && options.petTempScale > 0 ? options.petTempScale : 1;
+    const dropRadius =
+      Number.isFinite(options.dropRadius) && options.dropRadius >= 0 ? options.dropRadius : 24;
+    return Math.ceil(petHitRadius * petTempScale + dropRadius + 14);
+  }
+
+  /**
+   * 计算全量可拾取掉落物身旁安全落点（Batch 2C）：
+   *   - 强制落在糖梅左右两侧禁区之外（|landX - petX| >= petClearHalfW），严禁落在糖梅正后方或命中圆重合区；
+   *   - 贴屏边时优先向 workArea 剩余空间更宽的一侧抛出；
+   *   - 同次多件连掉（fanIndex / fanTotal）在左右两侧错开扇形散落且不越界。
+   */
+  function computeSideClearLanding(options = {}) {
+    const vw =
+      options.viewport && Number.isFinite(options.viewport.width) && options.viewport.width > 0
+        ? options.viewport.width
+        : 1280;
+    const vh =
+      options.viewport && Number.isFinite(options.viewport.height) && options.viewport.height > 0
+        ? options.viewport.height
+        : 720;
+    const wa = options.workArea && typeof options.workArea === 'object' ? options.workArea : null;
+    const ax = wa && Number.isFinite(wa.x) ? Math.max(0, wa.x) : 0;
+    const ay = wa && Number.isFinite(wa.y) ? Math.max(0, wa.y) : 0;
+    const aw = wa && Number.isFinite(wa.width) && wa.width > 0 ? wa.width : vw;
+    const ah = wa && Number.isFinite(wa.height) && wa.height > 0 ? wa.height : vh;
+
+    const margin = Number.isFinite(options.margin) && options.margin >= 0 ? options.margin : 48;
+    const minX = ax + margin;
+    const maxX = Math.max(minX, Math.min(vw - margin, ax + aw - margin));
+    const minY = ay + margin;
+    const maxY = Math.max(minY, Math.min(vh - margin, ay + ah - margin));
+
+    const petX = Number.isFinite(options.petX)
+      ? options.petX
+      : Number.isFinite(options.originX)
+        ? options.originX
+        : (minX + maxX) / 2;
+    const petY = Number.isFinite(options.petY)
+      ? options.petY
+      : Number.isFinite(options.originY)
+        ? options.originY
+        : (minY + maxY) / 2;
+    const originX = Number.isFinite(options.originX) ? options.originX : petX;
+    const originY = Number.isFinite(options.originY) ? options.originY : petY;
+
+    const clearHalfW = computePetClearHalfW(options);
+    const rand01 = () => {
+      const r = typeof options.random === 'function' ? Number(options.random()) : Math.random();
+      if (!Number.isFinite(r)) return 0.5;
+      return Math.min(0.999999, Math.max(0, r));
+    };
+
+    const leftSpace = Math.max(0, petX - minX);
+    const rightSpace = Math.max(0, maxX - petX);
+    const canLeft = leftSpace >= clearHalfW;
+    const canRight = rightSpace >= clearHalfW;
+
+    const hasFan =
+      Number.isSafeInteger(options.fanIndex) &&
+      options.fanIndex >= 0 &&
+      Number.isSafeInteger(options.fanTotal) &&
+      options.fanTotal > 1;
+
+    let side;
+    if (canLeft && !canRight) {
+      side = -1;
+    } else if (canRight && !canLeft) {
+      side = 1;
+    } else if (!canLeft && !canRight) {
+      side = rightSpace >= leftSpace ? 1 : -1;
+    } else if (options.preferredSide === -1 || options.preferredSide === 1) {
+      side = options.preferredSide;
+    } else if (hasFan) {
+      const widerFirst = rightSpace >= leftSpace ? 1 : -1;
+      side = options.fanIndex % 2 === 0 ? widerFirst : -widerFirst;
+    } else if (Number.isFinite(options.rawTargetX) && Math.abs(options.rawTargetX - petX) >= 4) {
+      side = options.rawTargetX >= petX ? 1 : -1;
+    } else {
+      side = rand01() < 0.5 ? -1 : 1;
+    }
+
+    const extraMax =
+      Number.isFinite(options.extraScatterX) && options.extraScatterX >= 0 ? options.extraScatterX : 46;
+    const fanTier = hasFan ? Math.floor(options.fanIndex / 2) : 0;
+    const fanSpreadX = hasFan ? fanTier * 30 + (options.fanIndex % 2) * 8 : rand01() * extraMax;
+    const baseDist = clearHalfW + fanSpreadX;
+
+    let landX;
+    if (Number.isFinite(options.rawTargetX) && Math.abs(options.rawTargetX - petX) >= clearHalfW) {
+      landX = Math.min(maxX, Math.max(minX, options.rawTargetX));
+      if (Math.abs(landX - petX) < clearHalfW) {
+        landX = Math.min(maxX, Math.max(minX, petX + side * baseDist));
+      }
+    } else {
+      landX = Math.min(maxX, Math.max(minX, petX + side * baseDist));
+    }
+
+    if (Math.abs(landX - petX) < clearHalfW) {
+      const altSide = -side;
+      const altCan = altSide < 0 ? canLeft : canRight;
+      if (altCan) {
+        side = altSide;
+        landX = Math.min(maxX, Math.max(minX, petX + side * baseDist));
+      } else {
+        side = rightSpace >= leftSpace ? 1 : -1;
+        landX = side > 0 ? maxX : minX;
+      }
+    }
+
+    let landY;
+    if (Number.isFinite(options.rawTargetY)) {
+      landY = Math.min(maxY, Math.max(minY, options.rawTargetY));
+    } else if (hasFan) {
+      const sideIdx = Math.floor(options.fanIndex / 2);
+      const sideCount = Math.max(1, Math.ceil(options.fanTotal / 2));
+      const centered = sideCount > 1 ? (sideIdx / (sideCount - 1) - 0.5) * 2 : 0;
+      const fanY = centered * 52 + (options.fanIndex % 2 === 0 ? -8 : 14);
+      landY = Math.min(maxY, Math.max(minY, originY + fanY));
+    } else {
+      const ySpread = Number.isFinite(options.ySpread) && options.ySpread >= 0 ? options.ySpread : 56;
+      landY = Math.min(maxY, Math.max(minY, originY + (rand01() - 0.5) * ySpread + 8));
+    }
+
+    return {
+      x: Math.round(landX),
+      y: Math.round(landY),
+      side,
+      clearHalfW,
+    };
+  }
+
   return {
     MAX_WHEEL_LUCK,
     MAX_DAILY_LUCK,
@@ -741,6 +883,8 @@
     computeWheelDistribution,
     calcChestLoot,
     simulateGoldenPennyBurst,
+    computePetClearHalfW,
+    computeSideClearLanding,
     V102DropEngine,
   };
 });

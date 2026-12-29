@@ -203,12 +203,15 @@ test('Batch7-1: 药丸 ???/Zzz 原版游戏字体羊皮纸铭牌 + 漂亮苍蝇�
   const spawned34 = [];
   const res34 = pillEffects.executePillEffect(34, {
     spawnCompanion: (kind, opts) => spawned34.push({ kind, opts }),
+    spawnSmoke: () => {},
     spawnParticles: () => {},
     playSfx: () => {},
+    schedule: (_ms, fn) => fn(),
   });
   assert.equal(res34.ok, true);
-  assert.equal(spawned34.length, 3);
-  assert.ok(spawned34.every((s) => s.kind === 'attack_fly' && s.opts.fromPill === true));
+  assert.ok(spawned34.some((s) => s.kind === 'poop' && s.opts.fromPill === true));
+  assert.equal(spawned34.filter((s) => s.kind === 'blue_spider' && s.opts.fromPill === true).length, 3);
+  assert.equal(spawned34.filter((s) => s.kind === 'attack_fly').length, 0);
 
   const spawned35 = [];
   const res35 = pillEffects.executePillEffect(35, {
@@ -503,7 +506,8 @@ test('Batch7-3: 4 张塔罗牌精修（XVI-塔全屏3炸弹、XVI-塔？三段�
   assert.equal(starsNormal.res.ok, true);
   assert.equal(starsNormal.res.pureSpectacle, true);
   assert.equal(starsNormal.log.statusConsumed, 0, 'XVII-Stars? MUST NOT consume any pet status');
-  assert.ok(starsNormal.log.sfx.includes('card_holy'));
+  assert.equal(cardEffects.getCardEffect(73).sfx, 'card_superholy');
+  assert.equal(starsNormal.log.sfx.includes('card_holy'), false, '#73 handler must NOT double-play card_holy');
   assert.ok(starsNormal.log.patches.some((p) => p.hoverLiftPx > 0));
   const ringDelays = starsNormal.sched.filter((s) => s.delayMs === 650 || s.delayMs === 1000).map((s) => s.delayMs);
   assert.deepEqual(ringDelays, [650, 1000], 'left/right stardust rings must stagger by 350ms (650ms & 1000ms)');
@@ -769,8 +773,8 @@ test('Batch7-5: 台球收尾 !runtime.fromChest 守卫 + package.json/build_dist
     assert.ok(cleanCfg.files.includes(rule), `dist:clean files must include ${rule}`);
   }
 
-  // 3. 资产清单严禁新增/修改：严格保持 68 核心 + 77 扩展 = 145 项
+  // 3. 资产清单精确校验（v1.0.3 Batch 2B：68 核心 + 95 扩展 = 163 项）
   assert.equal(manifest.CORE_REQUIRED_FILES.length, 68);
-  assert.equal(manifest.V102_EXTENDED_FILES.length, 77);
-  assert.equal(manifest.ALL_ACTIVE_FILES.length, 145);
+  assert.equal(manifest.V102_EXTENDED_FILES.length, 95);
+  assert.equal(manifest.ALL_ACTIVE_FILES.length, 163);
 });

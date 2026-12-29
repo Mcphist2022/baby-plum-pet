@@ -1461,10 +1461,10 @@ test('Batch 1A P0-1: inspectActiveAssetsStatus 分级检测（none / extended / 
   assert.deepEqual(coreMissingStatus.core.missing, ['babyplum.png']);
   assert.deepEqual(coreMissingStatus.extended.missing, extendedFiles);
 
-  // 4. 默认清单导出校验：68 核心 + 77 扩展（Batch 6A 含箱子 5 项 + 药丸伴随物 10 贴图/骨架 + 7 细分音效）+ ALL_ACTIVE_FILES 兼容别名
+  // 4. 默认清单导出校验：68 核心 + 95 扩展（含 Batch 2B 新增 18 项 = 163 总活跃）+ ALL_ACTIVE_FILES 兼容别名
   assert.equal(manifest.CORE_REQUIRED_FILES.length, 68);
-  assert.equal(manifest.V102_EXTENDED_FILES.length, 77);
-  assert.equal(manifest.ALL_ACTIVE_FILES.length, 145);
+  assert.equal(manifest.V102_EXTENDED_FILES.length, 95);
+  assert.equal(manifest.ALL_ACTIVE_FILES.length, 163);
   assert.deepEqual(manifest.ALL_ACTIVE_FILES, manifest.REQUIRED_ACTIVE_FILES);
 });
 
@@ -1757,7 +1757,7 @@ test('Batch 1B-3: pocket_catalog.js 与老用户 68 核心降级（缺 v1.0.2 �
   assert.equal(status.coreMissing, false);
   assert.equal(status.extendedMissing, true);
   assert.equal(status.missingTier, 'extended');
-  assert.equal(status.extended.missing.length, 77);
+  assert.equal(status.extended.missing.length, 95);
 
   // pocket_catalog 缺失或损坏时静默返回 null / ready:false，绝不抛错
   assert.equal(pocketCatalogCore.loadPocketCatalog({ rawAssetResolver: () => null }), null);

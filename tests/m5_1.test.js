@@ -27,6 +27,7 @@ const {
   PetStateMachine,
   HAPPY_ANIM_CONFIG,
   DEFAULT_IDLE_ACTIONS_CONFIG,
+  IDLE_ACTION_POOL_IDS,
   MICRO_EXPRESSION_IDS,
 } = require('../src/pet/state_machine.js');
 const { Pomodoro } = require('../src/features/pomodoro.js');
@@ -1372,7 +1373,7 @@ test('M5.2-4 喂食开心闭环：从桌面静置动作池随机抽取不同动�
   const bossAnm2 = parseAnm2Xml(BOSS_XML);
   const fruityAnm2 = parseAnm2Xml(FRUITY_XML);
   assert.equal(HAPPY_ANIM_CONFIG.animName, 'Idle');
-  assert.deepEqual([...HAPPY_ANIM_CONFIG.pool], [...MICRO_EXPRESSION_IDS]);
+  assert.deepEqual([...HAPPY_ANIM_CONFIG.pool], [...IDLE_ACTION_POOL_IDS]);
   assert.equal(HAPPY_ANIM_CONFIG.sfxName, 'flute');
 
   const bus = new EventBus();

@@ -55,6 +55,15 @@
   const WORK_AREA_MARGIN_PX = 58;
   const CHEST_SCATTER_MIN_PX = 64;
   const CHEST_SCATTER_MAX_PX = 124;
+  const FLY_ORBIT_ELLIPSE_Y_RATIO = 0.5;
+  const CHEST_FRICTION_RATE = 4.8;
+  const CHEST_STOP_SPEED_PX_S = 6;
+  const CHEST_WALL_RESTITUTION = 0.6;
+  const CHEST_PAIR_RESTITUTION = 0.55;
+  const CHEST_MAX_SPEED_PX_S = 880;
+  const CHEST_COLLISION_RADIUS_PX = 28;
+  const CHEST_BUMP_SFX_COOLDOWN_MS = 250;
+  const CHEST_BUMP_SFX_VOLUME_SCALE = 0.42;
 
   const COMPANION_KINDS = Object.freeze([
     'fly_orbital',
@@ -201,6 +210,11 @@
     chestHitCenterOffsetY: CHEST_HIT_CENTER_OFFSET_Y,
     chestDropSoundTick: CHEST_DROP_SOUND_TICK,
     chestRingStaggerMs: CHEST_RING_STAGGER_MS,
+    flyOrbitEllipseYRatio: FLY_ORBIT_ELLIPSE_Y_RATIO,
+    chestWallRestitution: CHEST_WALL_RESTITUTION,
+    chestFrictionRate: CHEST_FRICTION_RATE,
+    chestBumpSfxCooldownMs: CHEST_BUMP_SFX_COOLDOWN_MS,
+    chestCollisionRadiusPx: CHEST_COLLISION_RADIUS_PX,
   });
 
   function isValidCompanionKind(kind) {
@@ -260,6 +274,10 @@
       orbitAngle: 0,
       orbitRadius: 54,
       orbitSpeed: 3.0,
+      effectiveOrbitRx: 54,
+      effectiveOrbitRy: 27,
+      depthLayer: 'back',
+      depthScale: 1,
       followOffsetX: 0,
       followOffsetY: 0,
       followSpeedPxPerSec: 155,
@@ -315,6 +333,10 @@
     slot.orbitAngle = 0;
     slot.orbitRadius = 54;
     slot.orbitSpeed = 3.0;
+    slot.effectiveOrbitRx = 54;
+    slot.effectiveOrbitRy = 27;
+    slot.depthLayer = 'back';
+    slot.depthScale = 1;
     slot.followOffsetX = 0;
     slot.followOffsetY = 0;
     slot.followSpeedPxPerSec = 155;
@@ -393,6 +415,7 @@
         this._slots.push(createEmptySlot(`comp_${i + 1}`));
       }
       this._nextSpawnSeq = 0;
+      this._lastChestBumpSfxAt = -Infinity;
     }
 
     /**
@@ -457,6 +480,242 @@
     _emitAudio(name, volumeScale = 1.0) {
       if (!name || !this._eventBus || typeof this._eventBus.emit !== 'function') return;
       this._eventBus.emit('audio:play', { name, volumeScale });
+    }
+
+    _emitChestBumpSfx(nowMs = Date.now()) {
+      const ts = Number.isFinite(nowMs) ? nowMs : Date.now();
+      if (ts - this._lastChestBumpSfxAt < CHEST_BUMP_SFX_COOLDOWN_MS) return false;
+      this._lastChestBumpSfxAt = ts;
+      this._emitAudio('chest_drop', CHEST_BUMP_SFX_VOLUME_SCALE);
+      return true;
+    }
+
+    _isChestMovable(slot) {
+      if (!slot || !slot.active || !isChestCompanionKind(slot.kind)) return false;
+      if (slot.phase === 'opening' || slot.phase === 'opened') return false;
+      if (slot.phase === 'idle') return true;
+      if (slot.phase === 'appear') {
+        const dropTick = Number.isFinite(slot.dropSoundTick) ? slot.dropSoundTick : CHEST_DROP_SOUND_TICK;
+        return slot.startDelayMs <= 0 && slot.animTick >= dropTick;
+      }
+      return false;
+    }
+
+    _clampChestVelocity(slot) {
+      const spd = Math.hypot(slot.vx, slot.vy);
+      if (spd > CHEST_MAX_SPEED_PX_S && spd > 0) {
+        const ratio = CHEST_MAX_SPEED_PX_S / spd;
+        slot.vx *= ratio;
+        slot.vy *= ratio;
+      }
+    }
+
+    _resolveChestToChestCollisions(bounds, nowMs) {
+      const movable = [];
+      for (let i = 0; i < this._slots.length; i += 1) {
+        if (this._isChestMovable(this._slots[i])) {
+          movable.push(this._slots[i]);
+        }
+      }
+      if (movable.length < 2) return 0;
+
+      const minDist = CHEST_COLLISION_RADIUS_PX * 2;
+      let collisions = 0;
+      for (let i = 0; i < movable.length; i += 1) {
+        const a = movable[i];
+        for (let j = i + 1; j < movable.length; j += 1) {
+          const b = movable[j];
+          const acy = a.y - CHEST_HIT_CENTER_OFFSET_Y;
+          const bcy = b.y - CHEST_HIT_CENTER_OFFSET_Y;
+          const dx = b.x - a.x;
+          const dy = bcy - acy;
+          const dist = Math.hypot(dx, dy);
+          if (dist >= minDist) continue;
+
+          collisions += 1;
+          let nx;
+          let ny;
+          if (dist > 0.001) {
+            nx = dx / dist;
+            ny = dy / dist;
+          } else {
+            const fallbackAng = ((i + 1) * 1.7 + j * 2.3) % (Math.PI * 2);
+            nx = Math.cos(fallbackAng);
+            ny = Math.sin(fallbackAng);
+          }
+
+          const overlap = (minDist - dist) * 0.5;
+          a.x -= nx * overlap;
+          a.y -= ny * overlap;
+          b.x += nx * overlap;
+          b.y += ny * overlap;
+          if (bounds) {
+            a.x = clamp(a.x, bounds.left, bounds.right);
+            a.y = clamp(a.y, bounds.top, bounds.bottom);
+            b.x = clamp(b.x, bounds.left, bounds.right);
+            b.y = clamp(b.y, bounds.top, bounds.bottom);
+          }
+
+          const relVn = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
+          if (relVn < 0) {
+            const impulse = (-(1 + CHEST_PAIR_RESTITUTION) * relVn) * 0.5;
+            a.vx -= impulse * nx;
+            a.vy -= impulse * ny;
+            b.vx += impulse * nx;
+            b.vy += impulse * ny;
+            this._clampChestVelocity(a);
+            this._clampChestVelocity(b);
+            if (-relVn >= 45) {
+              this._emitChestBumpSfx(nowMs);
+            }
+          }
+        }
+      }
+      return collisions;
+    }
+
+    /**
+     * 红笑脸炸弹爆炸对箱子施加按距离衰减的径向击飞冲量（绝不误触开箱）。
+     */
+    applyBlastImpulse(bx, by, blastRadius = 220, options = null) {
+      if (!Number.isFinite(bx) || !Number.isFinite(by)) return 0;
+      const opts = options && typeof options === 'object' ? options : {};
+      const maxR = Math.max(80, Number.isFinite(blastRadius) && blastRadius > 0 ? blastRadius : 220);
+      const strength = Number.isFinite(opts.strength) && opts.strength > 0 ? opts.strength : 680;
+      const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+      let affected = 0;
+
+      for (let i = 0; i < this._slots.length; i += 1) {
+        const slot = this._slots[i];
+        if (!this._isChestMovable(slot)) continue;
+        const cx = slot.x;
+        const cy = slot.y - CHEST_HIT_CENTER_OFFSET_Y;
+        const dx = cx - bx;
+        const dy = cy - by;
+        const dist = Math.hypot(dx, dy);
+        if (dist > maxR) continue;
+
+        let nx;
+        let ny;
+        if (dist > 0.5) {
+          nx = dx / dist;
+          ny = dy / dist;
+        } else {
+          const ang = (i * 1.9 + 0.4) % (Math.PI * 2);
+          nx = Math.cos(ang);
+          ny = Math.sin(ang);
+        }
+        const falloff = Math.max(0.25, 1 - dist / maxR);
+        const speedAdd = strength * falloff;
+        slot.vx += nx * speedAdd;
+        slot.vy += ny * speedAdd;
+        this._clampChestVelocity(slot);
+        affected += 1;
+      }
+
+      if (affected > 0) {
+        this._emitChestBumpSfx(nowMs);
+      }
+      return affected;
+    }
+
+    /**
+     * 糖梅大坐触地瞬间对近身箱子施加一圈震开冲量（绝不误触开箱）。
+     */
+    applySlamShockwave(sx, sy, shockRadius = 160, options = null) {
+      const opts = options && typeof options === 'object' ? options : {};
+      return this.applyBlastImpulse(sx, sy, shockRadius, {
+        strength: Number.isFinite(opts.strength) && opts.strength > 0 ? opts.strength : 420,
+        nowMs: opts.nowMs,
+      });
+    }
+
+    /**
+     * 糖梅运动撞击箱子（仅 bounce 强击飞 / spin 中推 / dragging 柔性推开；idle 严格不误推，绝不误触开箱）。
+     */
+    resolvePetChestCollisions(petSpec = null) {
+      if (!petSpec || typeof petSpec !== 'object') return 0;
+      const state = typeof petSpec.state === 'string' ? petSpec.state : '';
+      if (state !== 'bounce' && state !== 'spin' && state !== 'dragging') return 0;
+      if (!Number.isFinite(petSpec.x) || !Number.isFinite(petSpec.y)) return 0;
+
+      const petVx = Number.isFinite(petSpec.vx) ? petSpec.vx : 0;
+      const petVy = Number.isFinite(petSpec.vy) ? petSpec.vy : 0;
+      const petSpeed = Math.hypot(petVx, petVy);
+      const petRadius = Number.isFinite(petSpec.radius) && petSpec.radius > 0 ? petSpec.radius : 36;
+      const nowMs = Number.isFinite(petSpec.nowMs) ? petSpec.nowMs : Date.now();
+      const bounds =
+        petSpec.workArea || petSpec.viewport ? resolveBounds(petSpec.workArea, petSpec.viewport) : null;
+
+      let velTransfer;
+      let minPushSpeed;
+      let maxPushSpeed;
+      let sepFactor;
+      if (state === 'bounce') {
+        velTransfer = 1.15;
+        minPushSpeed = 360;
+        maxPushSpeed = CHEST_MAX_SPEED_PX_S;
+        sepFactor = 1.0;
+      } else if (state === 'spin') {
+        velTransfer = 0.8;
+        minPushSpeed = 220;
+        maxPushSpeed = 540;
+        sepFactor = 0.9;
+      } else {
+        // dragging：柔性推开
+        velTransfer = 0.42;
+        minPushSpeed = 90;
+        maxPushSpeed = 250;
+        sepFactor = 0.78;
+      }
+
+      const minDist = petRadius + CHEST_COLLISION_RADIUS_PX;
+      let hits = 0;
+
+      for (let i = 0; i < this._slots.length; i += 1) {
+        const slot = this._slots[i];
+        if (!this._isChestMovable(slot)) continue;
+        const cx = slot.x;
+        const cy = slot.y - CHEST_HIT_CENTER_OFFSET_Y;
+        const dx = cx - petSpec.x;
+        const dy = cy - petSpec.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist >= minDist) continue;
+
+        let nx;
+        let ny;
+        if (dist > 0.5) {
+          nx = dx / dist;
+          ny = dy / dist;
+        } else if (petSpeed > 1) {
+          nx = petVx / petSpeed;
+          ny = petVy / petSpeed;
+        } else {
+          nx = 1;
+          ny = 0;
+        }
+
+        const overlap = minDist - dist;
+        slot.x += nx * overlap * sepFactor;
+        slot.y += ny * overlap * sepFactor;
+        if (bounds) {
+          slot.x = clamp(slot.x, bounds.left, bounds.right);
+          slot.y = clamp(slot.y, bounds.top, bounds.bottom);
+        }
+
+        const approach = Math.max(0, petVx * nx + petVy * ny);
+        const rawPush = Math.max(minPushSpeed, approach * velTransfer + petSpeed * 0.22);
+        const clampedPush = Math.min(maxPushSpeed, rawPush);
+        slot.vx = slot.vx * 0.25 + nx * clampedPush;
+        slot.vy = slot.vy * 0.25 + ny * clampedPush;
+        this._clampChestVelocity(slot);
+        hits += 1;
+      }
+
+      if (hits > 0) {
+        this._emitChestBumpSfx(nowMs);
+      }
+      return hits;
     }
 
     getCapacity() {
@@ -529,15 +788,49 @@
       let targetX = Number.isFinite(spec.targetX) ? spec.targetX : originX;
       let targetY = Number.isFinite(spec.targetY) ? spec.targetY : originY;
 
-      if (!Number.isFinite(spec.targetX) || !Number.isFinite(spec.targetY)) {
-        if (isChestCompanionKind(kind)) {
+      if (isChestCompanionKind(kind)) {
+        const useSideClear =
+          !spec.skipSideClearance &&
+          v102Drops &&
+          typeof v102Drops.computeSideClearLanding === 'function' &&
+          (!Number.isFinite(spec.targetX) || spec.enforceSideClearance === true);
+        if (useSideClear) {
+          const landing = v102Drops.computeSideClearLanding({
+            petX: Number.isFinite(spec.petX) ? spec.petX : originX,
+            petY: Number.isFinite(spec.petY) ? spec.petY : originY,
+            originX,
+            originY,
+            rawTargetX: Number.isFinite(spec.targetX) ? spec.targetX : undefined,
+            rawTargetY: Number.isFinite(spec.targetY) ? spec.targetY : undefined,
+            petHitRadius: spec.petHitRadius,
+            petTempScale: spec.petTempScale,
+            petClearHalfW: spec.petClearHalfW,
+            dropRadius: CHEST_HIT_RADIUS_PX,
+            margin: WORK_AREA_MARGIN_PX,
+            extraScatterX: 44,
+            ySpread: 64,
+            fanIndex: spec.fanIndex,
+            fanTotal: spec.fanTotal,
+            preferredSide: spec.preferredSide,
+            workArea: spec.workArea,
+            viewport: spec.viewport,
+            random: () => this._rand01(),
+          });
+          targetX = landing.x;
+          targetY = landing.y;
+        } else if (!Number.isFinite(spec.targetX) || !Number.isFinite(spec.targetY)) {
           const angle = Number.isFinite(spec.angle) ? spec.angle : this._rand01() * Math.PI * 2;
           const dist = Number.isFinite(spec.distance)
             ? spec.distance
             : CHEST_SCATTER_MIN_PX + this._rand01() * (CHEST_SCATTER_MAX_PX - CHEST_SCATTER_MIN_PX);
           targetX = clamp(originX + Math.cos(angle) * dist, bounds.left, bounds.right);
           targetY = clamp(originY + Math.sin(angle) * dist * 0.72 + 12, bounds.top, bounds.bottom);
-        } else if (kind === 'poop' || kind === 'bomb_to_key') {
+        } else {
+          targetX = clamp(targetX, bounds.left, bounds.right);
+          targetY = clamp(targetY, bounds.top, bounds.bottom);
+        }
+      } else if (!Number.isFinite(spec.targetX) || !Number.isFinite(spec.targetY)) {
+        if (kind === 'poop' || kind === 'bomb_to_key') {
           const ox = Number.isFinite(spec.offsetX) ? spec.offsetX : (this._rand01() - 0.5) * 44;
           const oy = Number.isFinite(spec.offsetY) ? spec.offsetY : 16 + this._rand01() * 14;
           targetX = clamp(originX + ox, bounds.left, bounds.right);
@@ -640,29 +933,33 @@
           }
         }
       } else {
-        // fly_orbital / attack_fly
+        // fly_orbital / attack_fly（2.5D 椭圆轨道：ry = rx * 0.50，sin < 0 为后层缩小 ~0.90×，sin >= 0 为前层放大 ~1.08×）
         slot.phase = 'idle';
         slot.animName = 'Idle';
         slot.animTick = 0;
         slot.behavior = 'orbit';
-        slot.x = originX + Math.cos(orbitAngle) * orbitRadius;
-        slot.y = originY + Math.sin(orbitAngle) * orbitRadius * 0.68;
+        const initOrbitScale =
+          Number.isFinite(spec.orbitScale) && spec.orbitScale > 0 ? spec.orbitScale : 1;
+        const rx = orbitRadius * initOrbitScale;
+        const ry = rx * FLY_ORBIT_ELLIPSE_Y_RATIO;
+        const sinA = Math.sin(orbitAngle);
+        slot.effectiveOrbitRx = rx;
+        slot.effectiveOrbitRy = ry;
+        slot.depthLayer = sinA < 0 ? 'back' : 'front';
+        slot.depthScale = sinA < 0 ? 1 + 0.1 * sinA : 1 + 0.08 * sinA;
+        slot.x = originX + Math.cos(orbitAngle) * rx;
+        slot.y = originY + sinA * ry;
       }
 
       return slot;
     }
 
     /**
-     * 便捷方法：在糖梅周围呈弧形生成 N 个箱子（供 VIII - 正义？ 生成 2-4 个金箱子等调用）。
+     * 便捷方法：在糖梅左右两侧呈错开扇形生成 N 个箱子（供 VIII - 正义？ 生成 2-4 个金箱子等调用，绝不落进糖梅正后方）。
      */
     spawnChestRing(kind, count, options = {}) {
       if (!isChestCompanionKind(kind)) return [];
       const n = Math.max(1, Math.min(6, Math.floor(Number(count) || 1)));
-      const startAngle = Number.isFinite(options.startAngle)
-        ? options.startAngle
-        : -Math.PI * 0.78 + this._rand01() * 0.25;
-      const step = (Math.PI * 2) / n;
-      const distance = Number.isFinite(options.distance) ? options.distance : 92;
       const staggerMs =
         Number.isFinite(options.staggerMs) && options.staggerMs >= 0
           ? options.staggerMs
@@ -672,8 +969,8 @@
         const slot = this.spawn(
           Object.assign({}, options, {
             kind,
-            angle: startAngle + i * step,
-            distance: distance + (i % 2) * 14,
+            fanIndex: i,
+            fanTotal: n,
             startDelayMs: i * staggerMs,
             bypassKindCap: true,
           })
@@ -705,6 +1002,15 @@
         Number.isFinite(rawCursor.x) &&
         Number.isFinite(rawCursor.y)
       );
+      const petOrbitScale =
+        petPos && Number.isFinite(petPos.orbitScale) && petPos.orbitScale > 0
+          ? petPos.orbitScale
+          : petPos && Number.isFinite(petPos.scale) && petPos.scale > 0
+            ? (petPos.scale / 2) *
+              (Number.isFinite(petPos.tempScaleMultiplier) && petPos.tempScaleMultiplier > 0
+                ? petPos.tempScaleMultiplier
+                : 1)
+            : 1;
 
       for (let i = 0; i < this._slots.length; i += 1) {
         const slot = this._slots[i];
@@ -740,7 +1046,7 @@
           }
         }
 
-        // 1. 箱子实体状态机
+        // 1. 箱子实体状态机 + 物理滑行/指数阻尼/四边弹性反弹（opening/opened 立即冻结速度，绝不误触开箱）
         if (isChestCompanionKind(slot.kind)) {
           if (slot.phase === 'appear') {
             if (slot.startDelayMs > 0) {
@@ -781,6 +1087,8 @@
               slot.alpha = 1;
             }
           } else if (slot.phase === 'opening') {
+            slot.vx = 0;
+            slot.vy = 0;
             slot.animTick += tickDelta;
             slot.blinkVisible = true;
             slot.alpha = 1;
@@ -792,6 +1100,8 @@
               slot.openedAgeMs = 0;
             }
           } else if (slot.phase === 'opened') {
+            slot.vx = 0;
+            slot.vy = 0;
             slot.openedAgeMs += safeDt;
             slot.animTick = (slot.animTick + tickDelta) % 2;
             const remain = slot.openedHoldMs - slot.openedAgeMs;
@@ -800,6 +1110,45 @@
               continue;
             }
             slot.alpha = clamp(remain / Math.min(500, slot.openedHoldMs), 0, 1);
+          }
+
+          if (this._isChestMovable(slot)) {
+            const spd = Math.hypot(slot.vx, slot.vy);
+            if (spd > 0.01) {
+              slot.x += slot.vx * dtSec;
+              slot.y += slot.vy * dtSec;
+              const damp = Math.exp(-CHEST_FRICTION_RATE * dtSec);
+              slot.vx *= damp;
+              slot.vy *= damp;
+              if (bounds) {
+                let hitWall = false;
+                if (slot.x < bounds.left) {
+                  slot.x = bounds.left;
+                  slot.vx = Math.abs(slot.vx) * CHEST_WALL_RESTITUTION;
+                  hitWall = true;
+                } else if (slot.x > bounds.right) {
+                  slot.x = bounds.right;
+                  slot.vx = -Math.abs(slot.vx) * CHEST_WALL_RESTITUTION;
+                  hitWall = true;
+                }
+                if (slot.y < bounds.top) {
+                  slot.y = bounds.top;
+                  slot.vy = Math.abs(slot.vy) * CHEST_WALL_RESTITUTION;
+                  hitWall = true;
+                } else if (slot.y > bounds.bottom) {
+                  slot.y = bounds.bottom;
+                  slot.vy = -Math.abs(slot.vy) * CHEST_WALL_RESTITUTION;
+                  hitWall = true;
+                }
+                if (hitWall && spd >= 35) {
+                  this._emitChestBumpSfx(nowMs);
+                }
+              }
+              if (Math.hypot(slot.vx, slot.vy) < CHEST_STOP_SPEED_PX_S) {
+                slot.vx = 0;
+                slot.vy = 0;
+              }
+            }
           }
           continue;
         }
@@ -860,9 +1209,17 @@
         if (slot.kind === 'fly_orbital' || slot.kind === 'attack_fly') {
           slot.animTick = (slot.animTick + tickDelta) % 2;
           slot.orbitAngle += slot.orbitSpeed * dtSec;
+          const rx = slot.orbitRadius * petOrbitScale;
+          const ry = rx * FLY_ORBIT_ELLIPSE_Y_RATIO;
+          const sinA = Math.sin(slot.orbitAngle);
+          const cosA = Math.cos(slot.orbitAngle);
           const bob = slot.kind === 'attack_fly' ? Math.sin(slot.ageMs * 0.012) * 8 : -6;
-          slot.x = centerX + Math.cos(slot.orbitAngle) * slot.orbitRadius;
-          slot.y = centerY + Math.sin(slot.orbitAngle) * slot.orbitRadius * 0.65 + bob;
+          slot.effectiveOrbitRx = rx;
+          slot.effectiveOrbitRy = ry;
+          slot.depthLayer = sinA < 0 ? 'back' : 'front';
+          slot.depthScale = sinA < 0 ? 1 + 0.1 * sinA : 1 + 0.08 * sinA;
+          slot.x = centerX + rx * cosA;
+          slot.y = centerY + ry * sinA + bob;
         } else if (slot.kind === 'blue_spider') {
           // 取消绕糖梅公转：主动朝鼠标光标小步追随并在光标附近错开散落待命；无有效鼠标坐标时安全回退到糖梅附近
           const anchorX = hasValidCursor ? rawCursor.x : centerX;
@@ -912,6 +1269,9 @@
         }
         slot.alpha = remain <= slot.fadeOutMs ? clamp(remain / slot.fadeOutMs, 0, 1) : 1;
       }
+
+      // 轻量箱-箱弹性分离，防止多箱子滑行叠成一团
+      this._resolveChestToChestCollisions(bounds, nowMs);
     }
 
     _isChestClickable(slot) {
@@ -1009,6 +1369,8 @@
       const hasMomsKey = Boolean(options.hasMomsKey);
       slot.openingLock = false;
       slot.phase = 'opening';
+      slot.vx = 0;
+      slot.vy = 0;
       slot.animName = 'Open';
       slot.animTick = 0;
       slot.hovered = false;

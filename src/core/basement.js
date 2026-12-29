@@ -1946,6 +1946,115 @@
     };
   }
 
+  /**
+   * 逆位 IX - 隐者？专属：从已收集道具中随机移除 minCount..maxCount 件（默认 1..2 件），
+   * 严格排除 excludeIds（默认保护 #416 深口袋防止 999 钱包上限突降丢币）；
+   * 仅剩 1 件可删时删 1 件；0 件可删时安全无改动返回 removedCount: 0。
+   */
+  function removeRandomCollectedItems(basementInput, options = {}) {
+    const opts = options && typeof options === 'object' ? options : {};
+    const catalog = ensureCatalog(opts.catalog);
+    const rng = createSafeRng(opts);
+    const curBasement = sanitizeBasementState(basementInput);
+
+    const minCount =
+      Number.isSafeInteger(Number(opts.minCount)) && Number(opts.minCount) >= 1
+        ? Number(opts.minCount)
+        : 1;
+    const maxCount =
+      Number.isSafeInteger(Number(opts.maxCount)) && Number(opts.maxCount) >= minCount
+        ? Number(opts.maxCount)
+        : Math.max(minCount, 2);
+
+    const rawExclude = Array.isArray(opts.excludeIds) ? opts.excludeIds : [DEEP_POCKETS_ITEM_ID];
+    const excludeSet = new Set();
+    for (let i = 0; i < rawExclude.length; i += 1) {
+      const id = Number(rawExclude[i]);
+      if (Number.isSafeInteger(id) && id > 0) excludeSet.add(id);
+    }
+    // 无论调用方传入何值，始终强制保护 #416 深口袋除非显式允许
+    if (opts.allowRemoveDeepPockets !== true) {
+      excludeSet.add(DEEP_POCKETS_ITEM_ID);
+    }
+
+    const removable = curBasement.collected_item_ids.filter((id) => !excludeSet.has(id));
+    if (removable.length === 0) {
+      return {
+        ok: true,
+        removedCount: 0,
+        removedIds: [],
+        removedItems: [],
+        remainingCount: curBasement.collected_item_ids.length,
+        basement: curBasement,
+      };
+    }
+
+    const span = maxCount - minCount + 1;
+    const desiredCount = minCount + Math.min(span - 1, Math.floor(rng() * span));
+    const targetCount = Math.min(removable.length, Math.max(1, desiredCount));
+
+    const pool = removable.slice();
+    const removedIds = [];
+    for (let i = 0; i < targetCount && pool.length > 0; i += 1) {
+      const idx = Math.min(pool.length - 1, Math.floor(rng() * pool.length));
+      removedIds.push(pool[idx]);
+      pool.splice(idx, 1);
+    }
+
+    const removedSet = new Set(removedIds);
+    const nextCollected = curBasement.collected_item_ids.filter((id) => !removedSet.has(id));
+    const nextBasement = Object.assign({}, curBasement, {
+      collected_item_ids: nextCollected,
+    });
+
+    const removedItems = removedIds.map((id) => {
+      const item = itemCatalog.getItemById(catalog, id);
+      if (item) {
+        const nameZh = item.name_zh || item.name_en || `#${item.id}`;
+        const nameEn = item.name_en || '';
+        return {
+          id: item.id,
+          nameZh,
+          nameEn,
+          name_zh: nameZh,
+          name_en: nameEn,
+          quality: item.quality,
+          iconPath: item.local_path || null,
+          atlasX: item.atlas_x,
+          atlasY: item.atlas_y,
+          atlas_x: item.atlas_x,
+          atlas_y: item.atlas_y,
+          width: item.width || 32,
+          height: item.height || 32,
+        };
+      }
+      return {
+        id,
+        nameZh: `#${id}`,
+        nameEn: `#${id}`,
+        name_zh: `#${id}`,
+        name_en: `#${id}`,
+        quality: 0,
+        iconPath: null,
+        atlasX: null,
+        atlasY: null,
+        atlas_x: null,
+        atlas_y: null,
+        width: 32,
+        height: 32,
+      };
+    });
+
+    return {
+      ok: true,
+      removedCount: removedIds.length,
+      removedIds,
+      removedItems,
+      remainingCount: nextCollected.length,
+      basement: nextBasement,
+    };
+  }
+
   function getMysteryGiftSpriteMeta(catalogInput) {
     if (itemCatalog && typeof itemCatalog.getMysteryGiftSpriteMeta === 'function') {
       return itemCatalog.getMysteryGiftSpriteMeta(catalogInput);
@@ -2009,6 +2118,7 @@
     closeDiceRoom,
     queryCollection,
     unlockRandomUncollectedItem,
+    removeRandomCollectedItems,
     buildBasementView,
     getMysteryGiftSpriteMeta,
   };
