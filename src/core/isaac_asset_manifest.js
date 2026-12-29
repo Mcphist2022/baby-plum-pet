@@ -716,7 +716,14 @@ const V102_SFX_ASSET_MAPPINGS = Object.freeze([
   {
     slot: 'bomb_fuse_fizzle',
     targetRel: 'v102/sfx/bomb_fuse_fizzle.wav',
-    sources: ['resources/sfx/bomb_fuse_fizzle.wav'],
+    sources: [
+      // 首候选：Repentance+ 原生引信滋滋声（100% 保真）
+      'resources/sfx/bomb_fuse_fizzle.wav',
+      // 次候选：纯 Repentance（1.7.9b）无 bomb_fuse_fizzle.wav，回退至原版火柴/引信滋燃声（SoundId 586，2.173s）
+      'resources-dlc3/sfx/matchstick.wav',
+      'resources/sfx/matchstick.wav',
+      'resources/sfx/firedeath hiss.wav',
+    ],
   },
   {
     slot: 'bomb_explosion_0',
@@ -751,17 +758,36 @@ const V102_SFX_ASSET_MAPPINGS = Object.freeze([
   {
     slot: 'pill_gulp',
     targetRel: 'v102/sfx/pill_gulp.wav',
-    sources: ['resources/sfx/megafatty/megafatty_gulp.wav'],
+    sources: [
+      // 首候选：Repentance+ 原生吞咽音效（100% 保真）
+      'resources/sfx/megafatty/megafatty_gulp.wav',
+      // 次候选：纯 Repentance（1.7.9b）无 megafatty_gulp.wav，回退至原版短促咀嚼吞咽音效（SoundId 177，0.250s）
+      'resources/sfx/large chew.wav',
+      'resources/sfx/mouth full.wav',
+    ],
   },
   {
     slot: 'pill_vomit',
     targetRel: 'v102/sfx/pill_vomit.wav',
-    sources: ['resources/sfx/megafatty/megafatty_vomit.wav'],
+    sources: [
+      // 首候选：Repentance+ 原生呕吐音效（100% 保真）
+      'resources/sfx/megafatty/megafatty_vomit.wav',
+      // 次候选：纯 Repentance（1.7.9b）无 megafatty_vomit.wav，回退至原版经典呕吐音效（SoundId 308，1.293s）
+      'resources/sfx/gurgbarf1.wav',
+      'resources/sfx/boss spit blob barf 1.wav',
+    ],
   },
   {
     slot: 'moms_random_pill',
     targetRel: 'v102/sfx/moms_random_pill.wav',
-    sources: ['resources/sfx/moms_random_pill.wav'],
+    sources: [
+      // 首候选：Repentance+ 原生随机药丸音效（100% 保真；当前槽位保持闲置不触发）
+      'resources/sfx/moms_random_pill.wav',
+      // 次候选：纯 Repentance（1.7.9b）无 moms_random_pill.wav，回退至原版实验药丸音效（SoundId 739，1.963s）
+      'resources-dlc3/sfx/voiceover/experimental pill_1.wav',
+      'resources/sfx/voiceover/experimental pill_1.wav',
+      'resources/sfx/voiceover/i found pills 3.wav',
+    ],
   },
   {
     slot: 'card_flip_light',
@@ -1031,6 +1057,7 @@ function expandResourceCandidates(sources) {
     } else if (src.startsWith('resources.zh/')) {
       const sub = src.slice('resources.zh/'.length);
       push(src);
+      push(`resources-dlc3.zh/${sub}`);
       push(`resources-dlc3/${sub}`);
       push(`resources/${sub}`);
     } else {

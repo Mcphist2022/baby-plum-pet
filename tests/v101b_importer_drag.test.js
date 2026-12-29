@@ -1330,12 +1330,23 @@ test('v1.0.1-B.4-2 纯忏悔次候选端到端导入：resources-dlc3.zh 字体�
     for (const pillSpec of manifest.REBUILD_SOURCE_FILES.pillColorAnm2s) {
       writeFileDeep(path.join(gameDir, ...firstCandidate(pillSpec.sources).split('/')), purePillAnm2);
     }
+    const pureV102SfxFallbacks = {
+      bomb_fuse_fizzle: 'resources-dlc3/sfx/matchstick.wav',
+      pill_gulp: 'resources/sfx/large chew.wav',
+      pill_vomit: 'resources/sfx/gurgbarf1.wav',
+      moms_random_pill: 'resources-dlc3/sfx/voiceover/experimental pill_1.wav',
+    };
     for (const sfx of manifest.V102_SFX_ASSET_MAPPINGS) {
-      writeFileDeep(path.join(gameDir, ...firstCandidate(sfx.sources).split('/')), `V102_SFX:${sfx.slot}`);
+      const pureRel = pureV102SfxFallbacks[sfx.slot] || firstCandidate(sfx.sources);
+      writeFileDeep(path.join(gameDir, ...pureRel.split('/')), `PURE_V102_SFX:${sfx.slot}`);
     }
     assert.equal(fs.existsSync(path.join(gameDir, 'resources.zh')), false);
     assert.equal(fs.existsSync(path.join(gameDir, 'resources', 'sfx', 'the_d6_roll.wav')), false);
     assert.equal(fs.existsSync(path.join(gameDir, 'resources-dlc3', 'sfx', 'the_d6_roll.wav')), false);
+    assert.equal(fs.existsSync(path.join(gameDir, 'resources', 'sfx', 'bomb_fuse_fizzle.wav')), false);
+    assert.equal(fs.existsSync(path.join(gameDir, 'resources', 'sfx', 'megafatty', 'megafatty_gulp.wav')), false);
+    assert.equal(fs.existsSync(path.join(gameDir, 'resources', 'sfx', 'megafatty', 'megafatty_vomit.wav')), false);
+    assert.equal(fs.existsSync(path.join(gameDir, 'resources', 'sfx', 'moms_random_pill.wav')), false);
     assert.equal(importer.isUnpackedFastPathReady(gameDir), true);
 
     const result = await importer.runIsaacImport({
@@ -1366,6 +1377,12 @@ test('v1.0.1-B.4-2 纯忏悔次候选端到端导入：resources-dlc3.zh 字体�
       fs.readFileSync(path.join(rawDir, 'rooms', 'sfx', 'd6_roll.wav'), 'utf8'),
       'PURE_SFX:d6_roll_slotspawn1'
     );
+    for (const slot of ['bomb_fuse_fizzle', 'pill_gulp', 'pill_vomit', 'moms_random_pill']) {
+      assert.equal(
+        fs.readFileSync(path.join(rawDir, 'v102', 'sfx', `${slot}.wav`), 'utf8'),
+        `PURE_V102_SFX:${slot}`
+      );
+    }
     assert.equal(
       manifest.REQUIRED_ACTIVE_FILES.every((rel) => fs.existsSync(path.join(rawDir, ...rel.split('/')))),
       true
@@ -1765,4 +1782,120 @@ test('Batch 1B-3: pocket_catalog.js 与老用户 68 核心降级（缺 v1.0.2 �
     ready: false,
     catalog: null,
   });
+});
+
+test('v1.0.3-P0: 纯忏悔 163 项双版本候选路径回归锁死（bomb_fuse_fizzle / pill_gulp / pill_vomit / moms_random_pill）', () => {
+  // 1. 严格锁定 163 项活跃基线不变
+  assert.equal(manifest.CORE_REQUIRED_FILES.length, 68);
+  assert.equal(manifest.V102_EXTENDED_FILES.length, 95);
+  assert.equal(manifest.ALL_ACTIVE_FILES.length, 163);
+
+  // 2. 4 个纯 Repentance 缺失项必须同时保留 Rep+ 首候选与纯 Repentance 原生次候选
+  const dualSpecs = [
+    {
+      slot: 'bomb_fuse_fizzle',
+      repPlusPrimary: 'resources/sfx/bomb_fuse_fizzle.wav',
+      pureRepSecondary: 'resources-dlc3/sfx/matchstick.wav',
+      pureRepFallback: 'resources/sfx/firedeath hiss.wav',
+    },
+    {
+      slot: 'pill_gulp',
+      repPlusPrimary: 'resources/sfx/megafatty/megafatty_gulp.wav',
+      pureRepSecondary: 'resources/sfx/large chew.wav',
+      pureRepFallback: 'resources/sfx/mouth full.wav',
+    },
+    {
+      slot: 'pill_vomit',
+      repPlusPrimary: 'resources/sfx/megafatty/megafatty_vomit.wav',
+      pureRepSecondary: 'resources/sfx/gurgbarf1.wav',
+      pureRepFallback: 'resources/sfx/boss spit blob barf 1.wav',
+    },
+    {
+      slot: 'moms_random_pill',
+      repPlusPrimary: 'resources/sfx/moms_random_pill.wav',
+      pureRepSecondary: 'resources-dlc3/sfx/voiceover/experimental pill_1.wav',
+      pureRepFallback: 'resources/sfx/voiceover/i found pills 3.wav',
+    },
+  ];
+
+  const plusDir = makeTempDir('baby-plum-v103-p0-plus-');
+  const pureDir = makeTempDir('baby-plum-v103-p0-pure-');
+  try {
+    for (const spec of dualSpecs) {
+      const entry = manifest.V102_SFX_ASSET_MAPPINGS.find((m) => m.slot === spec.slot);
+      assert.ok(entry, `missing V102_SFX_ASSET_MAPPINGS entry for ${spec.slot}`);
+      assert.equal(entry.sources[0], spec.repPlusPrimary, `${spec.slot} must keep Rep+ primary`);
+      assert.ok(entry.sources.includes(spec.pureRepSecondary), `${spec.slot} must include pure Repentance secondary`);
+      assert.ok(entry.sources.includes(spec.pureRepFallback), `${spec.slot} must include pure Repentance fallback`);
+
+      // Repentance+ 目录同时存在首/次候选 -> 严格优先命中首候选
+      writeFileDeep(path.join(plusDir, ...spec.repPlusPrimary.split('/')), `PLUS:${spec.slot}`);
+      writeFileDeep(path.join(plusDir, ...spec.pureRepSecondary.split('/')), `PURE:${spec.slot}`);
+      assert.equal(
+        manifest.resolveExtractedSourcePath(plusDir, entry.sources),
+        path.join(plusDir, ...spec.repPlusPrimary.split('/'))
+      );
+
+      // 纯 Repentance 目录仅有原生次候选 -> 精确命中次候选
+      writeFileDeep(path.join(pureDir, ...spec.pureRepSecondary.split('/')), `PURE:${spec.slot}`);
+      assert.equal(
+        manifest.resolveExtractedSourcePath(pureDir, entry.sources),
+        path.join(pureDir, ...spec.pureRepSecondary.split('/'))
+      );
+    }
+
+    // 3. 官方 filelist 裁剪器在纯 Repentance filelist（不含 4 个 Rep+ 路径）下必须保留全部纯忏悔次候选
+    const pureFilelistInput = dualSpecs.map((s) => s.pureRepSecondary).join('\n');
+    const trimmedLines = importer
+      .buildActiveExtractorFilelist(pureFilelistInput)
+      .split(/\r?\n/)
+      .filter(Boolean);
+    for (const spec of dualSpecs) {
+      assert.ok(
+        trimmedLines.includes(spec.pureRepSecondary),
+        `trimmed filelist must retain pure Repentance candidate ${spec.pureRepSecondary}`
+      );
+    }
+
+    // 4. resources.zh 扩展顺序必须优先命中 resources-dlc3.zh 再回退非中文目录
+    const expandedFont = manifest.expandResourceCandidates(['resources.zh/font/teammeatfontextended16bold.fnt']);
+    assert.deepEqual(expandedFont, [
+      'resources.zh/font/teammeatfontextended16bold.fnt',
+      'resources-dlc3.zh/font/teammeatfontextended16bold.fnt',
+      'resources-dlc3/font/teammeatfontextended16bold.fnt',
+      'resources/font/teammeatfontextended16bold.fnt',
+    ]);
+
+    // 5. 全量 163 项横向防退化断言：禁止任何条目仅依赖已知 Repentance+ 独占路径而无纯忏悔原生候选
+    const repPlusOnlyPaths = new Set([
+      'resources.zh/font/teammeatfontextended16bold.fnt',
+      'resources.zh/font/teammeatfontextended16bold_0.png',
+      'resources.zh/font/teammeatfontextended16bold_1.png',
+      'resources/sfx/the_d6_roll.wav',
+      'resources-dlc3/sfx/the_d6_roll.wav',
+      'resources/sfx/bomb_fuse_fizzle.wav',
+      'resources-dlc3/sfx/bomb_fuse_fizzle.wav',
+      'resources/sfx/megafatty/megafatty_gulp.wav',
+      'resources-dlc3/sfx/megafatty/megafatty_gulp.wav',
+      'resources/sfx/megafatty/megafatty_vomit.wav',
+      'resources-dlc3/sfx/megafatty/megafatty_vomit.wav',
+      'resources/sfx/moms_random_pill.wav',
+      'resources-dlc3/sfx/moms_random_pill.wav',
+    ]);
+    const allMappings = [
+      ...manifest.DIRECT_ASSET_MAPPINGS,
+      ...manifest.DELIRIUM_SKIN_MAPPINGS,
+      ...manifest.SFX_ASSET_MAPPINGS,
+      ...manifest.V102_DIRECT_ASSET_MAPPINGS,
+      ...manifest.V102_SFX_ASSET_MAPPINGS,
+    ];
+    for (const item of allMappings) {
+      const expanded = manifest.expandResourceCandidates(item.sources);
+      const hasPureCandidate = expanded.some((p) => !repPlusOnlyPaths.has(p.toLowerCase()));
+      assert.ok(hasPureCandidate, `${item.targetRel} must have at least one pure Repentance candidate`);
+    }
+  } finally {
+    fs.rmSync(plusDir, { recursive: true, force: true });
+    fs.rmSync(pureDir, { recursive: true, force: true });
+  }
 });
