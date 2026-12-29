@@ -100,6 +100,7 @@
       flashRatio: 0,
       pulseScale: 1,
       facingFlipX: false,
+      ignoreMuteGuard: false,
     };
   }
 
@@ -113,6 +114,7 @@
     slot.scale = BOMB_SCALE;
     slot.elapsedMs = 0;
     slot.fuseMs = BOMB_FUSE_MS;
+    slot.ignoreMuteGuard = false;
     slot.animTick = 0;
     slot.flashRatio = 0;
     slot.pulseScale = 1;
@@ -283,6 +285,7 @@
       slot.flashRatio = 0;
       slot.pulseScale = 1;
       slot.facingFlipX = false;
+      slot.ignoreMuteGuard = Boolean(spec.ignoreMuteGuard);
 
       this._syncActiveBombCount();
       const ts = Number.isFinite(spec.timestamp) ? spec.timestamp : this._now();
@@ -438,9 +441,21 @@
       const dtSec = safeDtMs / 1000;
       const tickDelta = dtSec * BOMB_FPS;
 
-      // 1. 若倒计时中途切入全屏/静音/饶恕/隐藏，立即静默销毁不炸响
-      if (context && context.guardBlocked === true && this._activeBombCount > 0) {
+      // 1. 硬守卫（全屏/饶恕/隐藏/不可交互/退出）无条件销毁全部活跃炸弹；
+      //    常规 guardBlocked（含静音免打扰）仅销毁自然掉落炸弹，保留显式手动调试炸弹（ignoreMuteGuard）避免次帧秒消。
+      if (context && context.hardGuardBlocked === true && this._activeBombCount > 0) {
         this.cancelActiveBombs();
+      } else if (context && context.guardBlocked === true && this._activeBombCount > 0) {
+        let cancelled = 0;
+        for (let i = 0; i < this._bombs.length; i += 1) {
+          if (this._bombs[i].active && !this._bombs[i].ignoreMuteGuard) {
+            resetBombSlot(this._bombs[i]);
+            cancelled += 1;
+          }
+        }
+        if (cancelled > 0) {
+          this._syncActiveBombCount();
+        }
       }
 
       // 2. 推进倒计时炸弹（追踪光标 + 闪烁微膨胀 + 到时引爆）

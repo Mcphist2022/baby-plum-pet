@@ -91,7 +91,7 @@ const { UpdateService, DEFAULT_RELEASE_URL, parseSemver, compareSemver } = requi
 
 const VALID_SCALES = Object.freeze([1, 1.5, 2, 3]);
 const VALID_SKINS = Object.freeze(['classic', 'delirium', 'fruity', 'delirium_fruity']);
-const RELEASE_NOTICE_VERSION = '1.0.2';
+const RELEASE_NOTICE_VERSION = '1.0.3';
 
 const CHANNELS = Object.freeze({
   SET_IGNORE_MOUSE: 'baby-plum:set-ignore-mouse',
@@ -1053,8 +1053,8 @@ function sanitizeBusinessConfig(cfg) {
   const safeTearsEnabled = cfg && typeof cfg.tears_enabled === 'boolean' ? cfg.tears_enabled : true;
   const safeCoinDropEnabled = cfg && typeof cfg.coin_drop_enabled === 'boolean' ? cfg.coin_drop_enabled : true;
   const safeAutoStart = cfg && typeof cfg.autoStart === 'boolean' ? cfg.autoStart : true;
-  const safeStartupFluteEnabled =
-    cfg && typeof cfg.startupFluteEnabled === 'boolean' ? cfg.startupFluteEnabled : true;
+  // 「开机自启动」与「启动溜溜笛」合并为单个开关：统一与 autoStart 对齐，保留老配置向后兼容零报错
+  const safeStartupFluteEnabled = safeAutoStart;
   const safeHourlyChimeEnabled =
     cfg && typeof cfg.hourlyChimeEnabled === 'boolean' ? cfg.hourlyChimeEnabled : true;
   const safeSedentaryReminderEnabled =
@@ -1201,8 +1201,9 @@ function saveUserConfigPatch(patch) {
     }
     if (typeof patch.autoStart === 'boolean') {
       safePatch.autoStart = patch.autoStart;
-    }
-    if (typeof patch.startupFluteEnabled === 'boolean') {
+      safePatch.startupFluteEnabled = patch.autoStart;
+    } else if (typeof patch.startupFluteEnabled === 'boolean') {
+      safePatch.autoStart = patch.startupFluteEnabled;
       safePatch.startupFluteEnabled = patch.startupFluteEnabled;
     }
     if (typeof patch.hourlyChimeEnabled === 'boolean') {
@@ -3845,20 +3846,33 @@ function setAutoStartInMain(enabled, deps = null) {
   const applyFn = deps && typeof deps.applyAutoStart === 'function' ? deps.applyAutoStart : applyAutoStartSetting;
   const rebuildTrayFn = deps && typeof deps.rebuildTray === 'function' ? deps.rebuildTray : rebuildTrayMenu;
   const pushPanelFn = deps && typeof deps.pushPanel === 'function' ? deps.pushPanel : pushPanelStateToWindow;
+  const notifyRendererFn =
+    deps && typeof deps.sendContextAction === 'function'
+      ? deps.sendContextAction
+      : (action, value) => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            sendContextAction(action, value);
+          }
+        };
 
-  saveFn({ autoStart: normalized });
+  saveFn({ autoStart: normalized, startupFluteEnabled: normalized });
   const result = applyFn(normalized, deps);
   isTrayAutoStart = normalized;
   rebuildTrayFn(isTraySpared, isTrayMuted, isTrayAutoStart);
   if (latestPanelState) {
     latestPanelState.autoStart = normalized;
+    latestPanelState.startupFluteEnabled = normalized;
   }
+  notifyRendererFn('reminder:startupFluteEnabled', normalized);
   pushPanelFn();
   return result;
 }
 
 function handleSetReminderToggleInMain(key, enabled) {
-  const allowedKeys = ['startupFluteEnabled', 'hourlyChimeEnabled', 'sedentaryReminderEnabled'];
+  if (key === 'startupFluteEnabled') {
+    return setAutoStartInMain(Boolean(enabled));
+  }
+  const allowedKeys = ['hourlyChimeEnabled', 'sedentaryReminderEnabled'];
   if (!allowedKeys.includes(key)) return null;
   const normalized = Boolean(enabled);
   const saved = saveUserConfigPatch({ [key]: normalized });
@@ -4872,7 +4886,7 @@ function buildDefaultPanelState() {
     tearsEnabled: cfg.tears_enabled !== false,
     coinDropEnabled: cfg.coin_drop_enabled !== false,
     autoStart: cfg.autoStart !== false,
-    startupFluteEnabled: cfg.startupFluteEnabled !== false,
+    startupFluteEnabled: cfg.autoStart !== false,
     hourlyChimeEnabled: cfg.hourlyChimeEnabled !== false,
     sedentaryReminderEnabled: cfg.sedentaryReminderEnabled !== false,
     disabled_interactive_ids: Array.isArray(cfg.disabled_interactive_ids)
@@ -4930,7 +4944,7 @@ function getPanelStateSnapshot() {
         ? latestPanelState.coinDropEnabled
         : cfg.coin_drop_enabled !== false,
     autoStart: cfg.autoStart !== false,
-    startupFluteEnabled: cfg.startupFluteEnabled !== false,
+    startupFluteEnabled: cfg.autoStart !== false,
     hourlyChimeEnabled: cfg.hourlyChimeEnabled !== false,
     sedentaryReminderEnabled: cfg.sedentaryReminderEnabled !== false,
     disabled_interactive_ids: Array.isArray(cfg.disabled_interactive_ids)
@@ -7721,6 +7735,61 @@ function getDebugConsoleStatusSnapshot() {
   return Object.assign({}, latestDebugConsoleStatus);
 }
 
+const DEBUG_CONSOLE_DEV_REASON_ZH = Object.freeze({
+  muted: '静音模式中',
+  spared: '糖梅已被溜溜笛收起',
+  pet_hidden: '糖梅当前隐藏',
+  pet_not_interactive: '糖梅当前不可交互',
+  document_hidden: '桌宠窗口不可见',
+  fullscreen_paused: '前台全屏暂停中',
+  quitting: '正在退出',
+  bomb_already_active: '桌面已有炸弹',
+  card_cap_reached: '桌面卡牌已达上限',
+  pill_cap_reached: '桌面药丸已达上限',
+  chest_cap_reached: '桌面箱子已达上限',
+  special_drop_cap_reached: '特殊掉落已达上限',
+  golden_penny_already_active: '已有金硬币',
+  missing_mega_troll_bomb_assets: '缺少炸弹素材，请先补全素材',
+  missing_tarot_card_assets: '缺少卡牌素材，请先补全素材',
+  missing_pill_assets: '缺少药丸素材，请先补全素材',
+  missing_golden_penny_assets: '缺少金硬币素材，请先补全素材',
+  missing_lucky_penny_assets: '缺少幸运硬币素材，请先补全素材',
+});
+
+/**
+ * Batch 3-补：隐藏调试台指令在渲染进程被业务拦截（全屏/上限/缺素材/不可交互等）时，
+ * 把真实原因回推给控制面板的调试台状态行，杀死「面板显示已刷出、桌面却无事发生」的静默失效。
+ * 不覆写 latestDebugConsoleStatus，绝不干扰巡演进度状态。
+ */
+function notifyDebugConsoleDevOutcome(result, deps = null) {
+  if (!result || typeof result !== 'object') return null;
+  if (result.accelerator !== 'debug_console' || result.ok) return null;
+  const reasonRaw = typeof result.reason === 'string' && result.reason ? result.reason : 'unknown';
+  const reasonKey = reasonRaw.split(':')[0];
+  const reasonZh = DEBUG_CONSOLE_DEV_REASON_ZH[reasonKey] || reasonRaw;
+  const statusObj = Object.assign({}, latestDebugConsoleStatus, {
+    progressText: `指令未执行：${reasonZh}`,
+    reason: 'dev_blocked',
+    devReason: reasonRaw,
+    timestamp: Date.now(),
+  });
+  const opts = deps && typeof deps === 'object' ? deps : {};
+  const pWin = 'panelWindow' in opts ? opts.panelWindow : panelWindow;
+  if (
+    pWin &&
+    !(typeof pWin.isDestroyed === 'function' && pWin.isDestroyed()) &&
+    pWin.webContents &&
+    typeof pWin.webContents.send === 'function'
+  ) {
+    try {
+      pWin.webContents.send(CHANNELS.DEBUG_CONSOLE_STATUS, statusObj);
+    } catch (_err) {
+      /* 窗口销毁中静默忽略 */
+    }
+  }
+  return statusObj;
+}
+
 /**
  * 向控制面板窗口与主窗口实时推送巡演进度状态（纯 IPC，零网络端口）。
  */
@@ -8622,6 +8691,7 @@ function registerIpcHandlers() {
   );
   ipcMain.on(CHANNELS.DEV_TRIGGER_RESULT, (_event, payload) => {
     if (!payload || typeof payload !== 'object') return;
+    notifyDebugConsoleDevOutcome(payload);
     const key = typeof payload.accelerator === 'string' && payload.accelerator ? payload.accelerator : 'dev';
     const kind = typeof payload.kind === 'string' ? payload.kind : 'unknown';
     if (payload.ok) {
@@ -9396,6 +9466,7 @@ module.exports = {
   broadcastDebugConsoleStatus,
   getDebugConsoleStatusSnapshot,
   handleDebugConsoleInvokeInMain,
+  notifyDebugConsoleDevOutcome,
   createDevTriggerHttpServer,
   startDevTriggerHttpServer,
   stopDevTriggerHttpServer,

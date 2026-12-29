@@ -572,19 +572,20 @@ test('v1.0.1-A-6 拖拽叫声：仅越过拖拽阈值进入拖拽态触发、0.7
   router.destroy();
 });
 
-test('v1.0.1-A-7 设置页双列紧凑排版与 8 个布尔开关 + 横向操作区契约', () => {
+test('v1.0.1-A-7 设置页双列紧凑排版与 7 个布尔开关 + 面板尺寸循环格 + 横向操作区契约', () => {
   const panelHtml = fs.readFileSync(path.join(ROOT, 'panel.html'), 'utf8');
   const panelCss = fs.readFileSync(path.join(ROOT, 'src', 'panel', 'panel.css'), 'utf8');
   const settingsPane = panelHtml.match(/<section id="tab-settings"[\s\S]*?<\/section>/)[0];
 
   assert.ok(settingsPane.includes('class="settings-toggle-grid"'));
   assert.match(panelCss, /\.settings-toggle-grid\s*\{[\s\S]*?grid-template-columns:\s*repeat\(2,/);
+  assert.equal(settingsPane.includes('id="toggle-startup-flute"'), false, '启动溜溜笛已合并入开机自启动');
   for (const id of [
     'toggle-mute',
     'toggle-autostart',
     'toggle-tears',
     'toggle-coin-drop',
-    'toggle-startup-flute',
+    'btn-panel-size-cycle',
     'toggle-hourly-chime',
     'toggle-sedentary-reminder',
     'toggle-hud',

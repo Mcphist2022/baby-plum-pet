@@ -449,6 +449,35 @@
     return delays;
   }
 
+  /**
+   * P1-2：红笑脸炸弹命中糖梅前，若正处于拖拽或按压态，先干净解除拖拽并释放拖拽锁，
+   * 杜绝后续 pointermove 触发 onDragMove 与 bounce 弹飞帧级抢写坐标。
+   */
+  function cancelDragBeforeBombKnockback({
+    inputRouter = null,
+    stateMachine = null,
+    clearAllPointerPresses = null,
+    hitInfo = null,
+  } = {}) {
+    let cancelledDrag = false;
+    const isDragging = Boolean(inputRouter && typeof inputRouter.isDragging === 'function' && inputRouter.isDragging());
+    const isPressing = Boolean(inputRouter && typeof inputRouter.isPressing === 'function' && inputRouter.isPressing());
+    if (isDragging || isPressing) {
+      cancelledDrag = true;
+      if (typeof inputRouter.cancel === 'function') {
+        inputRouter.cancel();
+      }
+      if (typeof clearAllPointerPresses === 'function') {
+        clearAllPointerPresses();
+      }
+    }
+    const knocked =
+      stateMachine && typeof stateMachine.triggerBombKnockback === 'function'
+        ? Boolean(stateMachine.triggerBombKnockback(hitInfo || {}, hitInfo && hitInfo.timestamp))
+        : false;
+    return { cancelledDrag, knocked };
+  }
+
   function createWatchdogCursorHandler({
     passThrough,
     handlePointerCoordinates,
@@ -963,8 +992,15 @@
       userConfig && typeof userConfig.tears_enabled === 'boolean' ? userConfig.tears_enabled : true;
     let coinDropEnabled =
       userConfig && typeof userConfig.coin_drop_enabled === 'boolean' ? userConfig.coin_drop_enabled : true;
+    let autoStartEnabled =
+      userConfig && typeof userConfig.autoStart === 'boolean' ? userConfig.autoStart : true;
+    // 「开机自启动」与「启动溜溜笛」合并为单开关：优先读取 autoStart，老配置仅有 startupFluteEnabled 时向后兼容回退
     let startupFluteEnabled =
-      userConfig && typeof userConfig.startupFluteEnabled === 'boolean' ? userConfig.startupFluteEnabled : true;
+      userConfig && typeof userConfig.autoStart === 'boolean'
+        ? userConfig.autoStart
+        : userConfig && typeof userConfig.startupFluteEnabled === 'boolean'
+          ? userConfig.startupFluteEnabled
+          : true;
     let hourlyChimeEnabled =
       userConfig && typeof userConfig.hourlyChimeEnabled === 'boolean' ? userConfig.hourlyChimeEnabled : true;
     let sedentaryReminderEnabled =
@@ -1843,34 +1879,37 @@
       ? new ns.BombPool({
           eventBus,
           onHitPet: (hitInfo) => {
-            if (typeof stateMachine.triggerBombKnockback === 'function') {
-              const knocked = stateMachine.triggerBombKnockback(hitInfo, hitInfo.timestamp);
-              if (knocked) {
-                triggerHurtFeedback({
-                  intensity: 'heavy',
-                  durationMs: 5500,
-                  playSfx: true,
-                  includeImpact: true,
-                  spawnStain: true,
-                  expressionMs: 1800,
-                });
-              }
-              if (knocked && bridge && typeof bridge.consumePetStatus === 'function') {
-                const moodCost =
-                  ns.economy &&
-                  ns.economy.BOMB_KNOCKBACK_STATUS_COST &&
-                  Number.isFinite(ns.economy.BOMB_KNOCKBACK_STATUS_COST.mood)
-                    ? ns.economy.BOMB_KNOCKBACK_STATUS_COST.mood
-                    : 5;
-                Promise.resolve(
-                  bridge.consumePetStatus({
-                    vitality: 0,
-                    fullness: 0,
-                    mood: moodCost,
-                    reason: 'bomb_knockback',
-                  })
-                ).catch(() => {});
-              }
+            const { knocked } = cancelDragBeforeBombKnockback({
+              inputRouter,
+              stateMachine,
+              clearAllPointerPresses,
+              hitInfo,
+            });
+            if (knocked) {
+              triggerHurtFeedback({
+                intensity: 'heavy',
+                durationMs: 5500,
+                playSfx: true,
+                includeImpact: true,
+                spawnStain: true,
+                expressionMs: 1800,
+              });
+            }
+            if (knocked && bridge && typeof bridge.consumePetStatus === 'function') {
+              const moodCost =
+                ns.economy &&
+                ns.economy.BOMB_KNOCKBACK_STATUS_COST &&
+                Number.isFinite(ns.economy.BOMB_KNOCKBACK_STATUS_COST.mood)
+                  ? ns.economy.BOMB_KNOCKBACK_STATUS_COST.mood
+                  : 5;
+              Promise.resolve(
+                bridge.consumePetStatus({
+                  vitality: 0,
+                  fullness: 0,
+                  mood: moodCost,
+                  reason: 'bomb_knockback',
+                })
+              ).catch(() => {});
             }
           },
         })
@@ -1882,6 +1921,22 @@
       if (!stateMachine.isPetVisible()) return 'pet_hidden';
       if (!stateMachine.isPetInteractive()) return 'pet_not_interactive';
       if (typeof document !== 'undefined' && document.hidden) return 'document_hidden';
+      return '';
+    }
+
+    /**
+     * Batch 3-补：隐藏调试台/热键手动点测红笑脸炸弹专用守卫。
+     * 显式手动测试不受「静音模式」拦截（自然掉落仍遵守静音免打扰），但仍严守饶恕/隐藏/退出/全屏安全线。
+     */
+    function getDevBombGuardReason(fullscreenOverride = undefined) {
+      if (isAppQuitting()) return 'quitting';
+      if (fluteMode.isSpared()) return 'spared';
+      if (!stateMachine.isPetVisible()) return 'pet_hidden';
+      if (!stateMachine.isPetInteractive()) return 'pet_not_interactive';
+      if (typeof document !== 'undefined' && document.hidden) return 'document_hidden';
+      const fsPaused =
+        typeof fullscreenOverride === 'boolean' ? fullscreenOverride : cachedFullscreenPaused;
+      if (fsPaused) return 'fullscreen_paused';
       return '';
     }
 
@@ -2103,6 +2158,19 @@
     const activeCardTimers = new Set();
     const activePillTimers = new Set();
     const activeChestLootTimers = new Set();
+    const pendingReverseHermitBatches = new Map();
+    // Batch 3-补：「桌面掉落」热关闭纪元号。仅在开→关的瞬间自增，用于取消当时正在执行的 #65 残余补刷；
+    // 绝不把 coinDropEnabled 当作卡牌效果/调试台指令的绝对闸门（关闭掉落时手动发动 #65 仍完整执行并入账）。
+    let coinDropEpoch = 0;
+
+    function isAppQuitting() {
+      return Boolean(
+        isDestroyed ||
+          (stateMachine &&
+            (stateMachine._quitting === true ||
+              (typeof stateMachine.isQuitting === 'function' && stateMachine.isQuitting())))
+      );
+    }
     let cardPerimeterFlight = null;
     let cardLeapMotion = null;
     let pillSlipMotion = null;
@@ -2238,7 +2306,73 @@
      *   3. 抛洒 15–30 枚（0 道具兜底 8–10 枚）autoVacuum 普通硬币到全屏；
      *   4. 落稳停顿 ~450ms 后切 shy_pout 嘟嘴吸回，按 45–60ms 节拍密集触发 penny_pickup，完成后真实入账。
      */
+    function creditReverseHermitCoins(count, flowEpoch = coinDropEpoch) {
+      if (isAppQuitting() || fluteMode.isSpared() || flowEpoch !== coinDropEpoch) return;
+      const safeCount = Number.isFinite(count) ? Math.floor(count) : 0;
+      if (safeCount <= 0) return;
+      if (bridge && typeof bridge.earnCoins === 'function') {
+        bridge.earnCoins({
+          source: 'hermit_burst',
+          count: safeCount,
+        });
+      }
+      if (coinPool && typeof coinPool.spawnFloatingText === 'function') {
+        coinPool.spawnFloatingText({
+          x: currentPet.x,
+          y: currentPet.y - 26 * currentPet.scale,
+          text: `+${safeCount}¢`,
+          color: '#fde047',
+          large: true,
+        });
+      }
+    }
+
+    function clearPendingReverseHermitBatches() {
+      for (const entry of pendingReverseHermitBatches.values()) {
+        if (entry && entry.timerId !== null) {
+          window.clearTimeout(entry.timerId);
+          activeCardTimers.delete(entry.timerId);
+          entry.timerId = null;
+        }
+        if (entry) entry.settled = true;
+      }
+      pendingReverseHermitBatches.clear();
+    }
+
+    function flushPendingReverseHermitBatches(options = null) {
+      const creditCoins = !options || options.creditCoins !== false;
+      if (pendingReverseHermitBatches.size === 0) return;
+      const entries = Array.from(pendingReverseHermitBatches.values());
+      pendingReverseHermitBatches.clear();
+      for (let i = 0; i < entries.length; i += 1) {
+        const entry = entries[i];
+        if (!entry) continue;
+        if (entry.timerId !== null) {
+          window.clearTimeout(entry.timerId);
+          activeCardTimers.delete(entry.timerId);
+          entry.timerId = null;
+        }
+        if (coinPool && typeof coinPool.flushVacuumBatch === 'function') {
+          const flushed = coinPool.flushVacuumBatch(entry.batchId, { now: performance.now() });
+          if (creditCoins && !entry.settled && flushed && flushed.unstartedCoins > 0) {
+            entry.settled = true;
+            creditReverseHermitCoins(flushed.unstartedCoins, entry.epoch);
+          } else {
+            entry.settled = true;
+          }
+        } else {
+          entry.settled = true;
+        }
+      }
+    }
+
     function executeReverseHermitFlow(spec = null) {
+      if (isAppQuitting() || fluteMode.isSpared()) {
+        return { started: false, reason: 'inactive' };
+      }
+      // 仅捕获启动时的掉落纪元：流程中途热关闭「桌面掉落」才取消；启动时已关闭不影响卡牌本身的效果
+      const flowEpoch = coinDropEpoch;
+      const isFlowCancelled = () => isAppQuitting() || fluteMode.isSpared() || flowEpoch !== coinDropEpoch;
       const s = spec && typeof spec === 'object' ? spec : {};
       const minRemove = Number.isSafeInteger(s.minRemove) ? s.minRemove : 1;
       const maxRemove = Number.isSafeInteger(s.maxRemove) ? s.maxRemove : 2;
@@ -2248,9 +2382,15 @@
       const fallbackMinCoins = Number.isSafeInteger(s.fallbackMinCoins) ? s.fallbackMinCoins : 8;
       const fallbackMaxCoins = Number.isSafeInteger(s.fallbackMaxCoins) ? s.fallbackMaxCoins : 10;
 
+      // P0-2 重入安全：若上一批 #65 仍在执行或等待吸回，先同步结清并释放槽位
+      flushPendingReverseHermitBatches({ creditCoins: true });
+
       const runCoinBurst = (removedItems) => {
-        if (isDestroyed || fluteMode.isSpared()) return;
+        if (isFlowCancelled()) return;
         const removed = Array.isArray(removedItems) ? removedItems : [];
+
+        // 二次防御：处理两个异步 removeRandomItems 并发返回的重入
+        flushPendingReverseHermitBatches({ creditCoins: true });
 
         // 1. "-" 号道具羊皮纸（删 2 件时错峰 1800ms）
         if (removed.length > 0) {
@@ -2261,6 +2401,7 @@
           });
           if (removed.length >= 2) {
             scheduleCardTimeout(1800, () => {
+              if (isFlowCancelled()) return;
               showItemUnlockBanner(removed[1], {
                 prefix: '-',
                 nowMs: performance.now(),
@@ -2307,10 +2448,17 @@
           if (slot) spawnedCount.push(slot);
         }
 
+        const batchEntry = { batchId, timerId: null, settled: false, epoch: flowEpoch };
+        pendingReverseHermitBatches.set(batchId, batchEntry);
+
         // 3. 等待硬币落地（33 ticks @ 30fps ≈ 1100ms）+ 短暂停顿 450ms -> 切 shy_pout 嘟嘴全部吸回
         const settleAndPauseMs = 1550;
-        scheduleCardTimeout(settleAndPauseMs, () => {
-          if (isDestroyed || fluteMode.isSpared() || !coinPool) return;
+        batchEntry.timerId = scheduleCardTimeout(settleAndPauseMs, () => {
+          batchEntry.timerId = null;
+          if (batchEntry.settled || isFlowCancelled() || !coinPool) {
+            pendingReverseHermitBatches.delete(batchId);
+            return;
+          }
           const mouthX = currentPet.x;
           const mouthY = currentPet.y - 4 * currentPet.scale;
           const vacRes =
@@ -2322,27 +2470,22 @@
                   staggerMs: 52,
                   durationMs: 380,
                   onComplete: (summary) => {
-                    if (isDestroyed || !summary || summary.totalCoins <= 0) return;
-                    if (bridge && typeof bridge.earnCoins === 'function') {
-                      bridge.earnCoins({
-                        source: 'hermit_burst',
-                        count: summary.totalCoins,
-                      });
+                    if (batchEntry.settled) return;
+                    batchEntry.settled = true;
+                    pendingReverseHermitBatches.delete(batchId);
+                    if (isFlowCancelled() || !summary || summary.totalCoins <= 0) {
+                      return;
                     }
-                    if (coinPool && typeof coinPool.spawnFloatingText === 'function') {
-                      coinPool.spawnFloatingText({
-                        x: currentPet.x,
-                        y: currentPet.y - 26 * currentPet.scale,
-                        text: `+${summary.totalCoins}¢`,
-                        color: '#fde047',
-                        large: true,
-                      });
-                    }
+                    creditReverseHermitCoins(summary.totalCoins, flowEpoch);
                   },
                 })
               : null;
-          if (vacRes && vacRes.started && typeof stateMachine.triggerCardExpression === 'function') {
-            stateMachine.triggerCardExpression('shy_pout', vacRes.totalDurationMs + 260);
+          if (vacRes && vacRes.started) {
+            if (typeof stateMachine.triggerCardExpression === 'function') {
+              stateMachine.triggerCardExpression('shy_pout', vacRes.totalDurationMs + 260);
+            }
+          } else {
+            pendingReverseHermitBatches.delete(batchId);
           }
         });
       };
@@ -2350,10 +2493,12 @@
       if (bridge && typeof bridge.removeRandomItems === 'function') {
         Promise.resolve(bridge.removeRandomItems({ minCount: minRemove, maxCount: maxRemove, excludeIds }))
           .then((res) => {
+            if (isFlowCancelled()) return;
             const removedItems = res && res.ok && Array.isArray(res.removedItems) ? res.removedItems : [];
             runCoinBurst(removedItems);
           })
           .catch(() => {
+            if (isFlowCancelled()) return;
             runCoinBurst([]);
           });
       } else {
@@ -2558,7 +2703,7 @@
       const safeDelay = Number.isFinite(delayMs) && delayMs > 0 ? Math.round(delayMs) : 0;
       const id = window.setTimeout(() => {
         activeCardTimers.delete(id);
-        if (isDestroyed || fluteMode.isSpared()) return;
+        if (isAppQuitting() || fluteMode.isSpared()) return;
         fn();
       }, safeDelay);
       activeCardTimers.add(id);
@@ -2595,6 +2740,7 @@
     function resetTransientCardEffects(options = null) {
       const opts = options && typeof options === 'object' ? options : {};
       clearActiveCardTimers();
+      clearPendingReverseHermitBatches();
       if (cardPerimeterFlight) {
         if (opts.restoreFlightOrigin !== false && cardPerimeterFlight.origin) {
           anchor = clampAnchor(cardPerimeterFlight.origin, viewport.width, viewport.height, metrics.clampMargin);
@@ -4058,21 +4204,24 @@
           return false;
         }
         // 仅在查询全屏前拦本地确定状态（静音/饶恕/隐藏等），绝不用过期的 cachedFullscreenPaused 短路跳过刷新
-        const localReason = getLocalNonFullscreenBombGuardReason();
+        // 调试台/热键手动点测走 getDevBombGuardReason（不受静音模式误杀）
+        const localReason = isDev
+          ? getDevBombGuardReason(false)
+          : getLocalNonFullscreenBombGuardReason();
         if (localReason) {
           emitDev(Object.assign({ ok: false }, buildBombDiagnosticPayload(localReason)));
           return false;
         }
         refreshFullscreenStatusAsync(isDev).then((fsInfo) => {
           const fsPaused = Boolean(fsInfo && fsInfo.fullscreenPaused);
-          if (fsPaused || isBombGuardBlocked(fsPaused)) {
+          const blockReason = isDev
+            ? getDevBombGuardReason(fsPaused)
+            : fsPaused || isBombGuardBlocked(fsPaused)
+              ? getBombGuardBlockReason(fsPaused) || 'fullscreen_paused'
+              : '';
+          if (blockReason) {
             if (!isDev) suppressNormalCoinForCurrentAction = false;
-            emitDev(
-              Object.assign(
-                { ok: false },
-                buildBombDiagnosticPayload(getBombGuardBlockReason(fsPaused) || 'fullscreen_paused', fsInfo)
-              )
-            );
+            emitDev(Object.assign({ ok: false }, buildBombDiagnosticPayload(blockReason, fsInfo)));
             return;
           }
           if (!bombPool || bombPool.getActiveBombCount() >= 1) {
@@ -4086,6 +4235,7 @@
             workArea,
             viewport,
             guardBlocked: false,
+            ignoreMuteGuard: isDev,
             assetsAvailable: true,
             timestamp: performance.now(),
           });
@@ -5116,8 +5266,11 @@
         if (typeof patch.coin_drop_enabled === 'boolean') {
           const prevCoinDrop = coinDropEnabled;
           coinDropEnabled = patch.coin_drop_enabled;
-          // 方案 B：热切关闭「桌面掉落」时直接清场全部桌面拾取物与炸弹（零自动入账），并重算穿透态
+          // 方案 B：热切关闭「桌面掉落」时直接清场全部桌面拾取物与炸弹（零自动入账），并取消 #65 错峰与吸币定时器
           if (prevCoinDrop && !coinDropEnabled) {
+            coinDropEpoch += 1;
+            clearActiveCardTimers();
+            clearPendingReverseHermitBatches();
             if (coinPool) coinPool.clear();
             if (cardPool) cardPool.clear();
             if (pillPool) pillPool.clear();
@@ -5223,8 +5376,11 @@
 
       eventBus.on('reminder:config_sync', (payload) => {
         if (!payload || typeof payload !== 'object') return;
-        if (payload.key === 'startupFluteEnabled') startupFluteEnabled = Boolean(payload.value);
-        else if (payload.key === 'hourlyChimeEnabled') hourlyChimeEnabled = Boolean(payload.value);
+        if (payload.key === 'startupFluteEnabled' || payload.key === 'autoStart') {
+          const mergedVal = Boolean(payload.value);
+          autoStartEnabled = mergedVal;
+          startupFluteEnabled = mergedVal;
+        } else if (payload.key === 'hourlyChimeEnabled') hourlyChimeEnabled = Boolean(payload.value);
         else if (payload.key === 'sedentaryReminderEnabled') sedentaryReminderEnabled = Boolean(payload.value);
       }),
 
@@ -5825,6 +5981,7 @@
             petScale: currentPet.scale,
             petInteractive: stateMachine.isPetInteractive(),
             guardBlocked: isBombGuardBlocked(),
+            hardGuardBlocked: Boolean(getDevBombGuardReason()),
           },
           now
         );
@@ -6438,6 +6595,7 @@
       getStartupFluteStatus: () => ({
         attempted: startupFluteAttempted,
         playedCount: startupFlutePlayedCount,
+        autoStart: autoStartEnabled,
         startupFluteEnabled,
         disableStartupSfx: startupDisableEnv,
       }),
@@ -6639,6 +6797,7 @@
     NULL_RESYNC_CLEANUP_MS,
     CHEST_LOOT_STAGGER_MS,
     scheduleChestLootSequence,
+    cancelDragBeforeBombKnockback,
     startM1App: startApp,
     startApp,
   };

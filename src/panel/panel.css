@@ -399,7 +399,6 @@ body {
 .skin-grid.has-hover .skin-item.selected:not(.hovered):not(:hover) .mini-cursor,
 .skin-grid:has(.skin-item:hover) .skin-item.selected:not(:hover) .mini-cursor,
 .scale-row:has(.scale-btn:hover) .scale-btn.selected:not(:hover) .mini-cursor,
-.panel-size-row:has(.panel-size-btn:hover) .panel-size-btn.selected:not(:hover) .mini-cursor,
 .timer-preset-row:has(.timer-preset-btn:hover) .timer-preset-btn.selected:not(:hover) .mini-cursor {
   visibility: hidden;
 }
@@ -581,7 +580,15 @@ html.no-paper-sprites .stage-sheet {
   align-items: flex-start;
   gap: 0;
   text-align: left;
+  outline: none;
+  box-shadow: none;
   transition: transform 70ms ease, opacity 90ms ease;
+}
+
+.paper-action:focus,
+.paper-action:focus-visible {
+  outline: none;
+  box-shadow: none;
 }
 
 .paper-action:hover:not(:disabled) {
@@ -915,35 +922,6 @@ html.no-paper-sprites .stage-sheet {
   min-height: 25px;
 }
 
-.setting-panel-size-row {
-  min-height: 25px;
-}
-
-.panel-size-row {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-.panel-size-btn {
-  flex-direction: row;
-  align-items: center;
-  gap: 1px;
-  padding: 1px 2px 3px 1px;
-}
-
-.panel-size-btn.selected::after {
-  content: "";
-  position: absolute;
-  left: 10px;
-  right: 2px;
-  bottom: 0;
-  height: 2px;
-  background: rgba(43, 36, 32, 0.68);
-  transform: rotate(-0.6deg);
-}
-
 .settings-toggle-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1025,7 +1003,16 @@ html.no-paper-sprites .stage-sheet {
   align-items: center;
   gap: 2px;
   outline: none;
+  box-shadow: none;
   transition: transform 70ms ease;
+}
+
+.bare-toggle:focus,
+.bare-toggle:focus-visible,
+.panel-size-cycle-btn:focus,
+.panel-size-cycle-btn:focus-visible {
+  outline: none;
+  box-shadow: none;
 }
 
 .compact-toggle {
@@ -1033,6 +1020,11 @@ html.no-paper-sprites .stage-sheet {
   min-width: 24px;
   justify-content: flex-end;
   flex-shrink: 0;
+}
+
+.panel-size-cycle-btn {
+  outline: none;
+  box-shadow: none;
 }
 
 .bare-toggle:hover {
@@ -1117,9 +1109,10 @@ html.no-paper-sprites .stage-sheet {
   visibility: visible;
 }
 
+.release-notice-entry-btn:focus,
 .release-notice-entry-btn:focus-visible {
-  outline: 1px solid var(--ink-accent);
-  outline-offset: 1px;
+  outline: none;
+  box-shadow: none;
 }
 
 .hidden {
@@ -1997,9 +1990,10 @@ html.no-paper-sprites .stage-sheet {
   line-height: 1;
 }
 
+.version-easter-btn:focus,
 .version-easter-btn:focus-visible {
-  outline: 1px solid var(--ink-accent);
-  outline-offset: 1px;
+  outline: none;
+  box-shadow: none;
 }
 
 .debug-unlock-hint {
@@ -2423,7 +2417,7 @@ html.no-paper-sprites .debug-sheet-bg {
   overflow: hidden;
 }
 
-/* ==================== 7. Batch 7C: v1.0.2 原版羊皮纸版本更新公告覆盖弹窗（全原版 BMFont 紧凑版） ==================== */
+/* ==================== 7. v1.0.3 极简原版羊皮纸版本更新公告覆盖弹窗（100% 原版 BMFont + 展卷动效） ==================== */
 /* z-index: 23 严格低于顶部拖拽区(25)、关闭 ×(35)、暗角层(30)与调试台(24)，绝不抢占原窗口拖拽与关闭按钮 */
 .release-notice-overlay {
   position: absolute;
@@ -2432,11 +2426,23 @@ html.no-paper-sprites .debug-sheet-bg {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 18px 24px 12px 24px;
-  background: rgba(29, 21, 17, 0.56);
+  padding: 20px 24px 12px 24px;
+  background: rgba(29, 21, 17, 0.54);
   cursor: pointer;
   overflow: hidden;
+  opacity: 0;
+  transition: opacity 180ms ease-out;
   -webkit-app-region: no-drag;
+}
+
+.release-notice-overlay.is-visible {
+  opacity: 1;
+}
+
+.release-notice-overlay.is-leaving {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 160ms ease-in;
 }
 
 .release-notice-sheet {
@@ -2447,7 +2453,22 @@ html.no-paper-sprites .debug-sheet-bg {
   display: flex;
   flex-direction: column;
   cursor: pointer;
+  transform: scale(0.92, 0.84) translateY(-6px);
+  opacity: 0;
+  transform-origin: center top;
+  transition: transform 210ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease-out;
   -webkit-app-region: no-drag;
+}
+
+.release-notice-overlay.is-visible .release-notice-sheet {
+  transform: scale(1, 1) translateY(0);
+  opacity: 1;
+}
+
+.release-notice-overlay.is-leaving .release-notice-sheet {
+  transform: scale(0.95, 0.88) translateY(-4px);
+  opacity: 0;
+  transition: transform 160ms ease-in, opacity 160ms ease-in;
 }
 
 .release-notice-shadow {
@@ -2503,45 +2524,33 @@ html.no-paper-sprites .release-notice-sheet-bg {
   position: relative;
   z-index: 2;
   width: 100%;
-  padding: 13px 16px 12px 16px;
+  padding: 12px 16px 10px 16px;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 7px;
+  align-items: flex-start;
+  gap: 5px;
   overflow: hidden;
   font-family: var(--font-pixel);
   color: var(--ink-primary);
 }
 
+.release-notice-content .bm-canvas {
+  max-width: 100%;
+  height: auto;
+}
+
 .release-notice-header {
   width: 100%;
   display: flex;
-  align-items: center;
+  align-items: baseline;
   justify-content: space-between;
-  gap: 6px;
+  flex-wrap: nowrap;
+  gap: 8px;
   flex-shrink: 0;
 }
 
-/* 最顶部强提醒：纯原版 BMFont 醒目红字 + 极轻暖红墨晕，零现代边框 */
-.release-notice-alert {
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-  padding: 4px 6px;
-  background: rgba(200, 40, 40, 0.08);
-  border-radius: 2px;
-  flex-shrink: 0;
-}
-
-/* 中央视觉焦点：原版大字成就标语（“全新内容”已出现在桌面！） */
-.release-notice-hero {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 11px 0 9px 0;
+.release-notice-title-bm,
+.release-notice-close-bm {
   flex-shrink: 0;
 }
 
@@ -2550,20 +2559,51 @@ html.no-paper-sprites .release-notice-sheet-bg {
   margin: 0;
 }
 
-/* 正文说明：单行居中原版 BMFont */
-.release-notice-summary {
+/* 分割线下方居中副标题「本次改动」 */
+.release-notice-subtitle {
   width: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
+  padding: 1px 0 0 0;
   flex-shrink: 0;
 }
 
-/* 文末彩蛋提示：原版 BMFont 克制一笔 */
-.release-notice-easter {
+/* 正文三段改动列表（左对齐，每条下方紧跟更小字号举例） */
+.release-notice-list {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 2px 0 4px 0;
+  flex-shrink: 0;
+}
+
+.release-notice-item {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.release-notice-sub {
+  width: 100%;
+  padding-left: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  flex-shrink: 0;
+}
+
+/* 底部极小字老用户导入素材提示 */
+.release-notice-footer {
   width: 100%;
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
+  padding-top: 2px;
   flex-shrink: 0;
 }

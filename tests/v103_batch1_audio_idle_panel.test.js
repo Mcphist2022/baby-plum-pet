@@ -556,16 +556,16 @@ test('v1.0.3 Batch1-M4: IsaacBMFont DPR 物理画布缩放、panel.js bmCache DP
   assert.match(panelJs, /invalidateBmCacheAndRepaint/);
   assert.match(panelJs, /bridge\.sendCommand\('panel-size:set',\s*nextSize\)/);
 
-  // 3. panel.html：通栏 .setting-row.setting-panel-size-row 紧接在 .setting-volume-row 下方，严禁塞进 .settings-toggle-grid
+  // 3. panel.html：移除顶部独立「面板尺寸」整行，原左列第 3 行「启动溜溜笛」槽位替换为「面板尺寸」单格循环按钮（小→中→大→小）
   const panelHtml = fs.readFileSync(path.join(ROOT, 'panel.html'), 'utf8');
-  const volIdx = panelHtml.indexOf('setting-volume-row');
-  const sizeIdx = panelHtml.indexOf('setting-panel-size-row');
-  const gridIdx = panelHtml.indexOf('settings-toggle-grid');
-  assert.ok(volIdx > 0 && sizeIdx > volIdx && gridIdx > sizeIdx, '面板尺寸行必须位于音效音量行正下方且在双列开关网格之外');
-  assert.match(panelHtml, /data-bm-static="面板尺寸"\s+data-bm-scale="0\.72"/);
-  assert.match(panelHtml, /data-panel-size="small"/);
-  assert.match(panelHtml, /data-panel-size="medium"/);
-  assert.match(panelHtml, /data-panel-size="large"/);
+  assert.equal(panelHtml.includes('setting-panel-size-row'), false, '顶部独立面板尺寸行必须已移除');
+  assert.equal(panelHtml.includes('toggle-startup-flute'), false, '独立启动溜溜笛开关必须已合并移除');
+  const gridMatch = panelHtml.match(/<div class="settings-toggle-grid"[\s\S]*?<\/div>\s*<div class="setting-row settings-ops-row">/);
+  assert.ok(gridMatch, 'settings-toggle-grid 必须存在');
+  const gridHtml = gridMatch[0];
+  assert.match(gridHtml, /data-bm-static="面板尺寸"\s+data-bm-scale="0\.64"/);
+  assert.ok(gridHtml.includes('id="btn-panel-size-cycle"'));
+  assert.ok(gridHtml.includes('id="bm-panel-size-cycle"'));
 });
 
 // ======================== 模块 5：金硬币连弹 >10 次彩蛋 ========================
@@ -716,7 +716,7 @@ test('v1.0.3 Batch1-M5: 金硬币第 10 次不触、第 11 次触 1 次、第 12
 
 // ======================== 红线复核 ========================
 
-test('v1.0.3 Batch1 红线守卫：163 项资产清单精确校验、19876 正式包零监听与 v1.0.2 更新公告完好', () => {
+test('v1.0.3 Batch1 红线守卫：163 项资产清单精确校验、19876 正式包零监听与 v1.0.3 更新公告完好', () => {
   assert.equal(manifest.CORE_REQUIRED_FILES.length, 68);
   assert.equal(manifest.V102_EXTENDED_FILES.length, 95);
   assert.equal(manifest.ALL_ACTIVE_FILES.length, 163);
@@ -724,5 +724,5 @@ test('v1.0.3 Batch1 红线守卫：163 项资产清单精确校验、19876 正�
     mainExports.isDevTriggersAllowed({ isPackaged: true, env: { BABY_PLUM_ENABLE_DEV_TRIGGERS: '1' } }),
     false
   );
-  assert.equal(mainExports.RELEASE_NOTICE_VERSION, '1.0.2');
+  assert.equal(mainExports.RELEASE_NOTICE_VERSION, '1.0.3');
 });

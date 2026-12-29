@@ -42,61 +42,65 @@ test('Batch7C-1: 更新公告纯原版 BMFont 零新增图片资产，且正式�
   }
 });
 
-test('Batch7C-2: 升级至 v1.0.2 首次开面板自动弹出 → 点击即关并持久化已读标记 → 二次开面板与重启不重弹', () => {
+test('Batch7C-2: 升级至 v1.0.3 首次开面板自动弹出 → 点击即关并持久化已读标记 → 二次开面板与重启不重弹', () => {
   // 1. 存档三处同步检查（config.default.json / storage.js / main.js）
   const defaultJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'config.default.json'), 'utf8'));
   assert.equal(defaultJson.lastSeenReleaseNoticeVersion, '');
   assert.equal(DEFAULT_CONFIG.lastSeenReleaseNoticeVersion, '');
-  assert.equal(mainExports.RELEASE_NOTICE_VERSION, '1.0.2');
-  assert.equal(panelModule.RELEASE_NOTICE_VERSION, '1.0.2');
+  assert.equal(mainExports.RELEASE_NOTICE_VERSION, '1.0.3');
+  assert.equal(panelModule.RELEASE_NOTICE_VERSION, '1.0.3');
   assert.equal(mainExports.sanitizeBusinessConfig({}).lastSeenReleaseNoticeVersion, '');
   assert.equal(
-    mainExports.sanitizeBusinessConfig({ lastSeenReleaseNoticeVersion: 'v1.0.2' }).lastSeenReleaseNoticeVersion,
-    '1.0.2'
+    mainExports.sanitizeBusinessConfig({ lastSeenReleaseNoticeVersion: 'v1.0.3' }).lastSeenReleaseNoticeVersion,
+    '1.0.3'
   );
 
   // 2. 版本触发门控校验
   assert.equal(
-    mainExports.shouldAutoShowReleaseNotice({ appVersion: '1.0.1', lastSeenVersion: '' }),
-    false,
-    'v1.0.1 must not auto-show v1.0.2 notice'
-  );
-  assert.equal(
     mainExports.shouldAutoShowReleaseNotice({ appVersion: '1.0.2', lastSeenVersion: '' }),
-    true,
-    'upgraded v1.0.2 with empty seen version must auto-show'
-  );
-  assert.equal(
-    mainExports.shouldAutoShowReleaseNotice({ appVersion: '1.0.2', lastSeenVersion: '1.0.1' }),
-    true,
-    'upgraded v1.0.2 with older seen version must auto-show'
-  );
-  assert.equal(
-    mainExports.shouldAutoShowReleaseNotice({ appVersion: '1.0.2', lastSeenVersion: '1.0.2' }),
     false,
-    'v1.0.2 already marked seen must not auto-show again'
+    'v1.0.2 must not auto-show v1.0.3 notice'
+  );
+  assert.equal(
+    mainExports.shouldAutoShowReleaseNotice({ appVersion: '1.0.3', lastSeenVersion: '' }),
+    true,
+    'upgraded v1.0.3 with empty seen version must auto-show'
+  );
+  assert.equal(
+    mainExports.shouldAutoShowReleaseNotice({ appVersion: '1.0.3', lastSeenVersion: '1.0.2' }),
+    true,
+    'upgraded v1.0.3 with older seen version (1.0.2) must auto-show'
+  );
+  assert.equal(
+    mainExports.shouldAutoShowReleaseNotice({ appVersion: '1.0.3', lastSeenVersion: '1.0.3' }),
+    false,
+    'v1.0.3 already marked seen must not auto-show again'
   );
 
-  // 3. 隔离临时数据目录端到端闭环：老用户 v1.0.1 配置 -> 升级 v1.0.2 重启 -> 首次开面板弹出 -> 点击关闭写盘 -> 重启不重弹
+  // 3. 隔离临时数据目录端到端闭环：老用户 v1.0.2 配置 -> 升级 v1.0.3 重启 -> 首次开面板弹出 -> 点击关闭写盘 -> 重启不重弹
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'baby-plum-b7c-'));
   try {
-    // 写入 v1.0.1 老版本存档（无 lastSeenReleaseNoticeVersion 字段）
+    // 写入 v1.0.2 老版本存档（已看过 1.0.2 公告）
     fs.writeFileSync(
       path.join(tmpDir, 'config.json'),
-      JSON.stringify({ schema_version: 1, scale: 2, skin: 'fruity', muted: false }, null, 2),
+      JSON.stringify(
+        { schema_version: 1, scale: 2, skin: 'fruity', muted: false, lastSeenReleaseNoticeVersion: '1.0.2' },
+        null,
+        2
+      ),
       'utf8'
     );
 
     const storage1 = new Storage({ adapter: createFileAdapter(fs, path, tmpDir) });
     const loadedBefore = mainExports.sanitizeBusinessConfig(storage1.load());
-    assert.equal(loadedBefore.lastSeenReleaseNoticeVersion, '');
+    assert.equal(loadedBefore.lastSeenReleaseNoticeVersion, '1.0.2');
     assert.equal(loadedBefore.skin, 'fruity');
 
-    const ctrl = panelModule.createReleaseNoticeController({ targetVersion: '1.0.2' });
+    const ctrl = panelModule.createReleaseNoticeController({ targetVersion: '1.0.3' });
 
     // 3a. 启动预创建面板窗口（隐藏态 panelOpened=false）绝不偷弹
     const preOpenSnap = mainExports.buildReleaseNoticeSnapshot(loadedBefore, {
-      appVersion: '1.0.2',
+      appVersion: '1.0.3',
       panelOpened: false,
     });
     assert.equal(preOpenSnap.shouldAutoShow, true);
@@ -107,7 +111,7 @@ test('Batch7C-2: 升级至 v1.0.2 首次开面板自动弹出 → 点击即关�
 
     // 3b. 首次打开控制面板（panelOpened=true）自动弹出
     const firstOpenSnap = mainExports.buildReleaseNoticeSnapshot(loadedBefore, {
-      appVersion: '1.0.2',
+      appVersion: '1.0.3',
       panelOpened: true,
     });
     const firstSync = ctrl.syncFromState(firstOpenSnap);
@@ -115,24 +119,24 @@ test('Batch7C-2: 升级至 v1.0.2 首次开面板自动弹出 → 点击即关�
     assert.equal(firstSync.justOpened, true);
     assert.equal(ctrl.isVisible(), true);
 
-    // 3c. 点一下遮罩或纸面即关，并持久化 lastSeenReleaseNoticeVersion: '1.0.2' 到数据目录
+    // 3c. 点一下遮罩或纸面即关，并持久化 lastSeenReleaseNoticeVersion: '1.0.3' 到数据目录
     const dismissed = ctrl.dismiss();
     assert.equal(dismissed.visible, false);
     assert.equal(dismissed.justClosed, true);
     assert.equal(dismissed.shouldPersist, true);
-    assert.equal(dismissed.version, '1.0.2');
+    assert.equal(dismissed.version, '1.0.3');
 
     const markRes = mainExports.handleMarkReleaseNoticeSeenInMain(
       { version: dismissed.version },
-      { configDir: tmpDir, appVersion: '1.0.2', panelOpened: true }
+      { configDir: tmpDir, appVersion: '1.0.3', panelOpened: true }
     );
     assert.equal(markRes.ok, true);
-    assert.equal(markRes.lastSeenReleaseNoticeVersion, '1.0.2');
+    assert.equal(markRes.lastSeenReleaseNoticeVersion, '1.0.3');
     assert.equal(markRes.releaseNotice.shouldAutoShow, false);
 
     // 真实落盘校验（保留老用户已有配置且写入已读版本号）
     const diskConfig = JSON.parse(fs.readFileSync(path.join(tmpDir, 'config.json'), 'utf8'));
-    assert.equal(diskConfig.lastSeenReleaseNoticeVersion, '1.0.2');
+    assert.equal(diskConfig.lastSeenReleaseNoticeVersion, '1.0.3');
     assert.equal(diskConfig.skin, 'fruity');
 
     // 3d. 同会话二次打开控制面板不重弹
@@ -140,18 +144,18 @@ test('Batch7C-2: 升级至 v1.0.2 首次开面板自动弹出 → 点击即关�
     assert.equal(secondSyncSameSession.visible, false);
     assert.equal(secondSyncSameSession.justOpened, false);
 
-    // 3e. 模拟完全重启后再次打开控制面板：从磁盘读回 lastSeenReleaseNoticeVersion === '1.0.2'，绝不重弹
+    // 3e. 模拟完全重启后再次打开控制面板：从磁盘读回 lastSeenReleaseNoticeVersion === '1.0.3'，绝不重弹
     const storage2 = new Storage({ adapter: createFileAdapter(fs, path, tmpDir) });
     const loadedAfterRestart = mainExports.sanitizeBusinessConfig(storage2.load());
-    assert.equal(loadedAfterRestart.lastSeenReleaseNoticeVersion, '1.0.2');
+    assert.equal(loadedAfterRestart.lastSeenReleaseNoticeVersion, '1.0.3');
 
     const afterRestartSnap = mainExports.buildReleaseNoticeSnapshot(loadedAfterRestart, {
-      appVersion: '1.0.2',
+      appVersion: '1.0.3',
       panelOpened: true,
     });
     assert.equal(afterRestartSnap.shouldAutoShow, false);
 
-    const ctrlAfterRestart = panelModule.createReleaseNoticeController({ targetVersion: '1.0.2' });
+    const ctrlAfterRestart = panelModule.createReleaseNoticeController({ targetVersion: '1.0.3' });
     const restartSync = ctrlAfterRestart.syncFromState(afterRestartSnap);
     assert.equal(restartSync.visible, false);
     assert.equal(restartSync.justOpened, false);
@@ -178,63 +182,46 @@ test('Batch7C-2: 升级至 v1.0.2 首次开面板自动弹出 → 点击即关�
   }
 });
 
-test('Batch7C-3: 原版羊皮纸覆盖层结构、三段结构文案、设置复看入口、音效与层级不抢占拖拽/关闭按钮', () => {
+test('Batch7C-3: 原版羊皮纸覆盖层结构、v1.0.3 极简三段文案、设置复看入口、双音效与层级不抢占拖拽/关闭按钮', () => {
   const html = fs.readFileSync(path.join(ROOT, 'panel.html'), 'utf8');
   const css = fs.readFileSync(path.join(ROOT, 'src', 'panel', 'panel.css'), 'utf8');
   const panelJs = fs.readFileSync(path.join(ROOT, 'src', 'panel', 'panel.js'), 'utf8');
   const panelPreload = fs.readFileSync(path.join(ROOT, 'panel_preload.js'), 'utf8');
   const mainSrc = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
 
-  // 1. 覆盖层 DOM、撕边羊皮纸 + 双图钉 + 中央大字标语 + 设置关于页复看入口（无 <img> 插画）
+  // 1. 覆盖层 DOM、撕边羊皮纸 + 双图钉 + 设置关于页复看入口（无 <img> 插画）
   assert.ok(html.includes('id="release-notice-overlay"'));
   assert.ok(html.includes('id="release-notice-sheet"'));
   assert.ok(html.includes('class="release-notice-sheet-bg"'));
   assert.ok(html.includes('id="bm-release-notice-title"'));
-  assert.ok(html.includes('id="bm-release-notice-hero"'));
+  assert.ok(html.includes('id="release-notice-list"'));
   assert.equal(html.includes('v102_announce_art.png'), false, 'release notice must no longer embed art image');
   assert.ok(html.includes('id="btn-release-notice"'));
   assert.ok(html.includes('data-bm-static="查看更新公告"'));
 
-  // 2. 全部文案均走原版 BMFont (data-bm-static)，顺序严格：顶部强提醒 < 中央原版大字标语 < 正文摘要 < 文末彩蛋提示
+  // 2. 全部文案均走原版 BMFont (data-bm-static)，顺序严格：左上角「糖梅宝宝v1.0.3公告」 < 居中「本次改动」 < 三段正文与举例 < 底部老用户补全素材提示
   const overlayMatch = html.match(/<section[\s\S]*?id="release-notice-overlay"[\s\S]*?<\/section>/);
   assert.ok(overlayMatch, 'panel.html must contain #release-notice-overlay section');
   const overlayHtml = overlayMatch[0];
   assert.doesNotMatch(overlayHtml, /<img\b/i, 'release notice overlay must not contain <img>');
 
-  const idxAlert = overlayHtml.indexOf('id="release-notice-alert"');
-  const idxHero = overlayHtml.indexOf('id="release-notice-hero"');
-  const idxSummary = overlayHtml.indexOf('id="release-notice-summary"');
-  const idxEaster = overlayHtml.indexOf('id="release-notice-easter"');
+  const idxTitle = overlayHtml.indexOf('id="bm-release-notice-title"');
+  const idxSubtitle = overlayHtml.indexOf('id="bm-release-notice-subtitle"');
+  const idxList = overlayHtml.indexOf('id="release-notice-list"');
+  const idxFooter = overlayHtml.indexOf('id="release-notice-footer"');
   assert.ok(
-    idxAlert > 0 && idxHero > idxAlert && idxSummary > idxHero && idxEaster > idxSummary,
-    'release notice sections must be ordered: top alert -> center hero -> summary -> footer easter hint'
+    idxTitle > 0 && idxSubtitle > idxTitle && idxList > idxSubtitle && idxFooter > idxList,
+    'release notice sections must be ordered: top-left title -> centered subtitle -> 3-item list -> footer tip'
   );
 
-  // 中央原版大字标语
-  assert.ok(
-    overlayHtml.includes('data-bm-static="“全新内容”已出现在桌面！"'),
-    'center hero must display exact BMFont headline'
-  );
-
-  // 顶部强提醒（原版 BMFont 红字）
-  assert.ok(overlayHtml.includes('id="bm-release-notice-alert-1"'));
-  assert.ok(overlayHtml.includes('id="bm-release-notice-alert-2"'));
-  assert.ok(overlayHtml.includes('data-bm-static="! 老用户升级请先点 [设置 -> 补全素材]"'));
-  assert.ok(overlayHtml.includes('data-bm-static="补齐 77 项新素材 (68->145), 否则部分新道具/音效缺失"'));
-
-  // 精简正文说明（原版 BMFont）
-  assert.ok(overlayHtml.includes('id="bm-release-notice-summary"'));
-  assert.ok(
-    overlayHtml.includes('data-bm-static="50 种药丸与大药丸、44 张塔罗/逆位塔罗、多种新增掉落物"'),
-    'summary must use exact concise BMFont copy'
-  );
-
-  // 文末彩蛋提示（原版 BMFont）
-  assert.ok(overlayHtml.includes('id="bm-release-notice-easter"'));
-  assert.ok(
-    overlayHtml.includes('data-bm-static="点击7下版本号有神秘小彩蛋~"'),
-    'footer easter egg hint must match exact BMFont copy'
-  );
+  // 左上角大号标题 + 分割线下方居中副标题 + 精简三段正文 + 底部红字提示（100% 原版 BMFont）
+  assert.ok(overlayHtml.includes('data-bm-static="糖梅宝宝v1.0.3公告"'));
+  assert.ok(overlayHtml.includes('data-bm-static="点击任意处关闭"'));
+  assert.ok(overlayHtml.includes('data-bm-static="本次改动"'));
+  assert.ok(overlayHtml.includes('data-bm-static="1、更改了一些卡牌和药丸的特效。"'));
+  assert.ok(overlayHtml.includes('data-bm-static="2、修复了一些已知的bug。"'));
+  assert.ok(overlayHtml.includes('data-bm-static="3、根据收到的反馈做了一些调整。"'));
+  assert.ok(overlayHtml.includes('data-bm-static="老用户请在设置点「补全素材」更新18项原版素材"'));
 
   // 2b. 养成状态三栏低状态 (<30)：取消橙色边框/底色，仅在数值右侧显示原版 BMFont 红色感叹号
   assert.ok(html.includes('id="bm-warn-vitality"'));
@@ -255,14 +242,16 @@ test('Batch7C-3: 原版羊皮纸覆盖层结构、三段结构文案、设置复
     /\.release-notice-sheet-bg\s*\{[\s\S]*?border-image-source:\s*var\(--ui-paper-blank-url\);/
   );
   assert.match(css, /\.release-notice-shadow\s*\{[\s\S]*?var\(--raw-menushadow,\s*none\)/);
-  assert.match(css, /\.release-notice-hero\s*\{[\s\S]*?justify-content:\s*center;/);
+  assert.match(css, /\.release-notice-content\s*\{[\s\S]*?align-items:\s*flex-start;/);
   assert.match(css, /\.paper-drag-strip\s*\{[\s\S]*?z-index:\s*25;[\s\S]*?-webkit-app-region:\s*drag;/);
   assert.match(css, /\.close-doodle-btn\s*\{[\s\S]*?z-index:\s*35;[\s\S]*?-webkit-app-region:\s*no-drag;/);
 
-  // 4. 遮罩/纸面点击关闭 + 音效播放 + preload/main IPC 接线
+  // 4. 遮罩/纸面点击关闭 + 双音效播放（menu_note_appear / menu_note_hide） + preload/main IPC 接线
   assert.match(panelJs, /releaseNoticeOverlayEl\.addEventListener\('click',\s*\(\)\s*=>\s*\{\s*dismissReleaseNotice\(\);/);
-  assert.match(panelJs, /function openReleaseNoticeManual\([\s\S]*?playUiSfx\('paper_in'\);/);
-  assert.match(panelJs, /function dismissReleaseNotice\([\s\S]*?playUiSfx\('paper_out'\);/);
+  assert.match(panelJs, /function playReleaseNoticeAppearSfx\([\s\S]*?playUiSfx\('menu_note_appear'\)/);
+  assert.match(panelJs, /function playReleaseNoticeHideSfx\([\s\S]*?playUiSfx\('menu_note_hide'\)/);
+  assert.match(panelJs, /function openReleaseNoticeManual\([\s\S]*?playReleaseNoticeAppearSfx\(\);/);
+  assert.match(panelJs, /function dismissReleaseNotice\([\s\S]*?playReleaseNoticeHideSfx\(\);/);
   assert.ok(panelPreload.includes("RELEASE_NOTICE_MARK_SEEN: 'baby-plum:release-notice-mark-seen'"));
   assert.match(panelPreload, /\bmarkReleaseNoticeSeen\s*\(/);
   assert.ok(mainSrc.includes("RELEASE_NOTICE_MARK_SEEN: 'baby-plum:release-notice-mark-seen'"));

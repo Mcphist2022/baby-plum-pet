@@ -110,11 +110,17 @@
   }
 
   /**
-   * 判断启动溜溜笛是否允许触发（同一进程仅 1 次，静音/饶恕/测试禁用时跳过）。
+   * 判断启动溜溜笛是否允许触发（同一进程仅 1 次，静音/饶恕/测试禁用时跳过；兼容合并后的 autoStart 开关）。
    */
   function shouldPlayStartupFlute(ctx = {}) {
     if (!ctx || typeof ctx !== 'object') return false;
-    if (ctx.startupFluteEnabled !== true) return false;
+    const enabled =
+      typeof ctx.startupFluteEnabled === 'boolean'
+        ? ctx.startupFluteEnabled
+        : typeof ctx.autoStart === 'boolean'
+          ? ctx.autoStart
+          : false;
+    if (enabled !== true) return false;
     if (ctx.muted === true) return false;
     if (ctx.isSpared === true) return false;
     if (ctx.isPetVisible === false) return false;

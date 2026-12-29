@@ -119,10 +119,142 @@
   const DEBUG_EASTER_EGG_THRESHOLD = 7;
   const DEBUG_EASTER_EGG_HINT_START = 4;
   const DEBUG_EASTER_EGG_WINDOW_MS = 1500;
-  const RELEASE_NOTICE_VERSION = '1.0.2';
+  const RELEASE_NOTICE_VERSION = '1.0.3';
+  const RELEASE_NOTICE_AUTO_SHOW_DELAY_MS = 300;
+  const RELEASE_NOTICE_HIDE_ANIM_MS = 180;
+  const PANEL_SIZE_REPAINT_RECHECK_MS = 60;
+  const PANEL_SIZE_CYCLE_ORDER = Object.freeze(['small', 'medium', 'large']);
+  const PANEL_SIZE_LABELS = Object.freeze({
+    small: '小',
+    medium: '中',
+    large: '大',
+  });
+
+  function normalizePanelSizeChoice(size) {
+    return size === 'medium' || size === 'large' ? size : 'small';
+  }
 
   /**
-   * Batch 7C: 版本更新公告弹窗状态机（升级重启后首次打开控制面板自动弹出，点击即关并持久化已读版本号，支持设置页手动复看）。
+   * 面板尺寸循环切换：小 → 中 → 大 → 小。
+   */
+  function cyclePanelSize(currentSize) {
+    const cur = normalizePanelSizeChoice(currentSize);
+    const idx = PANEL_SIZE_CYCLE_ORDER.indexOf(cur);
+    return PANEL_SIZE_CYCLE_ORDER[(idx + 1) % PANEL_SIZE_CYCLE_ORDER.length];
+  }
+
+  /**
+   * P1-3: 面板尺寸切换与高 DPI BMFont 缓存失效协调器。
+   * 解决点击小/中/大时乐观改写 state.panelSize 导致 onStateUpdate 误判未变、跳过 invalidateBmCacheAndRepaint 的问题，
+   * 并在收到主进程确认后补一帧 rAF + 60ms 延迟复检覆盖 setZoomFactor 生效窗口。
+   */
+  function createPanelSizeRepaintCoordinator(options = null) {
+    const opts = options && typeof options === 'object' ? options : {};
+    const getDpr = typeof opts.getDpr === 'function' ? opts.getDpr : () => 1;
+    const onInvalidate = typeof opts.onInvalidate === 'function' ? opts.onInvalidate : () => {};
+    const onRenderOnly = typeof opts.onRenderOnly === 'function' ? opts.onRenderOnly : () => {};
+    const scheduleRaf =
+      typeof opts.scheduleRaf === 'function'
+        ? opts.scheduleRaf
+        : (fn) => (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function' ? window.requestAnimationFrame(fn) : null);
+    const setTimer =
+      typeof opts.setTimer === 'function'
+        ? opts.setTimer
+        : (fn, ms) => (typeof window !== 'undefined' && typeof window.setTimeout === 'function' ? window.setTimeout(fn, ms) : null);
+    const clearTimer =
+      typeof opts.clearTimer === 'function'
+        ? opts.clearTimer
+        : (id) => {
+            if (typeof window !== 'undefined' && typeof window.clearTimeout === 'function' && id !== null) {
+              window.clearTimeout(id);
+            }
+          };
+    const recheckDelayMs =
+      Number.isFinite(opts.recheckDelayMs) && opts.recheckDelayMs >= 0
+        ? Math.round(opts.recheckDelayMs)
+        : PANEL_SIZE_REPAINT_RECHECK_MS;
+
+    let lastConfirmedSize = typeof opts.initialSize === 'string' && opts.initialSize ? opts.initialSize : 'small';
+    let lastPaintedDpr = getDpr();
+    let pendingSizeChange = false;
+    let recheckTimerId = null;
+
+    function triggerInvalidate() {
+      lastPaintedDpr = getDpr();
+      onInvalidate(lastPaintedDpr);
+    }
+
+    function checkDprAndRepaint(force = false) {
+      const nextDpr = getDpr();
+      if (force || Math.abs(nextDpr - lastPaintedDpr) > 1e-4) {
+        triggerInvalidate();
+        return true;
+      }
+      return false;
+    }
+
+    function scheduleDelayedRecheck(forceOnSettle = false) {
+      scheduleRaf(() => {
+        checkDprAndRepaint(false);
+      });
+      if (recheckTimerId !== null) {
+        clearTimer(recheckTimerId);
+        recheckTimerId = null;
+      }
+      recheckTimerId = setTimer(() => {
+        recheckTimerId = null;
+        checkDprAndRepaint(forceOnSettle);
+      }, recheckDelayMs);
+    }
+
+    return {
+      onUserSelectSize(nextSize) {
+        if (nextSize !== 'small' && nextSize !== 'medium' && nextSize !== 'large') return false;
+        pendingSizeChange = true;
+        scheduleDelayedRecheck(false);
+        return true;
+      },
+      onStateUpdate(nextSize, prevStateSize = '') {
+        const normalizedNext = nextSize === 'medium' || nextSize === 'large' ? nextSize : 'small';
+        const sizeChanged =
+          pendingSizeChange ||
+          normalizedNext !== lastConfirmedSize ||
+          (Boolean(prevStateSize) && normalizedNext !== prevStateSize);
+        const dprChanged = Math.abs(getDpr() - lastPaintedDpr) > 1e-4;
+        lastConfirmedSize = normalizedNext;
+
+        if (sizeChanged || dprChanged) {
+          pendingSizeChange = false;
+          triggerInvalidate();
+          scheduleDelayedRecheck(sizeChanged);
+          return { repainted: true, sizeChanged, dprChanged };
+        }
+        onRenderOnly();
+        return { repainted: false, sizeChanged: false, dprChanged: false };
+      },
+      checkDprAndRepaint,
+      markDprPainted(dpr) {
+        if (Number.isFinite(dpr) && dpr > 0) lastPaintedDpr = dpr;
+      },
+      getState() {
+        return {
+          lastConfirmedSize,
+          lastPaintedDpr,
+          pendingSizeChange,
+          hasPendingRecheck: recheckTimerId !== null,
+        };
+      },
+      dispose() {
+        if (recheckTimerId !== null) {
+          clearTimer(recheckTimerId);
+          recheckTimerId = null;
+        }
+      },
+    };
+  }
+
+  /**
+   * Batch 7C / v1.0.3: 版本更新公告弹窗状态机（升级重启后首次打开控制面板延迟弹出，点击即关并持久化已读版本号，支持设置页手动复看）。
    */
   function createReleaseNoticeController(options = null) {
     const opts = options && typeof options === 'object' ? options : {};
@@ -137,6 +269,11 @@
     let lastSeenVersion = '';
 
     return {
+      shouldScheduleAutoShow(releaseNoticeState) {
+        const rn = releaseNoticeState && typeof releaseNoticeState === 'object' ? releaseNoticeState : null;
+        if (!rn || dismissedThisSession || visible) return false;
+        return Boolean(rn.shouldAutoShow && rn.panelOpened);
+      },
       syncFromState(releaseNoticeState) {
         const rn = releaseNoticeState && typeof releaseNoticeState === 'object' ? releaseNoticeState : null;
         if (!rn) return { visible, justOpened: false };
@@ -831,7 +968,6 @@
     // 换肤与体型
     const skinGridEl = document.getElementById('skin-grid');
     const scaleBtns = Array.from(document.querySelectorAll('#scale-segment .scale-btn'));
-    const panelSizeBtns = Array.from(document.querySelectorAll('#panel-size-segment .panel-size-btn'));
 
     // 专注定时
     const bmTimerStatus = document.getElementById('bm-timer-status');
@@ -858,8 +994,8 @@
     const bmToggleTears = document.getElementById('bm-toggle-tears');
     const coinDropSwitchBtn = document.getElementById('toggle-coin-drop');
     const bmToggleCoinDrop = document.getElementById('bm-toggle-coin-drop');
-    const startupFluteSwitchBtn = document.getElementById('toggle-startup-flute');
-    const bmToggleStartupFlute = document.getElementById('bm-toggle-startup-flute');
+    const panelSizeCycleBtn = document.getElementById('btn-panel-size-cycle');
+    const bmPanelSizeCycle = document.getElementById('bm-panel-size-cycle');
     const hourlyChimeSwitchBtn = document.getElementById('toggle-hourly-chime');
     const bmToggleHourlyChime = document.getElementById('bm-toggle-hourly-chime');
     const sedentarySwitchBtn = document.getElementById('toggle-sedentary-reminder');
@@ -1207,9 +1343,9 @@
     }
 
     function playUiSfx(name) {
-      if (!uiAudio) return;
+      if (!uiAudio) return false;
       uiAudio.unlock();
-      uiAudio.play(name);
+      return Boolean(uiAudio.play(name));
     }
 
     if (spriteLoader && assetBundle) {
@@ -2065,24 +2201,16 @@
       }
 
       // 系统设置
-      const currentPanelSize =
-        state.panelSize === 'medium' || state.panelSize === 'large'
-          ? state.panelSize
-          : state.panel_size === 'medium' || state.panel_size === 'large'
-          ? state.panel_size
-          : 'small';
-      for (const btn of panelSizeBtns) {
-        const sizeVal = btn.dataset.panelSize || 'small';
-        const active = sizeVal === currentPanelSize;
-        btn.classList.toggle('selected', active);
-        btn.setAttribute('aria-checked', String(active));
-        const c = btn.querySelector('.panel-size-bm');
-        const label = c ? c.getAttribute('data-panel-size-label') || '' : '';
-        paintBmText(c, label, {
+      const currentPanelSize = normalizePanelSizeChoice(state.panelSize || state.panel_size);
+      if (panelSizeCycleBtn) {
+        const sizeLabel = PANEL_SIZE_LABELS[currentPanelSize] || '小';
+        panelSizeCycleBtn.dataset.panelSize = currentPanelSize;
+        panelSizeCycleBtn.setAttribute('aria-label', `面板尺寸：${sizeLabel}`);
+        paintBmText(bmPanelSizeCycle, sizeLabel, {
           scale: 0.64,
           color: PANEL_INK.primary,
           jitter: 'handwritten',
-          seed: `panel-size:${sizeVal}`,
+          seed: `panel-size:${currentPanelSize}`,
           padY: 1,
         });
       }
@@ -2092,12 +2220,6 @@
       renderVolumeAdjustor(normalizedVol);
       applyBareToggleUi(tearsSwitchBtn, bmToggleTears, state.tearsEnabled !== false, 'tears');
       applyBareToggleUi(coinDropSwitchBtn, bmToggleCoinDrop, state.coinDropEnabled !== false, 'coin-drop');
-      applyBareToggleUi(
-        startupFluteSwitchBtn,
-        bmToggleStartupFlute,
-        state.startupFluteEnabled !== false,
-        'startup-flute'
-      );
       applyBareToggleUi(
         hourlyChimeSwitchBtn,
         bmToggleHourlyChime,
@@ -2128,17 +2250,62 @@
       syncReleaseNoticeFromState();
     }
 
-    // ======================== Batch 7C: v1.0.2 原版羊皮纸版本更新公告覆盖层 ========================
+    // ======================== v1.0.3 极简原版羊皮纸版本更新公告覆盖层（延迟 300ms + 双音效展卷） ========================
     const releaseNoticeCtrl = createReleaseNoticeController({ targetVersion: RELEASE_NOTICE_VERSION });
+    let releaseNoticeAutoShowTimer = null;
+    let releaseNoticeHideTimer = null;
 
-    function applyReleaseNoticeVisibility(isVisible) {
+    function playReleaseNoticeAppearSfx() {
+      if (!playUiSfx('menu_note_appear')) {
+        playUiSfx('paper_in');
+      }
+    }
+
+    function playReleaseNoticeHideSfx() {
+      if (!playUiSfx('menu_note_hide')) {
+        playUiSfx('paper_out');
+      }
+    }
+
+    function clearReleaseNoticeAutoShowTimer() {
+      if (releaseNoticeAutoShowTimer !== null) {
+        window.clearTimeout(releaseNoticeAutoShowTimer);
+        releaseNoticeAutoShowTimer = null;
+      }
+    }
+
+    function clearReleaseNoticeHideTimer() {
+      if (releaseNoticeHideTimer !== null) {
+        window.clearTimeout(releaseNoticeHideTimer);
+        releaseNoticeHideTimer = null;
+      }
+    }
+
+    function applyReleaseNoticeVisibility(isVisible, immediate = false) {
       if (!releaseNoticeOverlayEl) return;
+      clearReleaseNoticeHideTimer();
       if (isVisible) {
-        releaseNoticeOverlayEl.classList.remove('hidden');
+        releaseNoticeOverlayEl.classList.remove('hidden', 'is-leaving');
         releaseNoticeOverlayEl.setAttribute('aria-hidden', 'false');
+        // 触发一次样式回流，确保展卷/缩放淡入过渡每次都能平滑播放
+        void releaseNoticeOverlayEl.offsetWidth;
+        releaseNoticeOverlayEl.classList.add('is-visible');
       } else {
-        releaseNoticeOverlayEl.classList.add('hidden');
         releaseNoticeOverlayEl.setAttribute('aria-hidden', 'true');
+        releaseNoticeOverlayEl.classList.remove('is-visible');
+        if (immediate) {
+          releaseNoticeOverlayEl.classList.remove('is-leaving');
+          releaseNoticeOverlayEl.classList.add('hidden');
+        } else {
+          releaseNoticeOverlayEl.classList.add('is-leaving');
+          releaseNoticeHideTimer = window.setTimeout(() => {
+            releaseNoticeHideTimer = null;
+            if (!releaseNoticeCtrl.isVisible() && releaseNoticeOverlayEl) {
+              releaseNoticeOverlayEl.classList.add('hidden');
+              releaseNoticeOverlayEl.classList.remove('is-leaving');
+            }
+          }, RELEASE_NOTICE_HIDE_ANIM_MS);
+        }
       }
     }
 
@@ -2146,27 +2313,39 @@
       const rnState = state && state.releaseNotice && typeof state.releaseNotice === 'object'
         ? state.releaseNotice
         : null;
-      const step = releaseNoticeCtrl.syncFromState(rnState);
-      if (step.justOpened) {
-        applyReleaseNoticeVisibility(true);
+      if (!releaseNoticeCtrl.shouldScheduleAutoShow(rnState)) {
+        return;
       }
+      if (releaseNoticeAutoShowTimer !== null) return;
+      releaseNoticeAutoShowTimer = window.setTimeout(() => {
+        releaseNoticeAutoShowTimer = null;
+        const latestRn =
+          state && state.releaseNotice && typeof state.releaseNotice === 'object' ? state.releaseNotice : rnState;
+        const step = releaseNoticeCtrl.syncFromState(latestRn);
+        if (step.justOpened) {
+          applyReleaseNoticeVisibility(true);
+          playReleaseNoticeAppearSfx();
+        }
+      }, RELEASE_NOTICE_AUTO_SHOW_DELAY_MS);
     }
 
     function openReleaseNoticeManual() {
+      clearReleaseNoticeAutoShowTimer();
       const step = releaseNoticeCtrl.openManual();
       applyReleaseNoticeVisibility(true);
       if (step.justOpened) {
-        playUiSfx('paper_in');
+        playReleaseNoticeAppearSfx();
       }
     }
 
     function dismissReleaseNotice(options = null) {
+      clearReleaseNoticeAutoShowTimer();
       const silent = Boolean(options && options.silent);
       const step = releaseNoticeCtrl.dismiss();
-      applyReleaseNoticeVisibility(false);
+      applyReleaseNoticeVisibility(false, silent);
       if (!step.justClosed) return false;
       if (!silent) {
-        playUiSfx('paper_out');
+        playReleaseNoticeHideSfx();
       }
       if (state && state.releaseNotice && typeof state.releaseNotice === 'object') {
         state.releaseNotice = Object.assign({}, state.releaseNotice, {
@@ -4964,6 +5143,7 @@
 
     if (closeBtn) {
       closeBtn.addEventListener('click', () => {
+        clearReleaseNoticeAutoShowTimer();
         if (releaseNoticeCtrl.isVisible()) {
           dismissReleaseNotice({ silent: true });
         }
@@ -5028,17 +5208,15 @@
       });
     }
 
-    for (const btn of panelSizeBtns) {
-      btn.addEventListener('click', () => {
-        const nextSize = btn.dataset.panelSize;
-        if (nextSize !== 'small' && nextSize !== 'medium' && nextSize !== 'large') return;
+    if (panelSizeCycleBtn) {
+      panelSizeCycleBtn.addEventListener('click', () => {
+        const curSize = normalizePanelSizeChoice(state.panelSize || state.panel_size);
+        const nextSize = cyclePanelSize(curSize);
         playUiSfx('beep');
         state = Object.assign({}, state, { panelSize: nextSize, panel_size: nextSize });
         renderState();
+        panelSizeRepaintCoord.onUserSelectSize(nextSize);
         if (bridge) bridge.sendCommand('panel-size:set', nextSize);
-        if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-          window.requestAnimationFrame(() => checkDprChangeAndRepaint());
-        }
       });
     }
 
@@ -5109,6 +5287,7 @@
         playUiSfx('beep');
         const nextAutoStart = !(state.autoStart !== false);
         state.autoStart = nextAutoStart;
+        state.startupFluteEnabled = nextAutoStart;
         applyBareToggleUi(autoStartSwitchBtn, bmToggleAutoStart, nextAutoStart, 'autostart');
         if (bridge) {
           if (typeof bridge.setAutoStart === 'function') {
@@ -5117,16 +5296,6 @@
             bridge.sendCommand('autostart:set', nextAutoStart);
           }
         }
-      });
-    }
-
-    if (startupFluteSwitchBtn) {
-      startupFluteSwitchBtn.addEventListener('click', () => {
-        playUiSfx('beep');
-        const nextVal = !(state.startupFluteEnabled !== false);
-        state.startupFluteEnabled = nextVal;
-        applyBareToggleUi(startupFluteSwitchBtn, bmToggleStartupFlute, nextVal, 'startup-flute');
-        if (bridge) bridge.sendCommand('startup-flute:set', nextVal);
       });
     }
 
@@ -5734,7 +5903,8 @@
       debugBridge.onDebugConsoleStatus((statusObj) => {
         if (!statusObj || typeof statusObj !== 'object') return;
         if (typeof statusObj.progressText === 'string' && statusObj.progressText.trim().length > 0) {
-          setDebugStatusText(statusObj.progressText);
+          // Batch 3-补：渲染进程业务拦截回推（reason === 'dev_blocked'）以醒目警示色显示，杜绝无声失效
+          setDebugStatusText(statusObj.progressText, statusObj.reason === 'dev_blocked');
         }
       });
     }
@@ -5742,6 +5912,9 @@
     function invalidateBmCacheAndRepaint() {
       bmCache = new WeakMap();
       lastRenderedDpr = getCurrentPanelDpr();
+      if (typeof panelSizeRepaintCoord !== 'undefined' && panelSizeRepaintCoord) {
+        panelSizeRepaintCoord.markDprPainted(lastRenderedDpr);
+      }
       paintStaticBmLabels();
       renderTabLabels();
       renderState();
@@ -5750,11 +5923,16 @@
       }
     }
 
+    const panelSizeRepaintCoord = createPanelSizeRepaintCoordinator({
+      initialSize: state.panelSize || state.panel_size || 'small',
+      getDpr: getCurrentPanelDpr,
+      onInvalidate: () => invalidateBmCacheAndRepaint(),
+      onRenderOnly: () => renderState(),
+      recheckDelayMs: PANEL_SIZE_REPAINT_RECHECK_MS,
+    });
+
     function checkDprChangeAndRepaint() {
-      const nextDpr = getCurrentPanelDpr();
-      if (Math.abs(nextDpr - lastRenderedDpr) > 1e-4) {
-        invalidateBmCacheAndRepaint();
-      }
+      panelSizeRepaintCoord.checkDprAndRepaint(false);
     }
 
     window.addEventListener('resize', () => {
@@ -5767,14 +5945,7 @@
           const prevPanelSize = state.panelSize || state.panel_size || 'small';
           state = Object.assign({}, state, nextState);
           const nextPanelSize = state.panelSize || state.panel_size || 'small';
-          if (nextPanelSize !== prevPanelSize) {
-            invalidateBmCacheAndRepaint();
-            if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-              window.requestAnimationFrame(() => checkDprChangeAndRepaint());
-            }
-          } else {
-            renderState();
-          }
+          panelSizeRepaintCoord.onStateUpdate(nextPanelSize, prevPanelSize);
         }
       });
       // 防启动竞态：若用户在 initPanel 异步加载素材期间就已首次点开面板，补拉一次最新状态确保首开公告绝不漏弹
@@ -5847,7 +6018,13 @@
       getActiveTab: () => activeTabId,
       getReleaseNoticeState: () =>
         Object.assign({}, releaseNoticeCtrl.getState(), {
-          domVisible: Boolean(releaseNoticeOverlayEl && !releaseNoticeOverlayEl.classList.contains('hidden')),
+          domVisible: Boolean(
+            releaseNoticeOverlayEl &&
+              !releaseNoticeOverlayEl.classList.contains('hidden') &&
+              !releaseNoticeOverlayEl.classList.contains('is-leaving')
+          ),
+          autoShowPending: releaseNoticeAutoShowTimer !== null,
+          autoShowDelayMs: RELEASE_NOTICE_AUTO_SHOW_DELAY_MS,
         }),
       openReleaseNoticeManual,
       dismissReleaseNotice,
@@ -6029,7 +6206,14 @@
       resolveImportActionUi,
       createDebugConsoleEasterEggController,
       createReleaseNoticeController,
+      createPanelSizeRepaintCoordinator,
+      cyclePanelSize,
+      PANEL_SIZE_CYCLE_ORDER,
+      PANEL_SIZE_LABELS,
       RELEASE_NOTICE_VERSION,
+      RELEASE_NOTICE_AUTO_SHOW_DELAY_MS,
+      RELEASE_NOTICE_HIDE_ANIM_MS,
+      PANEL_SIZE_REPAINT_RECHECK_MS,
       resolveDebugCardInput,
       resolveDebugPillInput,
       cycleDebugShowcaseInterval,

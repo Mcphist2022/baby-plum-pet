@@ -1021,7 +1021,10 @@
           continue;
         }
 
-        slot.ageMs += safeDt;
+        // P2-3: 金箱子等待 spendBasementKey IPC 往返期间暂停 ageMs 累加，避免在 25s 边缘白扣钥匙
+        if (!slot.openingLock) {
+          slot.ageMs += safeDt;
+        }
 
         // 抖动反馈衰减（金箱子钥匙不足抖动）
         if (slot.shakeRemainingMs > 0) {
@@ -1074,7 +1077,7 @@
           } else if (slot.phase === 'idle') {
             slot.animTick = (slot.animTick + tickDelta) % 2;
             const remaining = slot.lifetimeMs - slot.ageMs;
-            if (remaining <= 0) {
+            if (!slot.openingLock && remaining <= 0) {
               resetSlot(slot);
               continue;
             }

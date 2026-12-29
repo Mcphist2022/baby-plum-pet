@@ -1415,10 +1415,17 @@
     }
 
     /**
+     * 当前是否处于退出挥手/关闭流程中。
+     */
+    isQuitting() {
+      return Boolean(this._quitting);
+    }
+
+    /**
      * 被超级即爆炸弹炸飞的滑稽弹飞彩蛋（不扣状态、不产币、不二次触发炸弹防套娃）。
      */
     triggerBombKnockback(spec = {}, timestamp = this._now()) {
-      if (!this._skillsEnabled || !this.isPetInteractive() || !this._petVisible) return false;
+      if (this._quitting || !this._skillsEnabled || !this.isPetInteractive() || !this._petVisible) return false;
       const ts = Number.isFinite(timestamp) ? timestamp : this._now();
       const petPos = this._safePetCenter();
       const fromX = Number.isFinite(spec.bombX) ? spec.bombX : petPos.x;
@@ -1441,6 +1448,9 @@
           ? spec.durationMs
           : 1400;
 
+      if (this._state === 'dragging') {
+        this._clearDragExpression();
+      }
       this._clearSkillRuntime();
       this._startBounce(
         { vx: (dx / dist) * speed, vy: (dy / dist) * speed },

@@ -426,6 +426,7 @@
       this._vacuumBatchSeq = 0;
       this._lastVacuumSfxMs = -Infinity;
       this._vacuumBatches = new Map();
+      this._preVacuumSettled = new Map();
     }
 
     _rand01() {
@@ -680,6 +681,9 @@
               targetSlot = slot;
               break;
             }
+            if (slot.autoVacuum && (!oldestSlot || slot.seq < oldestSlot.seq)) {
+              oldestSlot = slot;
+            }
           }
         }
       } else {
@@ -697,11 +701,19 @@
       }
 
       let reusedOldest = false;
+      let evictedAutoVacuum = null;
       if (!targetSlot) {
         if (!oldestSlot) return null;
         targetSlot = oldestSlot;
         reusedOldest = true;
         this._recycledCount += 1;
+        if (targetSlot.active && targetSlot.autoVacuum && targetSlot.vacuumBatchId > 0) {
+          evictedAutoVacuum = {
+            batchId: targetSlot.vacuumBatchId,
+            kind: targetSlot.kind || 'penny',
+            value: Number.isFinite(targetSlot.value) && targetSlot.value > 0 ? Math.floor(targetSlot.value) : 1,
+          };
+        }
       }
 
       resetCoinSlot(targetSlot);
@@ -750,6 +762,16 @@
         this._activeCoinCount += 1;
       }
 
+      const spawnTs = Number.isFinite(spec.timestamp) ? spec.timestamp : this._now();
+      if (evictedAutoVacuum) {
+        this._settleVacuumBatchCoin(
+          evictedAutoVacuum.batchId,
+          evictedAutoVacuum.kind,
+          evictedAutoVacuum.value,
+          spawnTs
+        );
+      }
+
       if (this._eventBus) {
         this._eventBus.emit('coin:spawn', {
           kind: targetSlot.kind,
@@ -759,7 +781,7 @@
           source: targetSlot.source,
           fromCard: targetSlot.fromCard,
           fromChest: targetSlot.fromChest,
-          timestamp: Number.isFinite(spec.timestamp) ? spec.timestamp : this._now(),
+          timestamp: spawnTs,
         });
       }
 
@@ -801,7 +823,31 @@
         targets.push(slot);
       }
 
+      const preSettled = filterBatchId > 0 ? this._preVacuumSettled.get(filterBatchId) || null : null;
+      if (filterBatchId > 0 && preSettled) {
+        this._preVacuumSettled.delete(filterBatchId);
+      }
+
       if (targets.length === 0) {
+        if (preSettled && preSettled.coins > 0) {
+          const summary = {
+            batchId: filterBatchId,
+            totalCoins: preSettled.coins,
+            totalValue: preSettled.value,
+            timestamp: this._now(),
+          };
+          if (this._eventBus) {
+            this._eventBus.emit('coin:vacuum_complete', summary);
+          }
+          if (typeof opts.onComplete === 'function') {
+            try {
+              opts.onComplete(summary);
+            } catch (_err) {
+              /* 隔离回调异常 */
+            }
+          }
+          return { started: true, batchId: filterBatchId, count: preSettled.coins, totalDurationMs: 0 };
+        }
         return { started: false, batchId: filterBatchId, count: 0, totalDurationMs: 0 };
       }
 
@@ -821,16 +867,154 @@
         c.alpha = 1;
       }
 
+      const preCoins = preSettled ? preSettled.coins : 0;
+      const preValue = preSettled ? preSettled.value : 0;
       this._vacuumBatches.set(activeBatchId, {
         batchId: activeBatchId,
-        totalCoins: targets.length,
-        absorbedCoins: 0,
-        totalValue: 0,
+        totalCoins: targets.length + preCoins,
+        absorbedCoins: preCoins,
+        totalValue: preValue,
         onComplete: typeof opts.onComplete === 'function' ? opts.onComplete : null,
       });
 
       const totalDurationMs = Math.round((targets.length - 1) * staggerMs + durationMs);
-      return { started: true, batchId: activeBatchId, count: targets.length, totalDurationMs };
+      return { started: true, batchId: activeBatchId, count: targets.length + preCoins, totalDurationMs };
+    }
+
+    /**
+     * 结算单枚 autoVacuum 硬币（正常吸回完成、满 36 槽被动淘汰或重入主动结清均共用此逻辑，严防 _vacuumBatches 泄漏）。
+     */
+    _settleVacuumBatchCoin(batchId, coinKind, coinValue, now) {
+      if (!Number.isSafeInteger(batchId) || batchId <= 0) return false;
+      const safeVal = Number.isFinite(coinValue) && coinValue > 0 ? Math.floor(coinValue) : 1;
+      const batch = this._vacuumBatches.get(batchId);
+      if (!batch) {
+        const prev = this._preVacuumSettled.get(batchId) || { coins: 0, value: 0 };
+        prev.coins += 1;
+        prev.value += safeVal;
+        this._preVacuumSettled.set(batchId, prev);
+        return true;
+      }
+
+      batch.absorbedCoins += 1;
+      batch.totalValue += safeVal;
+      const remaining = Math.max(0, batch.totalCoins - batch.absorbedCoins);
+      if (this._eventBus) {
+        this._eventBus.emit('coin:vacuum_absorbed', {
+          batchId,
+          kind: coinKind || 'penny',
+          value: safeVal,
+          absorbedCoins: batch.absorbedCoins,
+          totalCoins: batch.totalCoins,
+          remaining,
+          timestamp: now,
+        });
+      }
+      if (batch.absorbedCoins >= batch.totalCoins) {
+        this._vacuumBatches.delete(batchId);
+        const summary = {
+          batchId,
+          totalCoins: batch.absorbedCoins,
+          totalValue: batch.totalValue,
+          timestamp: now,
+        };
+        if (this._eventBus) {
+          this._eventBus.emit('coin:vacuum_complete', summary);
+        }
+        if (typeof batch.onComplete === 'function') {
+          try {
+            batch.onComplete(summary);
+          } catch (_err) {
+            /* 隔离回调异常 */
+          }
+        }
+      }
+      return true;
+    }
+
+    /**
+     * 立即结清指定（或全部）挂起的 autoVacuum 批次，释放占用槽位并保证全额结算与零 _vacuumBatches 泄漏。
+     * @param {number} [batchId=0] 0 表示结清全部挂起 autoVacuum 批次
+     * @param {{ now?: number }} [options]
+     */
+    flushVacuumBatch(batchId = 0, options = null) {
+      const filterBatchId = Number.isSafeInteger(Number(batchId)) && Number(batchId) > 0 ? Number(batchId) : 0;
+      const now = options && Number.isFinite(options.now) ? options.now : this._now();
+      const pendingByBatch = new Map();
+
+      for (let i = 0; i < this._poolCapacity; i += 1) {
+        const slot = this._coins[i];
+        if (!slot || !slot.active || !slot.autoVacuum) continue;
+        if (filterBatchId > 0 && slot.vacuumBatchId !== filterBatchId) continue;
+        const bid = slot.vacuumBatchId;
+        const kind = slot.kind || 'penny';
+        const val = Number.isFinite(slot.value) && slot.value > 0 ? Math.floor(slot.value) : 1;
+        resetCoinSlot(slot);
+        this._activeCoinCount = Math.max(0, this._activeCoinCount - 1);
+        if (bid > 0) {
+          if (this._vacuumBatches.has(bid)) {
+            this._settleVacuumBatchCoin(bid, kind, val, now);
+          } else {
+            const agg = pendingByBatch.get(bid) || { coins: 0, value: 0 };
+            agg.coins += 1;
+            agg.value += val;
+            pendingByBatch.set(bid, agg);
+          }
+        }
+      }
+
+      const preKeys = filterBatchId > 0 ? [filterBatchId] : Array.from(this._preVacuumSettled.keys());
+      for (let i = 0; i < preKeys.length; i += 1) {
+        const bid = preKeys[i];
+        const pre = this._preVacuumSettled.get(bid);
+        if (!pre) continue;
+        this._preVacuumSettled.delete(bid);
+        const agg = pendingByBatch.get(bid) || { coins: 0, value: 0 };
+        agg.coins += pre.coins;
+        agg.value += pre.value;
+        pendingByBatch.set(bid, agg);
+      }
+
+      const activeBatchIds = filterBatchId > 0 ? [filterBatchId] : Array.from(this._vacuumBatches.keys());
+      for (let i = 0; i < activeBatchIds.length; i += 1) {
+        const bid = activeBatchIds[i];
+        const batch = this._vacuumBatches.get(bid);
+        if (!batch) continue;
+        this._vacuumBatches.delete(bid);
+        const summary = {
+          batchId: bid,
+          totalCoins: Math.max(batch.absorbedCoins, batch.totalCoins),
+          totalValue: Math.max(batch.totalValue, batch.totalCoins),
+          timestamp: now,
+        };
+        if (this._eventBus) {
+          this._eventBus.emit('coin:vacuum_complete', summary);
+        }
+        if (typeof batch.onComplete === 'function') {
+          try {
+            batch.onComplete(summary);
+          } catch (_err) {
+            /* 隔离回调异常 */
+          }
+        }
+      }
+
+      let unstartedCoins = 0;
+      let unstartedValue = 0;
+      for (const agg of pendingByBatch.values()) {
+        unstartedCoins += agg.coins;
+        unstartedValue += agg.value;
+      }
+      return {
+        flushed: unstartedCoins > 0 || activeBatchIds.length > 0,
+        batchId: filterBatchId,
+        unstartedCoins,
+        unstartedValue,
+      };
+    }
+
+    getActiveVacuumBatchCount() {
+      return this._vacuumBatches.size;
     }
 
     /**
@@ -1170,42 +1354,7 @@
                   });
                 }
 
-                const batch = batchId > 0 ? this._vacuumBatches.get(batchId) : null;
-                if (batch) {
-                  batch.absorbedCoins += 1;
-                  batch.totalValue += coinValue;
-                  const remaining = Math.max(0, batch.totalCoins - batch.absorbedCoins);
-                  if (this._eventBus) {
-                    this._eventBus.emit('coin:vacuum_absorbed', {
-                      batchId,
-                      kind: coinKind,
-                      value: coinValue,
-                      absorbedCoins: batch.absorbedCoins,
-                      totalCoins: batch.totalCoins,
-                      remaining,
-                      timestamp: now,
-                    });
-                  }
-                  if (batch.absorbedCoins >= batch.totalCoins) {
-                    this._vacuumBatches.delete(batchId);
-                    const summary = {
-                      batchId,
-                      totalCoins: batch.absorbedCoins,
-                      totalValue: batch.totalValue,
-                      timestamp: now,
-                    };
-                    if (this._eventBus) {
-                      this._eventBus.emit('coin:vacuum_complete', summary);
-                    }
-                    if (typeof batch.onComplete === 'function') {
-                      try {
-                        batch.onComplete(summary);
-                      } catch (_err) {
-                        /* 隔离回调异常 */
-                      }
-                    }
-                  }
-                }
+                this._settleVacuumBatchCoin(batchId, coinKind, coinValue, now);
               }
             }
           } else if (c.phase === 'collect') {
@@ -1309,6 +1458,7 @@
         resetCoinFxSlot(this._coinFx[i]);
       }
       this._vacuumBatches.clear();
+      this._preVacuumSettled.clear();
       this._activeCoinCount = 0;
       this._activeFloatCount = 0;
       this._activeCoinFxCount = 0;

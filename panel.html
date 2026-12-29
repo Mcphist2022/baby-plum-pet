@@ -658,27 +658,6 @@
                     </div>
                   </div>
 
-                  <div class="setting-row setting-panel-size-row">
-                    <span class="setting-label">
-                      <span class="row-cursor" aria-hidden="true"></span>
-                      <canvas class="bm-canvas" data-bm-static="面板尺寸" data-bm-scale="0.72" data-bm-jitter="handwritten"></canvas>
-                    </span>
-                    <div id="panel-size-segment" class="panel-size-row" role="radiogroup" aria-label="面板尺寸">
-                      <button class="paper-action panel-size-btn" data-panel-size="small" type="button" role="radio" aria-checked="true" aria-label="小">
-                        <span class="mini-cursor" aria-hidden="true"></span>
-                        <canvas class="bm-canvas panel-size-bm" data-panel-size-label="小" aria-hidden="true"></canvas>
-                      </button>
-                      <button class="paper-action panel-size-btn" data-panel-size="medium" type="button" role="radio" aria-checked="false" aria-label="中">
-                        <span class="mini-cursor" aria-hidden="true"></span>
-                        <canvas class="bm-canvas panel-size-bm" data-panel-size-label="中" aria-hidden="true"></canvas>
-                      </button>
-                      <button class="paper-action panel-size-btn" data-panel-size="large" type="button" role="radio" aria-checked="false" aria-label="大">
-                        <span class="mini-cursor" aria-hidden="true"></span>
-                        <canvas class="bm-canvas panel-size-bm" data-panel-size-label="大" aria-hidden="true"></canvas>
-                      </button>
-                    </div>
-                  </div>
-
                   <div class="settings-toggle-grid" role="group" aria-label="功能开关">
                     <div class="setting-cell">
                       <span class="setting-label">
@@ -727,11 +706,11 @@
                     <div class="setting-cell">
                       <span class="setting-label">
                         <span class="row-cursor" aria-hidden="true"></span>
-                        <canvas class="bm-canvas" data-bm-static="启动溜溜笛" data-bm-scale="0.64" data-bm-jitter="handwritten"></canvas>
+                        <canvas class="bm-canvas" data-bm-static="面板尺寸" data-bm-scale="0.64" data-bm-jitter="handwritten"></canvas>
                       </span>
-                      <button id="toggle-startup-flute" class="bare-toggle compact-toggle on" type="button" role="switch" aria-checked="true" aria-label="启动溜溜笛">
+                      <button id="btn-panel-size-cycle" class="bare-toggle compact-toggle panel-size-cycle-btn" type="button" data-panel-size="small" aria-label="面板尺寸：小">
                         <span class="toggle-cursor" aria-hidden="true"></span>
-                        <canvas id="bm-toggle-startup-flute" class="bm-canvas"></canvas>
+                        <canvas id="bm-panel-size-cycle" class="bm-canvas"></canvas>
                       </button>
                     </div>
 
@@ -806,7 +785,7 @@
                         class="release-notice-entry-btn"
                         type="button"
                         aria-label="查看更新公告"
-                        title="查看 v1.0.2 更新公告"
+                        title="查看 v1.0.3 更新公告"
                       >
                         <span class="mini-cursor" aria-hidden="true"></span>
                         <canvas
@@ -835,13 +814,13 @@
         </main>
       </div>
 
-      <!-- Batch 7C: v1.0.2 原版羊皮纸版本更新公告覆盖弹窗（全原版 BMFont 紧凑版，首次升级开面板弹出，点一下即关） -->
+      <!-- v1.0.3 极简原版羊皮纸版本更新公告覆盖弹窗（100% 原版 IsaacBMFont 像素字体，延迟 300ms + 双音效展卷，点一下即关） -->
       <section
         id="release-notice-overlay"
         class="release-notice-overlay hidden"
         role="dialog"
         aria-modal="true"
-        aria-label="糖梅宝宝 v1.0.2 更新公告"
+        aria-label="糖梅宝宝 v1.0.3 更新公告"
         aria-hidden="true"
       >
         <div id="release-notice-sheet" class="release-notice-sheet">
@@ -854,75 +833,112 @@
             <header class="release-notice-header">
               <canvas
                 id="bm-release-notice-title"
-                class="bm-canvas"
-                data-bm-static="糖梅宝宝 v1.0.2 更新公告"
-                data-bm-scale="0.68"
+                class="bm-canvas release-notice-title-bm"
+                data-bm-static="糖梅宝宝v1.0.3公告"
+                data-bm-scale="0.88"
                 data-bm-jitter="handwritten"
                 data-bm-color="primary"
               ></canvas>
               <canvas
                 id="bm-release-notice-close-hint"
-                class="bm-canvas"
+                class="bm-canvas release-notice-close-bm"
                 data-bm-static="点击任意处关闭"
-                data-bm-scale="0.46"
+                data-bm-scale="0.42"
                 data-bm-jitter="subtle"
                 data-bm-color="secondary"
               ></canvas>
             </header>
 
-            <div id="release-notice-alert" class="release-notice-alert" role="note" aria-label="老用户升级补全素材提醒">
-              <canvas
-                id="bm-release-notice-alert-1"
-                class="bm-canvas"
-                data-bm-static="! 老用户升级请先点 [设置 -> 补全素材]"
-                data-bm-scale="0.56"
-                data-bm-jitter="subtle"
-                data-bm-color="updateRed"
-              ></canvas>
-              <canvas
-                id="bm-release-notice-alert-2"
-                class="bm-canvas"
-                data-bm-static="补齐 77 项新素材 (68->145), 否则部分新道具/音效缺失"
-                data-bm-scale="0.52"
-                data-bm-jitter="subtle"
-                data-bm-color="updateRed"
-              ></canvas>
-            </div>
+            <div class="pencil-rule release-notice-rule" aria-hidden="true"></div>
 
-            <div id="release-notice-hero" class="release-notice-hero">
+            <div class="release-notice-subtitle">
               <canvas
-                id="bm-release-notice-hero"
+                id="bm-release-notice-subtitle"
                 class="bm-canvas"
-                data-bm-static="“全新内容”已出现在桌面！"
-                data-bm-scale="1.08"
+                data-bm-static="本次改动"
+                data-bm-scale="0.72"
                 data-bm-jitter="handwritten"
                 data-bm-color="primary"
               ></canvas>
+            </div>
+
+            <div id="release-notice-list" class="release-notice-list" aria-label="本次更新列表">
+              <div class="release-notice-item">
+                <canvas
+                  id="bm-release-notice-item-1"
+                  class="bm-canvas"
+                  data-bm-static="1、更改了一些卡牌和药丸的特效。"
+                  data-bm-scale="0.60"
+                  data-bm-jitter="handwritten"
+                  data-bm-color="primary"
+                ></canvas>
+                <div class="release-notice-sub">
+                  <canvas
+                    id="bm-release-notice-sub-1"
+                    class="bm-canvas"
+                    data-bm-static="如倒隐者重做、恶魔/皇后特效、分色光柱、受伤血迹"
+                    data-bm-scale="0.46"
+                    data-bm-jitter="subtle"
+                    data-bm-color="secondary"
+                  ></canvas>
+                </div>
+              </div>
+
+              <div class="release-notice-item">
+                <canvas
+                  id="bm-release-notice-item-2"
+                  class="bm-canvas"
+                  data-bm-static="2、修复了一些已知的bug。"
+                  data-bm-scale="0.60"
+                  data-bm-jitter="handwritten"
+                  data-bm-color="primary"
+                ></canvas>
+                <div class="release-notice-sub">
+                  <canvas
+                    id="bm-release-notice-sub-2"
+                    class="bm-canvas"
+                    data-bm-static="如音频首声丢失、横幅穿模、苍蝇遮挡、音效双播"
+                    data-bm-scale="0.46"
+                    data-bm-jitter="subtle"
+                    data-bm-color="secondary"
+                  ></canvas>
+                </div>
+              </div>
+
+              <div class="release-notice-item">
+                <canvas
+                  id="bm-release-notice-item-3"
+                  class="bm-canvas"
+                  data-bm-static="3、根据收到的反馈做了一些调整。"
+                  data-bm-scale="0.60"
+                  data-bm-jitter="handwritten"
+                  data-bm-color="primary"
+                ></canvas>
+                <div class="release-notice-sub">
+                  <canvas
+                    id="bm-release-notice-sub-3"
+                    class="bm-canvas"
+                    data-bm-static="如面板缩放、挂机必掉稀有、箱子物理、身旁防遮挡"
+                    data-bm-scale="0.46"
+                    data-bm-jitter="subtle"
+                    data-bm-color="secondary"
+                  ></canvas>
+                </div>
+              </div>
             </div>
 
             <div class="pencil-rule release-notice-rule" aria-hidden="true"></div>
 
-            <div id="release-notice-summary" class="release-notice-summary" aria-label="本次更新摘要">
+            <footer id="release-notice-footer" class="release-notice-footer" role="note" aria-label="老用户导入素材提示">
               <canvas
-                id="bm-release-notice-summary"
+                id="bm-release-notice-footer"
                 class="bm-canvas"
-                data-bm-static="50 种药丸与大药丸、44 张塔罗/逆位塔罗、多种新增掉落物"
-                data-bm-scale="0.56"
-                data-bm-jitter="handwritten"
-                data-bm-color="primary"
-              ></canvas>
-            </div>
-
-            <div id="release-notice-easter" class="release-notice-easter">
-              <canvas
-                id="bm-release-notice-easter"
-                class="bm-canvas"
-                data-bm-static="点击7下版本号有神秘小彩蛋~"
-                data-bm-scale="0.52"
+                data-bm-static="老用户请在设置点「补全素材」更新18项原版素材"
+                data-bm-scale="0.44"
                 data-bm-jitter="subtle"
-                data-bm-color="accent"
+                data-bm-color="updateRed"
               ></canvas>
-            </div>
+            </footer>
           </div>
         </div>
       </section>

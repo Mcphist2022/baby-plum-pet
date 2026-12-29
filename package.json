@@ -1,6 +1,6 @@
 {
   "name": "baby-plum-pet",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "private": true,
   "description": "《以撒的结合》糖梅宝宝桌面宠物（Electron + HTML5 Canvas）",
   "repository": {

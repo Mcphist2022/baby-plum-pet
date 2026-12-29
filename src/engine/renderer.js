@@ -35,6 +35,7 @@
     root.BabyPlum.computeStarFlashFrameCrop = api.computeStarFlashFrameCrop;
     root.BabyPlum.computeParchmentRect = api.computeParchmentRect;
     root.BabyPlum.computeReminderHintRect = api.computeReminderHintRect;
+    root.BabyPlum.computeReminderHintTextLayout = api.computeReminderHintTextLayout;
     root.BabyPlum.computeItemUnlockBannerLayout = api.computeItemUnlockBannerLayout;
     root.BabyPlum.computeSpecialDropRenderMetrics = api.computeSpecialDropRenderMetrics;
     root.BabyPlum.TELEPORT_BEAM_THEMES = api.TELEPORT_BEAM_THEMES;
@@ -1602,7 +1603,7 @@
     const prefixMetrics = measurePart(prefixStr, `item-bn-p:${itemId}`);
     const nameMetrics = measurePart(nameStr, `item-bn-n:${itemId}`);
     const contentW = prefixMetrics.width + gapPrefixIcon + iconSize + gapIconName + nameMetrics.width;
-    const boxW = Math.max(88, Math.min(280, Math.ceil(contentW + padX * 2)));
+    const boxW = Math.max(88, Math.min(420, Math.ceil(contentW + padX * 2)));
 
     return {
       boxW,
@@ -1619,6 +1620,155 @@
       nameW: nameMetrics.width,
       nameH: nameMetrics.height,
       contentW,
+    };
+  }
+
+  /**
+   * 计算桌面纯文字羊皮纸短提示（整点/久坐/幸运/「正位图鉴集齐！逆位塔罗已解锁」等）动态自适应宽高与换行布局：
+   *   - 按实际 IsaacBMFont 字形包围盒（含 handwritten 错落余量）+ 充足左右上下内边距动态撑开；
+   *   - 超出屏幕安全宽度时优先在中文标点处优雅换行并同步加高，严禁文字溢出羊皮纸背景框。
+   */
+  function computeReminderHintTextLayout(rawText, bmfont, options = null) {
+    const text = rawText === null || rawText === undefined ? '' : String(rawText).trim();
+    const opts = options && typeof options === 'object' ? options : {};
+    const textScale =
+      Number.isFinite(opts.textScale) && opts.textScale > 0 ? opts.textScale : 0.78;
+    const padX = Number.isFinite(opts.padX) && opts.padX >= 0 ? Math.round(opts.padX) : 14;
+    const padY = Number.isFinite(opts.padY) && opts.padY >= 0 ? Math.round(opts.padY) : 6;
+    const lineGap = Number.isFinite(opts.lineGap) && opts.lineGap >= 0 ? Math.round(opts.lineGap) : 3;
+    const minBoxW = Number.isFinite(opts.minBoxW) && opts.minBoxW > 0 ? Math.round(opts.minBoxW) : 64;
+    const minBoxH = Number.isFinite(opts.minBoxH) && opts.minBoxH > 0 ? Math.round(opts.minBoxH) : 28;
+
+    const viewport = opts.viewport && typeof opts.viewport === 'object' ? opts.viewport : null;
+    const workArea = opts.workArea && typeof opts.workArea === 'object' ? opts.workArea : null;
+    const vw = viewport && Number.isFinite(viewport.width) && viewport.width > 0 ? viewport.width : 1280;
+    const aw = workArea && Number.isFinite(workArea.width) && workArea.width > 0 ? workArea.width : vw;
+    const safeScreenMaxW = Math.max(120, Math.floor(Math.min(vw, aw) - 16));
+    const requestedMaxW =
+      Number.isFinite(opts.maxBoxW) && opts.maxBoxW > 0
+        ? Math.floor(opts.maxBoxW)
+        : Math.min(460, safeScreenMaxW);
+    const maxBoxW = Math.max(minBoxW, Math.min(safeScreenMaxW, requestedMaxW));
+    const maxContentW = Math.max(40, maxBoxW - padX * 2);
+
+    const measureLine = (str, seed) => {
+      if (!str) {
+        return { width: 0, height: Math.max(14, Math.ceil(18 * textScale)) };
+      }
+      if (bmfont && typeof bmfont.measureText === 'function') {
+        try {
+          const m = bmfont.measureText(str, { scale: textScale, jitter: 'handwritten', seed });
+          if (m && Number.isFinite(m.width) && m.width > 0) {
+            const spanW =
+              Number.isFinite(m.minX) && Number.isFinite(m.maxX) ? m.maxX - m.minX : m.width;
+            const spanH =
+              Number.isFinite(m.minY) && Number.isFinite(m.maxY) ? m.maxY - m.minY : m.height || 0;
+            const lh = Number.isFinite(m.lineHeight) && m.lineHeight > 0 ? m.lineHeight : 0;
+            return {
+              width: Math.ceil(Math.max(m.width, spanW)),
+              height: Math.max(14, Math.ceil(Math.max(lh, m.height || 0, spanH, 18 * textScale))),
+            };
+          }
+        } catch (_err) {
+          /* 回退估算尺寸 */
+        }
+      }
+      const scaleRatio = textScale / 0.78;
+      let estW = 0;
+      for (const ch of Array.from(str)) {
+        estW += ch.codePointAt(0) < 128 ? 8.5 * scaleRatio : 14 * scaleRatio;
+      }
+      return {
+        width: Math.max(12, Math.ceil(estW + 4)),
+        height: Math.max(14, Math.ceil(20 * textScale)),
+      };
+    };
+
+    const wrapParagraph = (para) => {
+      if (!para) return [];
+      const whole = measureLine(para, `reminder:${text}`);
+      if (whole.width <= maxContentW) return [para];
+
+      // 优先在标点/空格处做平衡双行拆分，避免中文句子被硬断成孤字
+      const chars = Array.from(para);
+      const breakRe = /[！。？；：，、!?;, ]/;
+      let bestBreak = -1;
+      let bestScore = Infinity;
+      const half = chars.length / 2;
+      for (let i = 1; i < chars.length - 1; i += 1) {
+        if (!breakRe.test(chars[i])) continue;
+        const leftStr = chars.slice(0, i + 1).join('').trim();
+        const rightStr = chars.slice(i + 1).join('').trim();
+        if (!leftStr || !rightStr) continue;
+        const lw = measureLine(leftStr, `reminder:${text}:0`).width;
+        const rw = measureLine(rightStr, `reminder:${text}:1`).width;
+        if (lw <= maxContentW && rw <= maxContentW) {
+          const score = Math.abs(i + 1 - half);
+          if (score < bestScore) {
+            bestScore = score;
+            bestBreak = i + 1;
+          }
+        }
+      }
+      if (bestBreak > 0) {
+        return [
+          chars.slice(0, bestBreak).join('').trim(),
+          chars.slice(bestBreak).join('').trim(),
+        ].filter(Boolean);
+      }
+
+      // 兜底按字符贪心换行，确保每行宽度不越界
+      const out = [];
+      let cur = '';
+      for (let i = 0; i < chars.length; i += 1) {
+        const next = cur + chars[i];
+        if (cur && measureLine(next, `reminder:${text}:${out.length}`).width > maxContentW) {
+          out.push(cur);
+          cur = chars[i];
+        } else {
+          cur = next;
+        }
+      }
+      if (cur) out.push(cur);
+      return out;
+    };
+
+    const rawLines = text ? text.split(/\r?\n/) : [''];
+    const wrappedLines = [];
+    for (let i = 0; i < rawLines.length; i += 1) {
+      const parts = wrapParagraph(rawLines[i].trim());
+      for (let j = 0; j < parts.length; j += 1) {
+        wrappedLines.push(parts[j]);
+      }
+    }
+    const finalLines = wrappedLines.length > 0 ? wrappedLines : [text];
+
+    const lineMetrics = finalLines.map((lineStr, idx) => {
+      const seed = finalLines.length === 1 ? `reminder:${text}` : `reminder:${text}:${idx}`;
+      const m = measureLine(lineStr, seed);
+      return { text: lineStr, seed, width: m.width, height: m.height };
+    });
+
+    const maxLineW = lineMetrics.reduce((acc, item) => Math.max(acc, item.width), 0);
+    const totalTextH =
+      lineMetrics.reduce((acc, item) => acc + item.height, 0) +
+      Math.max(0, lineMetrics.length - 1) * lineGap;
+    const boxW = Math.max(minBoxW, Math.ceil(maxLineW + padX * 2));
+    const boxH = Math.max(minBoxH, Math.ceil(totalTextH + padY * 2));
+
+    return {
+      text,
+      lines: finalLines,
+      lineMetrics,
+      textScale,
+      padX,
+      padY,
+      lineGap,
+      maxLineW,
+      totalTextH,
+      maxBoxW,
+      boxW,
+      boxH,
     };
   }
 
@@ -5146,22 +5296,9 @@
       }
 
       const text = String(reminderHint.text);
-      const textScale = 0.78;
-      let textWidth = Math.max(36, text.length * 12);
-      if (bmfont && typeof bmfont.measureText === 'function') {
-        try {
-          const measured = bmfont.measureText(text, { scale: textScale });
-          if (measured && Number.isFinite(measured.width) && measured.width > 0) {
-            textWidth = measured.width;
-          }
-        } catch (_err) {
-          /* 回退估算宽度 */
-        }
-      }
-
-      const padX = 12;
-      const boxW = Math.max(64, Math.min(180, Math.round(textWidth + padX * 2)));
-      const boxH = 28;
+      const layout = computeReminderHintTextLayout(text, bmfont, { viewport, workArea });
+      const boxW = layout.boxW;
+      const boxH = layout.boxH;
       const rect = computeReminderHintRect(pet, boxW, boxH, viewport, workArea);
       const x = rect.x;
       const y = rect.y;
@@ -5171,7 +5308,7 @@
         ctx.globalAlpha = alpha * 0.96;
         ctx.imageSmoothingEnabled = false;
 
-        // 像素风微倾羊皮纸标签（无弹窗、不抢焦点、不越界）
+        // 像素风微倾羊皮纸标签（动态宽高包裹全部文字，无弹窗、不抢焦点、不越界）
         ctx.fillStyle = 'rgba(43, 36, 32, 0.28)';
         ctx.fillRect(x + 2, y + 2, boxW, boxH);
 
@@ -5198,21 +5335,25 @@
           ctx.fillRect(tipX - 2, y + boxH - 1, 4, 2);
         }
 
-        const textY = Math.round(y + 6);
-        if (bmfont) {
-          bmfont.drawText(ctx, text, tipX, textY, {
-            scale: textScale,
-            color: INK_PRIMARY,
-            align: 'center',
-            jitter: 'handwritten',
-            seed: `reminder:${text}`,
-          });
-        } else {
-          ctx.font = '700 13px "IsaacPixelCJK", "Microsoft YaHei UI", sans-serif';
-          ctx.fillStyle = INK_PRIMARY;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'top';
-          ctx.fillText(text, tipX, textY + 1);
+        let curY = Math.round(y + (boxH - layout.totalTextH) / 2);
+        for (let i = 0; i < layout.lineMetrics.length; i += 1) {
+          const line = layout.lineMetrics[i];
+          if (bmfont) {
+            bmfont.drawText(ctx, line.text, tipX, curY, {
+              scale: layout.textScale,
+              color: INK_PRIMARY,
+              align: 'center',
+              jitter: 'handwritten',
+              seed: line.seed,
+            });
+          } else {
+            ctx.font = '700 13px "IsaacPixelCJK", "Microsoft YaHei UI", sans-serif';
+            ctx.fillStyle = INK_PRIMARY;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'top';
+            ctx.fillText(line.text, tipX, curY + 1);
+          }
+          curY += line.height + layout.lineGap;
         }
       } finally {
         ctx.restore();
@@ -5378,6 +5519,7 @@
     computeOverlayBadgeParchmentLayout,
     computeParchmentRect,
     computeReminderHintRect,
+    computeReminderHintTextLayout,
     resolveCardBannerNewBadgeText,
     computeCardBannerLayout,
     computePillBannerLayout,
